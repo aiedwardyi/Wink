@@ -45,6 +45,13 @@ describe("the plan limit card", () => {
     expect(plain(moved)).not.toMatch(/Limit reached|한도 도달/);
   });
 
+  it.each([["en", "Continuing with the Claude 2 account."], ["ko", "Claude 2 계정으로 이어갈게요."]] as const)("never says signed out after going over from a free account (%s)", (locale, words) => {
+    applyLocale(locale);
+    const html = renderToStaticMarkup(createElement(UsageWaitCard, { message: "Signed out", botId: "b", usageLimit: { resetsAt: null }, limitHandoff: true,
+      usageWait: { id: "w", ownerDeviceId: "here", state: "finished", resumesAt: null, weekly: false, account: "Claude 2", signedOut: true, free: true } }));
+    expect(plain(html)).toBe(words);
+  });
+
   it("keeps the reason visible after resuming on the same account", () => {
     const html = renderToStaticMarkup(createElement(UsageWaitCard, {
       message: CODEX, receivedAt: now - 7_200_000, botId: "b", driverKind: "codex",

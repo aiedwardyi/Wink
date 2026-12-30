@@ -3,6 +3,7 @@
 // Nothing extra is stored: the state is derived from the transcript, so the
 // sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
+import { streamAnchor } from "./send-accept";
 import { isShownMessage } from "./shown-message";
 import { isVoiceLine, wasTyped } from "../../shared/live-call";
 import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, selectedAskStates, type AskState } from "../../shared/open-question";
@@ -125,7 +126,8 @@ export function walkVisible(messages: readonly Message[], leafId: string, hasMor
   while (cur && !seen.has(cur.id)) {
     seen.add(cur.id);
     path.push(cur);
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    // A send receipt can beat the saved reply. Follow the line the person saw until its parent arrives.
+    cur = cur.parentId ? byId.get(cur.parentId) ?? byId.get(streamAnchor(cur.sentAfterId)?.tail ?? "") : undefined;
   }
   return path.reverse();
 }

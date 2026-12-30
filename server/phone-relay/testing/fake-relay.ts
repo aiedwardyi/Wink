@@ -90,6 +90,8 @@ export class FakeRelay extends EventEmitter {
   offerPokes = false;
   /** Offer short guest links in ready, as a relay with the site's page does. An old relay closes the channel on one. */
   offerLinks = false;
+  /** Offer them by the name of 1.0.361. */
+  offerOldLinks = false;
   /** Every list of guest links a PC sent. */
   readonly links: GuestLinkName[][] = [];
   /** Which of a list lead to the PC that sent it. */
@@ -336,7 +338,8 @@ export class FakeRelay extends EventEmitter {
           if (this.offerSnags) ready.snags = true;
           if (this.offerActive) ready.active = true;
           if (this.offerPokes) ready.pokes = true;
-          if (this.offerLinks) ready.links = true;
+          if (this.offerLinks) ready.shortLinks = true;
+          if (this.offerOldLinks) Object.assign(ready, { links: true });
           if (this.reportOwner) ready.reportOwner = this.reportOwner;
           socket.write(encodeFrame(ready));
           this.record("control:ready");

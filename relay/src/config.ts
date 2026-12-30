@@ -44,8 +44,8 @@ export const configSchema = z.strictObject({
     })
     .refine((google) => google.desktopClientId !== google.webClientId)
     .optional(),
-  /** Origin of the site with the page for short guest links. Absent: no PC is offered them and /v1/links answers 404. */
-  guestSite: z.string().regex(ORIGIN_RE).optional(),
+  /** Origin of the site with the page for short guest links. Absent or null: no PC is offered them and /v1/links answers 404. */
+  guestSite: z.string().regex(ORIGIN_RE).nullish(),
   /** Needs `google`. Absent: no session recording and /v1/team answers 404. */
   teamOwnerEmail: z.email().max(320).optional(),
   /** Absent: /v1/stats answers 404. readKeySha256 is the hex SHA-256 of the key for GET /v1/stats/day/<date>. */

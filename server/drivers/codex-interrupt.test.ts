@@ -12,7 +12,7 @@ import { CodexDriver } from "./codex.ts";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function streamingTurn() {
+async function streamingTurn(itemId?: string) {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
@@ -30,7 +30,7 @@ async function streamingTurn() {
       : method === "turn/start" ? { turn: { id: "turn" } } : {};
     queueMicrotask(() => {
       write({ id, result });
-      if (method === "turn/start") write({ method: "item/agentMessage/delta", params: { delta: "Visible fragment" } });
+      if (method === "turn/start") write({ method: "item/agentMessage/delta", params: { itemId, delta: "Visible fragment" } });
     });
   });
   const selection = () => ({ instanceId: "codex", model: "gpt-6.2-sol" });
@@ -66,14 +66,15 @@ async function streamingTurn() {
 
 const item = { method: "item/completed", params: { item: { type: "agentMessage", text: "Visible fragment" } } };
 const terminal = (status: string) => ({ method: "turn/completed", params: { turn: { id: "turn", status } } });
+const read = { method: "item/started", params: { threadId: "native", turnId: "turn", item: { type: "userMessage" } } };
 
-it.each(["sealed", "splitSealed", "packet", "split"])("saves only the visible fragment on Send now (%s)", async mode => {
+it.each(["sealed", "splitSealed", "packet", "split", "read"])("saves only the visible fragment on Send now (%s)", async mode => {
   const turn = await streamingTurn();
   await turn.interrupt();
   await turn.interrupt();
   expect(turn.interrupts).toHaveLength(1);
   const ack = { id: turn.interrupts[0], result: {} };
-  const tail = mode === "sealed" || mode === "splitSealed" ? [item, terminal("interrupted")] : [
+  const tail = mode === "read" ? [read, terminal("interrupted")] : mode === "sealed" || mode === "splitSealed" ? [item, terminal("interrupted")] : [
     { method: "item/agentMessage/delta", params: { delta: " LATE" } },
     { method: item.method, params: { item: { ...item.params.item, text: "Visible fragment LATE" } } },
     terminal("completed"),
@@ -90,6 +91,33 @@ it.each(["sealed", "splitSealed", "packet", "split"])("saves only the visible fr
   await turn.instance.dispose();
   expect.soft(turn.rows()).toEqual([["Visible fragment", true]]);
   expect(turn.ends()).toMatchObject([{ ok: false, stopReason: "interrupted" }]);
+});
+
+it.each([1, 2])("keeps the words on screen that codex drops for the lines it reads (%i)", async lines => {
+  const turn = await streamingTurn();
+  turn.write(...Array.from({ length: lines }, () => read),
+    { method: "item/agentMessage/delta", params: { itemId: "next", delta: "The answer" } },
+    { method: "item/completed", params: { item: { id: "next", type: "agentMessage", phase: "final_answer", text: "The answer" } } },
+    terminal("completed"));
+  turn.close();
+  await turn.instance.dispose();
+  expect.soft(turn.rows()).toEqual([["Visible fragment", false], ["The answer", false]]);
+  expect(turn.events.filter(event => event.type === "item.completed")).toMatchObject([{ phase: "commentary", beforeLine: true }, { phase: "final_answer" }]);
+});
+
+it.each(["same", "streamed", "on completion", "two lines"])("saves the whole message when the same item finishes after a line (%s)", async mode => {
+  const turn = await streamingTurn("a");
+  const tail = mode === "same" ? "" : " grows";
+  turn.write(read,
+    ...(tail && mode !== "on completion" ? [{ method: "item/agentMessage/delta", params: { itemId: "a", delta: tail } }] : []),
+    ...(mode === "two lines" ? [read, read] : []),
+    { method: item.method, params: { item: { ...item.params.item, id: "a", text: "Visible fragment" + tail } } },
+    terminal("completed"));
+  turn.close();
+  await turn.instance.dispose();
+  const whole = "Visible fragment" + tail;
+  expect(turn.events.flatMap(e => e.type === "item.completed" && e.itemType === "assistant_text" ? [[e.text, "beforeLine" in e]] : []))
+    .toEqual([["Visible fragment", true], ...(mode === "two lines" ? [[whole, true]] : []), [whole, false]]);
 });
 
 it.each([false, true])("waits for close without a terminal frame (rejected %s)", async rejected => {

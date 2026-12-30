@@ -152,6 +152,7 @@ describe.skipIf(process.platform !== "win32")("a stopped reply keeps the text wr
     expect((await api("POST", `/api/bots/${bots.claude.id}/tasks/${bots.claude.threadId}/resume`, {})).status).toBe(202);
     await runtime(bots.claude.threadId, (event) => event.type === "content.delta" && event.delta === "The first half", resumed);
     expect((await api("POST", `/api/bots/${bots.claude.id}/messages`, { text: "Add the date too" })).body).toMatchObject({ steered: true });
+    await waitFor(async () => readFileSync(prompts, "utf8").includes("Add the date too"), "Claude to get the typed line");
     writeFileSync(join(holds, "five"), "");
     await settled("claude", resumed);
     const { messages } = await bot(bots.claude.id);

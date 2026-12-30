@@ -123,7 +123,7 @@ describe("the workers menu follows the view", () => {
 
   it("shows no terminal row in the desktop workers list", async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => url.startsWith("/api/bots/b1/terminal")
-      ? Promise.resolve(new Response(JSON.stringify({ panes: [{ sessionId: "b1000000-0000-4000-8000-000000000000", label: "ONE | Opus 5.5 | high" }] }), { headers: { "Content-Type": "application/json" } }))
+      ? Promise.resolve(new Response(JSON.stringify({ sessionId: "b1000000-0000-4000-8000-000000000000", panes: [{ sessionId: "b1000000-0000-4000-8000-000000000000", label: "ONE | Opus 5.5 | high" }] }), { headers: { "Content-Type": "application/json" } }))
       : new Promise<Response>(() => {})));
     await openMenu();
     const entry = () => menu()?.querySelector<HTMLButtonElement>("li button") ?? null;

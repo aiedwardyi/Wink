@@ -15,12 +15,13 @@ import { PAGE, useJoinedRoom } from "@/lib/joined-rooms";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useAskAgain } from "@/lib/use-when-back";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { roomStepClock } from "@/lib/turn-origin";
 import { joinedActivity, withOwnAsks } from "@/lib/activity-pages";
 import { helperJobs, roomAway, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
-import { answerOwnerAsk, canEditRoom, joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, settleQuestion, workingLine, type JoinedEntry, type RoomLine, type RoomQuestion } from "@/lib/team-rooms";
+import { answerOwnerAsk, canEditRoom, joinedLines, joinedPhase, joinedRoomBase, joinedSelection, joinedSharedBots, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, settleQuestion, workingLine, type JoinedEntry, type RoomLine, type RoomQuestion } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore, type Message } from "@/state/store";
 import type { OwnerAsk } from "@/state/store-types";
 
@@ -68,6 +69,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   useLayoutEffect(() => {
     if (paging.current?.landed) paging.current = null;
   }, [entries]);
+  const left = useRef<{ first: number; beforeCommit: () => void } | null>(null);
+  const asking = useAskAgain(() => { if (left.current && left.current.first === first) loadOlder(left.current.beforeCommit); });
   const loadOlder = useCallback((beforeCommit: () => void, onFail?: () => void) => {
     if (first === undefined) return onFail?.();
     if (paging.current?.first === first) {
@@ -75,6 +78,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       return;
     }
     const page: NonNullable<typeof paging.current> = paging.current = { first, onFail };
+    const settled = asking();
+    left.current = { first, beforeCommit };
     const finish = (loaded: boolean) => {
       if (paging.current !== page) return;
       beforeOlder.current = failedOlder.current = null;
@@ -96,8 +101,11 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         failedOlder.current = () => finish(false);
         setLimit((shown) => Math.max(shown, count) + PAGE);
       })
-      .catch(() => finish(false));
-  }, [roomId, first, count]);
+      .catch(() => {
+        finish(false);
+        settled();
+      });
+  }, [roomId, first, count, asking]);
   const meId = room?.me.id;
   const meHost = room?.me.host;
   const people = room?.state?.people;
@@ -215,7 +223,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const hostPhoto = room?.state?.hostPhoto;
   const myPhoto = state.config?.profile?.avatarUrl;
   const ownerAsks = useOwnerAsks({
-    asks: room?.ownerAsks ?? NO_ASKS, lessons: room?.lessons ?? NO_ASKS, group: name, picture, bots: bots ?? [], localBot: (id) => myBots?.find((bot) => bot.id === id)?.botId,
+    asks: room?.ownerAsks ?? NO_ASKS, lessons: room?.lessons ?? NO_ASKS, group: name, shared: room ? joinedSharedBots(room) : undefined, picture, bots: bots ?? [], localBot: (id) => myBots?.find((bot) => bot.id === id)?.botId,
     canShare: !meHost || Boolean(room?.state?.workers),
     photo: (personId) => {
       const version = personId === "host" ? hostPhoto : people?.find((person) => person.id === personId)?.photo;
@@ -261,7 +269,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       document.removeEventListener("visibilitychange", read);
     };
   }, [base, roomId, room?.unread, seq, state.selectedId, state.workspaceOpen, state.appSettingsOpen, state.pluginsOpen, preview]);
-  const working = myTurns.some((bot) => bot.working) || Boolean(chain);
+  const working = myTurns.some((bot) => bot.working) || others.length > 0 || Boolean(chain);
   return (
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={working} threadId={base} hidden={hidden} sendRef={sceneSend} />}
@@ -359,6 +367,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               ownerAsks={pins}
               heldSlot={heldSlot}
             />
+            {skin === "multiplexer" && <div aria-hidden="true" className="term-status" data-term-window={name} />}
           </>
         ) : <TeamRoomStatus text={status ?? ""} />}
       </div>

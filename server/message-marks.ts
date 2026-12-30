@@ -91,6 +91,7 @@ const FIELDS = {
   roomReplyId: "how its turn went",
   replySource: "how its turn went",
   lastWords: "how its turn went",
+  beforeLine: "how its turn went",
   turnEnd: "how its turn went",
   // a helper's report is a line of its own
   workerActivity: "how its turn went",

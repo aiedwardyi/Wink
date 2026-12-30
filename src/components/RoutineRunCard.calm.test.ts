@@ -30,6 +30,13 @@ afterEach(() => {
 });
 
 describe("a routine run that didn't finish", () => {
+  it.each([["en", "Check billing"], ["ko", "결제 확인하기"]] as const)("points to billing after the trial ends (%s)", (locale, label) => {
+    const html = render(locale, { error: "Your Pro trial has expired." });
+    expect(html).toContain('href="https://claude.ai/settings/billing"');
+    expect(outside(html)).toContain(label);
+    expect(inside(html)).toContain("Your Pro trial has expired.");
+  });
+
   it.each([
     ["en", (time: string) => `This run didn't finish. Claude's plan is used up. It's back at ${time}.`],
     ["ko", (time: string) => `이번 실행은 끝나지 않았어요. Claude 플랜을 다 썼어요. ${time}에 다시 쓸 수 있어요.`],

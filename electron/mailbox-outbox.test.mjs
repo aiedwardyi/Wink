@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { constants, existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { afterEach, expect, it, vi } from "vitest";
 import { testHome } from "../server/testing/test-home.ts";
 import { deliverMailboxOutbox } from "./mailbox-outbox.mjs";
-import { createPaneRuns } from "./pane-runs.mjs";
+import { blockedQuestion, createPaneRuns } from "./pane-runs.mjs";
+import { mailboxGrant } from "./terminal-mailbox.mjs";
 
 const servers = [];
 afterEach(async () => {
@@ -37,6 +40,57 @@ async function fixture(status = 200, answer = {}, whole = () => true) {
   };
   return { profile, dir, posts, url, entry, write };
 }
+
+const read = name => readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+const main = read("./main.mjs");
+const secret = "a".repeat(64);
+const headersFor = (pane, bot) => ({ authorization: "Bearer " + mailboxGrant(secret, pane, bot, bot), "x-orbit-pane": pane, "x-orbit-bot": bot, "x-orbit-teacher": bot });
+const payload = () => ({ kind: "report", messageId: randomUUID(), sentAt: Date.now(), text: "DONE W1 branch=x sha=y dirty=no\nChecked the summary" });
+
+it("delivers a queued report after the mailbox recovers without restarting", async ({ onTestFinished }) => {
+  onTestFinished(() => vi.useRealTimers());
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+  const profile = await fs.mkdtemp(path.join(testHome(), "outbox-"));
+  const outbox = read("./mailbox-outbox.mjs");
+  const received = [];
+  let available = false, reply;
+  const fetch = async (_, init) => {
+    if (!available) throw Error("unavailable");
+    received.push(JSON.parse(init.body).messageId);
+    return Response.json({ ok: true });
+  };
+  const drain = runInNewContext(outbox.slice(outbox.indexOf("const elapsed"), outbox.indexOf("export function deliverMailboxOutbox")) + "\ndrain", {
+    process: { platform: process.platform }, fs, path, constants, performance, AbortSignal, fetch, blockedQuestion,
+    parentPort: { once: (_, done) => { reply = done; }, postMessage: () => reply(true) },
+  });
+  const block = main.slice(main.indexOf('    const mailboxUrl = `http://127.0.0.1:${app.isPackaged'), main.indexOf("  // The companion the user left on"));
+  const boot = block.slice(0, block.lastIndexOf("\n  }")).replace("void takeWorkers();", "return takeWorkers();");
+  const url = "http://127.0.0.1:8999";
+  const deliverMailboxOutbox = vi.fn((folder, target) => drain(folder, target, 10_000));
+  let pending = Promise.resolve();
+  await runInNewContext("(async () => {" + boot + "})()", {
+    app: { isPackaged: true, getPath: () => profile }, SERVER_PORT: 8999, serverReady: true, terminalBridgeAccess: null, deliverMailboxOutbox,
+    paneRuns: { restarted: () => new Map() }, recoverWorkers: async () => {}, adoptWorkers: async ({ recover }) => recover(new Map()),
+    workerHost: { onDisconnect() {} }, terminalHost: { shareOpen() {} }, paneBotNames() {}, paneMailbox() {}, postPaneNote() {},
+    fs: { promises: fs }, path, quitting: false, slog(error) { throw error; },
+    setInterval: (check, ms) => setInterval(() => { pending = pending.then(check); }, ms),
+  });
+  expect(deliverMailboxOutbox).toHaveBeenCalledTimes(2);
+  const note = payload(), headers = headersFor(randomUUID(), "bot"), dir = path.join(profile, "mailbox-outbox");
+  const file = path.join(dir, note.sentAt + "-" + note.messageId + ".json");
+  await fetch(url, { headers, body: JSON.stringify(note) }).catch(async () => {
+    await fs.mkdir(dir);
+    await fs.writeFile(file, JSON.stringify({ url, headers, payload: { ...note, queued: true } }));
+  });
+  expect(existsSync(file)).toBe(true);
+  available = true;
+  await vi.advanceTimersByTimeAsync(300_000);
+  await pending;
+  const beforeManualDrain = { received: [...received], pending: existsSync(file) };
+  await deliverMailboxOutbox(profile, url);
+  expect(received).toEqual([note.messageId]);
+  expect(beforeManualDrain).toEqual({ received: [note.messageId], pending: false });
+});
 
 it("leaves the rest of a busy week for the next delivery, including older timestamps", async () => {
   const f = await fixture();

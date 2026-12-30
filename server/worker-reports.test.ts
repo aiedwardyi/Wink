@@ -10,7 +10,8 @@ import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, permissionGrant, type MailboxIdentity } from "./mailbox.ts";
 import { applySyncedRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
-import { planPaneDelivery } from "./pane-delivery.ts";
+import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { paneWakeChats } from "./pane-wake.ts";
 import { requestCredentials } from "./phone-auth.ts";
 import { Store, type Message } from "./store.ts";
 import { clientUsageNote } from "./usage-pc.ts";
@@ -29,6 +30,29 @@ function state(rows: Message[], projected?: Message[]) {
   const chip = rosterChip(workerRuns(rows, projected), [{ sessionId, label }]);
   return listedRuns(chip.runs, chip.livePanes, chip.paneLabels)[0]?.state;
 }
+
+it.each([false, true])("recovers a first report on startup with first turn complete = %s", async complete => {
+  const store = new Store(select);
+  const { id: botId, threadId } = store.createBot({ name: "Pine" }, { seedMessages: false });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Check the summary" });
+  const turns = new PaneDeliveries(store);
+  await turns.dispatch(botId, threadId, [], async () => ({ turnId: "first" }));
+  if (complete) turns.complete(threadId, "first", true);
+  const secret = "fixture";
+  const body = { kind: "report", messageId: crypto.randomUUID(), sentAt: Date.now(), text: "DONE W1 branch=x sha=y dirty=no\nChecked the summary" };
+  const req = Readable.from([Buffer.from(JSON.stringify(body))]) as IncomingMessage;
+  req.headers = { authorization: "Bearer " + mailboxGrant(secret, sessionId, botId, botId),
+    "x-orbit-pane": sessionId, "x-orbit-bot": botId, "x-orbit-teacher": botId };
+  const result = await receiveMailboxPost(req, {
+    store, secret, origin: "here", receipts: createMailboxReceipts(Promise.resolve([])), label: async () => "W1",
+    attention: async () => {}, auto: async () => false, refresh() {}, reported() {}, notify() {}, arrived() {},
+  });
+  expect(result.status).toBe(200);
+  const reopened = new Store(select);
+  expect(reopened.activePath(threadId).at(-1)).toMatchObject({ kind: "note", text: expect.stringContaining("Checked the summary") });
+  const chats = paneWakeChats(reopened);
+  expect(bootRowsNow([], undefined, undefined, [], { chats, deviceId: "here" }).paneWakes).toContainEqual({ botId, threadId });
+});
 
 function settled(room = false) {
   const store = new Store(select);

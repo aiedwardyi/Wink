@@ -27,7 +27,7 @@ const en = {
   "packaged.bootStopped": "Wink keeps stopping while it starts. Quit Wink and open it again.",
   "packaged.chooseFolder": "Choose project folder",
   "packaged.exportDiagnostics": "Export diagnostics",
-  "packaged.deviceLinkHelp": "On {name}, open Settings > Devices and click Copy Link. Paste it here once.",
+  "packaged.deviceLinkHelp": "Paste {name}'s link from Settings > Devices > Other ways to connect.",
   "packaged.deviceLinkSubmit": "Open",
   "packaged.deviceLinkInvalid": "That link isn't for this PC. Copy the link again on the other PC.",
   "packaged.deviceUnreachable": "Can't reach {name} right now",
@@ -81,7 +81,7 @@ const en = {
   "install.pathAdded": "Done: Wink added {folder} to your PATH.",
   "install.nodeFailed": "A helper Wink needs (Node.js) didn't install. You can get it from https://nodejs.org, then try again in Wink.",
   "install.failed": "Installing didn't finish. You can try again in Wink. The text above shows what happened.",
-  "install.driveFull": "Your drive is full. Free up some space, then try again. Wink Settings > Storage",
+  "install.driveFull": "Your drive is full. Free up space and retry. Wink Settings > General > Storage",
 };
 
 const ko = {
@@ -98,7 +98,7 @@ const ko = {
   "packaged.bootStopped": "Wink가 시작하다가 계속 멈춰요. Wink를 종료한 뒤 다시 열어 주세요.",
   "packaged.chooseFolder": "프로젝트 폴더 선택",
   "packaged.exportDiagnostics": "진단 내보내기",
-  "packaged.deviceLinkHelp": "{name}에서 설정 > 기기를 열고 링크 복사를 누르세요. 여기에 한 번만 붙여넣으면 됩니다.",
+  "packaged.deviceLinkHelp": "{name}의 설정 > 기기 > 다른 연결 방법에서 링크를 복사해 붙여넣으세요.",
   "packaged.deviceLinkSubmit": "열기",
   "packaged.deviceLinkInvalid": "이 PC용 링크가 아니에요. 다른 PC에서 링크를 다시 복사해 주세요.",
   "packaged.deviceUnreachable": "지금은 {name}에 연결할 수 없어요",
@@ -152,7 +152,7 @@ const ko = {
   "install.pathAdded": "완료: Wink가 {folder} 폴더를 PATH에 추가했어요.",
   "install.nodeFailed": "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. https://nodejs.org 에서 받은 뒤 Wink에서 다시 해 보세요.",
   "install.failed": "설치가 끝나지 않았어요. Wink에서 다시 해 볼 수 있어요. 무슨 일이 있었는지는 위 내용에 있어요.",
-  "install.driveFull": "저장 공간이 가득 찼어요. 공간을 비운 뒤 다시 시도해 주세요. Wink 설정 > 저장 공간",
+  "install.driveFull": "저장 공간이 꽉 찼어요. 비운 뒤 다시 시도해 주세요. Wink 설정 > 일반 > 저장 공간",
 };
 
 const catalogs = { en, ko };

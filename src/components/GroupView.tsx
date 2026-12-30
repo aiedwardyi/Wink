@@ -92,7 +92,7 @@ import { GroupArchiveBar } from "./GroupArchiveBar";
 import { GroupJoinLine, PersonLabel } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { joinsOutsideCards, placeJoins } from "@/lib/room-joins";
-import { answerOwnerAsk, groupPictureBase, hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomLessons, roomNoticeText, roomOwnerAsks, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
+import { answerOwnerAsk, groupPictureBase, hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomLessons, roomNoticeText, roomOwnerAsks, roomPeople, roomPhotoBase, roomPictureUrl, roomSharedBots, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
 import { isShownMessage, withoutNotices } from "@/lib/shown-message";
@@ -120,6 +120,7 @@ import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { holdUnderStrip } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useBackLayer } from "@/lib/use-back-layer";
+import { lockAxis, type SwipeAxis } from "@/lib/swipe-motion";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
 import { roomSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
@@ -612,7 +613,7 @@ export const Transcript = memo(function Transcript({
             </div>
           ) : m.kind === "text" && (m.text || m.roomFiles?.length) ? (
             <div
-              data-orbit-message={user ? "user" : "bot"}
+              data-orbit-message={mine ? "user" : user ? "peer" : "bot"}
               className={cn("group flex w-full flex-col outline-none", mine ? "animate-msg-in items-end" : "items-start")}
               tabIndex={-1}
               {...messageMenuProps(menuTarget, onMessageMenu)}
@@ -1153,13 +1154,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const contentRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const composerDock = useComposerDockPad(composerDockRef);
   const focusComposer = useCallback(() => {
     focusComposerOnActivation({ composer: composerInputRef.current });
   }, []);
   const [follow, setFollow] = useState(true);
   const followRef = useRef(true);
   const previousScrollTop = useRef(0);
+  const touchAxis = useRef<SwipeAxis>(null);
+  const touchX = useRef(0);
   const touchY = useRef(0);
   // A finger pulling toward older rows; follow breaks only once the list scrolls up from its highest point, so a sideways swipe or a growing reply keeps it.
   const reaching = useRef(false);
@@ -1311,6 +1313,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined,
   }));
   const windowSize = transcriptWindow.size ?? TRANSCRIPT_WINDOW_SIZE;
+  /** Rows a phone's followed tail slides to: more than fills its screen, so none in view leaves. */
+  const followSize = Math.max(windowSize, TRANSCRIPT_TAIL_SIZE / 2);
   const tailSize = transcriptWindow.size ?? TRANSCRIPT_TAIL_SIZE;
   if (transcriptWindow.key !== transcriptKey) {
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, renders), end: null, size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined });
@@ -1342,9 +1346,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     endIndex,
   } = useMemo(
     () => resolveTranscriptWindow(shown, follow && !jump.messages
-      ? followedWindow(transcriptWindow, shown.length, windowSize, renders).start
+      ? followedWindow(transcriptWindow, shown.length, followSize, renders).start
       : transcriptWindow.start, windowSize, transcriptWindow.end),
-    [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
+    [shown, follow, jump.messages, renders, transcriptWindow, windowSize, followSize],
   );
   useTranscriptHead({
     key: transcriptKey, shown, window: transcriptWindow, setWindow: setTranscriptWindow, startIndex, earlier,
@@ -1380,6 +1384,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot && all.findIndex((each) => each.id === work.id) === at ? [{ id: work.id, bot, since: roomStepClock(group.hosted?.roomId, work) }] : [];
   });
+  const sceneWorking = mainWaiting || Boolean(group.replying?.length) || teamWorking.length > 0;
   const replying = useMemo(() => replyingRows.map(({ id, since: at, slot }): Message => {
     const bot = members.find((candidate) => candidate.id === id);
     return { id: slot, role: "bot", kind: "text", text: "", at, placeholder: true, from: bot && { botId: bot.id, name: bot.name, color: bot.color } };
@@ -1432,7 +1437,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const photoBase = group.hosted ? roomPhotoBase(group.hosted.roomId) : undefined;
   const myPhoto = state.config?.profile?.avatarUrl;
   const ownerAsks = useOwnerAsks({
-    asks: roomOwnerAsks(group), lessons: roomLessons(group), group: groupName, picture, bots: members, localBot: (botId) => botId,
+    asks: roomOwnerAsks(group), lessons: roomLessons(group), group: groupName, shared: roomSharedBots(group), picture, bots: members, localBot: (botId) => botId,
     photo: (personId) => {
       const version = room?.people.find((person) => person.id === personId)?.photo;
       return photoBase && version ? `${photoBase}/${personId}?v=${version}` : undefined;
@@ -1515,11 +1520,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     !shown.some((message) => message.id === state.focusMessage?.messageId);
   useFocusMessage(group.threadId, !preview && shown.length > 0 && !focusPaging && focusWindowNonce === state.focusMessage?.nonce);
   useEffect(() => {
-    if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, windowSize, renders) === transcriptWindow) return;
-    setTranscriptWindow((w) => followedWindow(w, messages.length, windowSize, renders));
-  }, [follow, jump.messages, messages.length, renders, transcriptWindow, windowSize]);
+    if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, followSize, renders) === transcriptWindow) return;
+    setTranscriptWindow((w) => followedWindow(w, messages.length, followSize, renders));
+  }, [follow, jump.messages, messages.length, renders, transcriptWindow, followSize]);
   // A plain tail holds at least the newest window of visible rows - see ChatView.
   const tailStart = useMemo(() => tailWindowStart(messages.length, tailSize, renders), [messages.length, renders, tailSize]);
+  const [newestBelow, setNewestBelow] = useState(false);
+  const latestShown = Boolean(jump.messages || laterCount > 0 || (!follow && newestBelow));
+  const composerDock = useComposerDockPad(composerDockRef, latestShown);
 
   // deps track the FULL messages.length, so expanding the window (which only
   // changes windowedMessages) can never re-trigger this bottom scrollTo.
@@ -1537,7 +1545,6 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   useEffect(followTail, [group.id, messages.length, group.busyBotId, composerDock.pad, followTail]);
 
   // Late layout, images and viewport changes fire no scroll event, so the pill and fill read geometry here too.
-  const [newestBelow, setNewestBelow] = useState(false);
   const [underfilled, setUnderfilled] = useState(false);
   const measure = useCallback(() => {
     const el = scrollRef.current;
@@ -1650,7 +1657,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     jump.cancel();
     setBottomFollow(true);
     cancelEarlier();
-    setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
+    // a phone keeps what it has mounted, up to a fresh tail: nothing new to paint for the send, and an opened long message stays open
+    const size = compactWindow ? Math.min(TRANSCRIPT_TAIL_SIZE, windowSize) : undefined;
+    const start = Math.max(tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), size ? Math.min(startIndex, tailWindowStart(messages.length, size, renders)) : 0);
+    setTranscriptWindow({ key: transcriptKey, start, end: null, size });
     requestAnimationFrame(() => {
       scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
     });
@@ -1662,7 +1672,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   return (
     <MediaViewerProvider threadId={group.threadId} messages={shown}>
     <main data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
-      {scene && <ChatScene scene={scene} skin={skin} working={waiting} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
+      {scene && <ChatScene scene={scene} skin={skin} working={sceneWorking} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       {!preview && <GroupCallOverlay group={group} members={members} />}
       <div
         className={cn(
@@ -1720,11 +1730,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       <ReconnectingCue />
 
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
-      {arcadeBanner && <PromptBanner key={transcriptKey} transcriptKey={`group:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} working={waiting && !hidden} />}
+      {arcadeBanner && <PromptBanner key={transcriptKey} transcriptKey={`group:${transcriptKey}`} cell={phone ? 12 : 14} backdrop={arcadeBackdrop} intro={arcadeBackdrop ? null : emptyIntro} working={sceneWorking && !hidden} />}
       <div
         ref={scrollRef}
         data-orbit-transcript
-        data-compact-transcript={compactWindow && transcriptWindow.size !== undefined && !transcriptWindow.expanded || undefined}
+        data-compact-transcript={!transcriptWindow.expanded && (compactWindow ? transcriptWindow.size !== undefined : windowedMessages.length <= TRANSCRIPT_TAIL_SIZE) || undefined}
         data-room-transcript
         className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         style={{ overflowAnchor: follow ? "none" : "auto" }}
@@ -1739,6 +1749,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         }}
         onTouchStart={(e) => {
           holdFollowForTouch(e.currentTarget, e.nativeEvent, followTail);
+          touchAxis.current = null;
+          touchX.current = e.touches[0]?.clientX ?? 0;
           touchY.current = e.touches[0]?.clientY ?? 0;
           reaching.current = false;
           touchTop.current = scrollRef.current?.scrollTop ?? 0;
@@ -1746,9 +1758,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         onTouchMove={(e) => {
           const y = e.touches[0]?.clientY ?? 0;
           const turn = y - touchY.current;
+          touchAxis.current ??= lockAxis((e.touches[0]?.clientX ?? 0) - touchX.current, turn);
+          if (touchAxis.current !== "y") return;
           if (turn > 4) reaching.current = true;
-          else if (turn <= 0) {
-            advanceLater(turn < -4);
+          else if (turn < -4) {
+            reaching.current = false;
+            advanceLater(true);
             resumeFollow(atEnd());
           }
           // a slow finger's small steps add up before the mark moves along
@@ -1764,7 +1779,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           if (!el) return;
           const scrollTop = el.scrollTop;
           touchTop.current = Math.max(touchTop.current, scrollTop);
-          if (reaching.current && touchTop.current - scrollTop >= BOTTOM_FOLLOW_THRESHOLD) setBottomFollow(false);
+          const reachedTop = touchTop.current > 0 && scrollTop <= 0;
+          if (reaching.current && (reachedTop || touchTop.current - scrollTop >= BOTTOM_FOLLOW_THRESHOLD)) breakFollow();
           advanceLater(scrollTop > previousScrollTop.current);
           const resume = shouldResumeBottomFollow({
             following: followRef.current,
@@ -1773,7 +1789,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             distanceFromBottom: el.scrollHeight - scrollTop - el.clientHeight,
           });
           previousScrollTop.current = scrollTop;
-          resumeFollow(resume);
+          resumeFollow(resume && !reaching.current);
           measure();
         }}
         onClick={(e) => {
@@ -1910,7 +1926,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} text={shownMenu.text} closing={menuClosing} onClose={() => setMenu(null)} />
       ) : null}
 
-      {(jump.messages || laterCount > 0 || (!follow && newestBelow)) && (
+      {latestShown && (
         <JumpToLatest bottom={composerDock.height} onJump={jumpToLatest} />
       )}
 
@@ -1950,6 +1966,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             away={away}
             ownerAsks={ownerAsks.pins}
           />
+          {skin === "multiplexer" && <div aria-hidden="true" className="term-status" data-term-window={group.name} />}
         </>
       )}
       </ChatPeekPart>

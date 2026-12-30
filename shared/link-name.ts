@@ -10,10 +10,10 @@ const SHAPE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** What follows the last hyphen: two characters the relay may know, six it never gets. */
 export const LINK_CODE_LENGTH = 8;
-export const LINK_CODE_ALPHABET = "23456789abcdefghjklmnpqrstuvwxyz";
-export const LINK_TAG_RE = /^[2-9a-hj-np-z]{2}$/;
-export const LINK_CODE_RE = /^[2-9a-hj-np-z]{8}$/;
-export const GUEST_SHORT_LINK_RE = /^https:\/\/getwink\.dev\/[a-z0-9-]{3,32}-[2-9a-hj-np-z]{8}$/;
+export const LINK_CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
+export const LINK_TAG_RE = /^[2-9a-hjkmnp-z]{2}$/;
+export const LINK_CODE_RE = /^[2-9a-hjkmnp-z]{8}$/;
+export const GUEST_SHORT_LINK_RE = /^https:\/\/getwink\.dev\/[a-z0-9-]{3,32}-[2-9a-hjkmnp-z]{8}$/;
 
 /** First parts of addresses on getwink.dev that are, or may become, pages of the site. A real page wins over a link there, so no link takes one. */
 export const SITE_PAGES: ReadonlySet<string> = new Set([
@@ -21,6 +21,9 @@ export const SITE_PAGES: ReadonlySet<string> = new Set([
   "index", "join", "legal", "login", "logout", "news", "og-halo", "pair", "press", "pricing", "privacy", "redo", "releases", "robots", "security", "settings", "signin",
   "signup", "sitemap", "status", "support", "terms", "wink", "www",
 ]);
+
+/** Addresses of the site that joined after the first links. No new link takes one, and one that is out keeps it. */
+const LATER_PAGES: ReadonlySet<string> = new Set(["classic", "github"]);
 
 // Revised Romanization of Korean, in Unicode's order of the parts of a syllable.
 const FIRST = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
@@ -42,7 +45,7 @@ const isTrusted = (part: string) => TRUSTED_WORDS.includes(part) || TRUSTED_KORE
 
 /** What a new link may be called. A link that is out keeps its name when a word joins the list. */
 export const mayNameLink = (name: string): boolean =>
-  isLinkName(name) && !name.split("-").some((part) => isTrusted(part) || isTrusted(part.replaceAll("0", "o").replaceAll("1", "l")));
+  isLinkName(name) && !LATER_PAGES.has(name) && !name.split("-").some((part) => isTrusted(part) || isTrusted(part.replaceAll("0", "o").replaceAll("1", "l")));
 
 function cut(name: string): string {
   if (name.length <= LINK_NAME_MAX) return name;
@@ -58,8 +61,8 @@ export function linkName(text: string): string {
 
 export const shortLink = (name: string, code: string) => `${GUEST_SITE}/${name}-${code}`;
 
-/** The name and the code in the path of a short link, typed by hand too. */
+/** The name and the code in the path of a short link, typed by hand too. What a chat takes into the link behind them does not count, like a full stop, a Korean ending or one slash. */
 export function readShortLink(path: string): { name: string; code: string } | null {
-  const [, name = "", code = ""] = /^\/(.+)-([^-/]+)\/?$/.exec(path.toLowerCase()) ?? [];
-  return isLinkName(name) && LINK_CODE_RE.test(code) ? { name, code } : null;
+  const [, name = "", code = ""] = /^\/([a-z0-9-]+)-([2-9a-hjkmnp-z]{8})(?![a-z0-9-])[^/]*\/?$/.exec(path.toLowerCase()) ?? [];
+  return isLinkName(name) ? { name, code } : null;
 }

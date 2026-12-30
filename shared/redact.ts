@@ -403,6 +403,47 @@ function safeCut(text: string, log: boolean): number {
   return cut;
 }
 
+/** An answer that starts over inside a key goes on with letters no prefix marks any more: hides them by the end of the dropped piece. */
+export class RestartedKeyMasker {
+  private itemId: string | undefined;
+  private text = "";
+  private cut = "";
+  private held = false;
+
+  push(itemId: string | undefined, delta: string): string {
+    this.next(itemId);
+    this.text += delta;
+    if (!this.held) return delta;
+    if (safeCut(this.cut + this.text, false) < this.cut.length) return "";
+    this.held = false;
+    return this.hide(this.text);
+  }
+
+  end(itemId: string | undefined, text = ""): { text: string; tail?: string } {
+    this.next(itemId);
+    return { text: this.hide(text), ...(this.held && { tail: this.hide(this.text) }) };
+  }
+
+  private next(itemId: string | undefined) {
+    if (itemId && this.itemId && itemId !== this.itemId) {
+      const whole = this.cut + this.text;
+      const end = whole.slice(safeCut(whole, false));
+      // A name alone, like "token: ", is no part of its value yet.
+      this.cut = /[\s"'=:]$/.test(end) && !PEM_OPEN.test(end) ? "" : end;
+      this.held = this.cut !== "";
+      this.text = "";
+    }
+    this.itemId = itemId ?? this.itemId;
+  }
+
+  private hide(text: string): string {
+    const whole = this.cut + text;
+    const matches = [...STREAM_MATCHERS.flatMap((re) => [...whole.matchAll(re)]), ...whole.matchAll(new RegExp(PEM_OPEN, "g"))];
+    const reach = Math.max(0, ...matches.filter((match) => match.index < this.cut.length).map((match) => match.index + match[0].length - this.cut.length));
+    return reach ? maskLength(reach) + text.slice(reach) : text;
+  }
+}
+
 /** Only a real stream end tears a masker down: an assistant_text item.completed
  * ends its text block, a turn boundary ends every stream. Mid-stream events
  * must not, or an open block's body reaches a fresh masker with no BEGIN to match. */
@@ -417,7 +458,8 @@ export function flushEndedMaskers(
   itemType?: string,
 ): Array<{ streamKind: string; tail: string }> {
   if (!byKind || !endsContentStream(type, itemType)) return [];
-  const kinds = type === "item.completed" ? ["assistant_text"] : [...byKind.keys()];
+  // The piece a retry drops may end inside a key; its held end stays held.
+  const kinds = type === "item.completed" ? ["assistant_text"] : [...byKind.keys()].filter((kind) => type !== "turn.retrying" || kind !== "assistant_text");
   const tails: Array<{ streamKind: string; tail: string }> = [];
   for (const streamKind of kinds) {
     const masker = byKind.get(streamKind);

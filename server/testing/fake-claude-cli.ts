@@ -178,6 +178,8 @@ if (process.env.FAKE_CLAUDE_CLOCK) {
 const home = homedir();
 const forked = process.argv.includes("--fork-session");
 const mode = (forked ? process.env.FAKE_CLAUDE_FORK_MODE : process.env.FAKE_CLAUDE_MODE) ?? "happy";
+const replyFixture = forked ? process.env.FAKE_CLAUDE_FORK_FIXTURE : process.env.FAKE_CLAUDE_REPLY_FIXTURE;
+let recorded: string | undefined;
 const authReady = Boolean(process.env.FAKE_CLAUDE_AUTH_GATE && existsSync(process.env.FAKE_CLAUDE_AUTH_GATE));
 
 const argv = process.argv.slice(2);
@@ -1098,10 +1100,10 @@ const playTurn = (prompt: JsonValue, held = false) => {
     process.stderr.write("fake-claude: simulated crash before result\n");
     process.exit(3);
   }
-  const replyFixture = forked ? process.env.FAKE_CLAUDE_FORK_FIXTURE : process.env.FAKE_CLAUDE_REPLY_FIXTURE;
   if (replyFixture) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
-    let reply = readFileSync(replyFixture, "utf8");
+    let reply = recorded ?? readFileSync(replyFixture, "utf8");
+    recorded = undefined;
     const tags = process.env.FAKE_CLAUDE_TAGS;
     if (tags && existsSync(tags)) {
       const left = Number(readFileSync(tags, "utf8"));
@@ -1591,6 +1593,8 @@ process.stdin.on("data", (c) => {
       continue;
     }
     if (process.env.FAKE_CLAUDE_PROMPT_LOG) {
+      // a test that sees the prompt in the log swaps in the next reply; a held turn takes the one there when it goes on
+      recorded = !turnRunning && replyFixture && existsSync(replyFixture) && !/\bhold:/.test(promptText(prompt)) ? readFileSync(replyFixture, "utf8") : undefined;
       appendFileSync(process.env.FAKE_CLAUDE_PROMPT_LOG, JSON.stringify({ pid: process.pid, argv, systemPrompt, text: promptText(prompt) }) + "\n");
     }
     // the real CLI takes this note into the running turn; a recording is over by then and would play again for it

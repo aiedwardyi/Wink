@@ -43,8 +43,9 @@ vi.mock("node:worker_threads", async (actual) => {
   return { ...threads, Worker: Counted };
 });
 
-const { chatListPage, coldLoad, coldMessagePage } = await import("./cold-thread.ts");
-const { applySyncedRows, closeMessageDb, messageDbFile } = await import("./message-db.ts");
+const { chatListPage, coldLoad, coldMessagePage, findInChat, hitKey } = await import("./cold-thread.ts");
+const { applySyncedRows, closeMessageDb, messageDatabase, messageDbFile } = await import("./message-db.ts");
+const { BLOCK_ROWS } = await import("./search-index.ts");
 const { Store } = await import("./store.ts");
 type Message = import("./store.ts").Message;
 
@@ -77,6 +78,78 @@ function longChat(): string {
   applySyncedRows(bot.threadId, Array.from({ length: 2048 }, (_, n): Message => ({ id: `row-${n}`, at: n, role: "user", kind: "text", text: `row ${n}` })));
   return bot.threadId;
 }
+
+it("marks Find hits across branches without reading the whole chat after each new line", async () => {
+  const threadId = fresh().createBot({}, { seedMessages: false }).threadId;
+  const row = (id: string, parentId: string | null, at: number, text = "lantern"): Message => ({ id, parentId, at, role: "user", kind: "text", text });
+  const rows = Array.from({ length: BLOCK_ROWS }, (_, n) => row(`m${n}`, n ? `m${n - 1}` : null, n, n ? "ok" : "lantern"));
+  const end = rows.length;
+  applySyncedRows(threadId, [...rows, row("left", "m0", end), row("right", rows.at(-1)!.id, end)], "right");
+  const store = fresh();
+  await chatListPage(store, threadId, 50);
+  const opened = handles.length;
+  const find = async (expected: string[]) => {
+    const before = Atomics.load(reads, 0);
+    const { hits, shown } = await findInChat(threadId, "lantern", 5, { store, skip: new Set() });
+    expect(hits.map(hit => shown.has(hitKey(hit)) ? hit.messageId : "-" + hit.messageId)).toEqual(expected);
+    expect(store.loaded(threadId)).toBe(false);
+    expect.soft(Atomics.load(reads, 0) - before).toBeLessThan(BLOCK_ROWS);
+  };
+  await find(["right", "-left", "m0"]);
+  await chatListPage(store, threadId, 50);
+  expect(handles).toHaveLength(opened);
+  applySyncedRows(threadId, [row("m1", "m0", 1)]);
+  await find(["right", "-left", "m1", "m0"]);
+  applySyncedRows(threadId, [row("new", "left", end + 1)], "new");
+  await find(["new", "-right", "left", "-m1", "m0"]);
+  applySyncedRows(threadId, [row("left", "missing", end)]);
+  await find(["new", "-right", "left", "-m1", "-m0"]);
+});
+
+it("reuses the branch between Find keystrokes while the chat's jumps are still missing", async () => {
+  const { threadId } = fresh().createBot({}, { seedMessages: false });
+  const rows = Array.from({ length: 2_000 }, (_, i): Message => ({
+    id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: 1000 + i, role: "bot", kind: "text",
+    text: i === 5 ? "lantern alpha" : i === 10 ? "quartz beta" : `plain ${i}`,
+  }));
+  applySyncedRows(threadId, rows, rows.at(-1)!.id);
+  messageDatabase().prepare("INSERT OR IGNORE INTO jumps_unread VALUES (?)").run(threadId);
+  const store = fresh();
+  const find = async (query: string) => (await findInChat(threadId, query, 10, { store, skip: new Set() })).hits.map(hit => hit.messageId);
+  expect(await find("lantern")).toEqual(["m5"]);
+  const before = Atomics.load(reads, 0);
+  expect(await find("quartz")).toEqual(["m10"]);
+  expect(Atomics.load(reads, 0) - before).toBeLessThan(rows.length);
+});
+
+it("serves another chat while the first Find is still reading", async () => {
+  const { Worker } = await import("node:worker_threads");
+  const store = fresh();
+  const threadId = longChat();
+  const other = longChat();
+  await chatListPage(store, threadId, 50);
+  let release!: () => void;
+  let scanning: unknown, paging: unknown;
+  const post = Worker.prototype.postMessage;
+  const started = new Promise<void>(resolve => {
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: import("node:worker_threads").Worker, request, transfer) {
+      if (request.threadId === other) paging = this;
+      if (!request.find) return post.call(this, request, transfer);
+      scanning = this;
+      release = () => post.call(this, request, transfer);
+      resolve();
+    });
+  });
+  const find = findInChat(threadId, "row", 1, { store, skip: new Set() });
+  await started;
+  try {
+    expect((await chatListPage(store, other, 50))?.messages.at(-1)?.id).toBe("row-2047");
+    expect(paging).not.toBe(scanning);
+  } finally {
+    release();
+  }
+  expect((await find).hits[0].messageId).toBe("row-2047");
+});
 
 it("reads a page of old rows without fetching the same rows again for their parents", async () => {
   const threadId = longChat();

@@ -47,8 +47,8 @@ export const authMessageSchema = z.object({
   person: z.string().max(PERSON_NAME_MAX).optional(),
   /** The PC takes `poked` frames. Older relays strip this field. */
   pokes: z.literal(true).optional(),
-  /** The PC can answer a short guest link. Without it the relay drops the ones it had. Older relays strip this field. */
-  links: z.literal(true).optional(),
+  /** The PC can answer a short guest link. Without it the relay drops the ones it had. Not `links`: 1.0.360 says that and writes a # into its links. */
+  shortLinks: z.literal(true).optional(),
 });
 /** Relay to PC: session accepted. `ticket` and `account` are refreshes past half life. */
 export const readyMessageSchema = z.object({
@@ -67,8 +67,8 @@ export const readyMessageSchema = z.object({
   roomCodes: z.literal(true).optional(),
   /** The relay takes `poke` frames. Older PCs strip this field. */
   pokes: z.literal(true).optional(),
-  /** The relay takes `links` frames, and the site has the page for them. Older PCs strip this field. */
-  links: z.literal(true).optional(),
+  /** The relay takes `links` frames, and the site has the page for them. Older PCs strip this field, 1.0.361 too. */
+  shortLinks: z.literal(true).optional(),
 });
 /** Relay to PC: a phone waits on an empty pool. */
 const wantMessageSchema = z.object({ type: z.literal("want"), n: count });
@@ -107,7 +107,7 @@ export const GUEST_LINKS_PER_PC = 64;
 export const LINK_TAG_TRIES = 8;
 const guestLinkSchema = z.object({ name: z.string().max(LINK_NAME_MAX), tag: z.string().regex(LINK_TAG_RE) });
 export type GuestLinkName = z.infer<typeof guestLinkSchema>;
-/** PC to relay, only after a ready with `links`: every short guest link open on this PC. */
+/** PC to relay, only after a ready with `shortLinks`: every short guest link open on this PC. */
 const linksMessageSchema = z.object({ type: z.literal("links"), id: z.string().max(64), links: z.array(guestLinkSchema).max(GUEST_LINKS_PER_PC) });
 /** Relay to PC: the ones that lead here now. */
 const linkedMessageSchema = z.object({ type: z.literal("linked"), id: z.string(), links: z.array(guestLinkSchema) });
@@ -115,7 +115,7 @@ const linkedMessageSchema = z.object({ type: z.literal("linked"), id: z.string()
 /** The first two characters of a link's code. They follow from the PC, so nobody picks the ones of somebody else's link. */
 export function linkTag(name: string, label: string, turn: number): string {
   const [a, b] = createHash("sha256").update(JSON.stringify(["wink-link/1", name, label, turn])).digest();
-  return LINK_CODE_ALPHABET[a! % 32]! + LINK_CODE_ALPHABET[b! % 32]!;
+  return [a!, b!].map((byte) => LINK_CODE_ALPHABET[byte % LINK_CODE_ALPHABET.length]).join("");
 }
 
 export const relayMessageSchema = z.discriminatedUnion("type", [

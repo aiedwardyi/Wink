@@ -469,7 +469,7 @@ const TOOLS = [
         model: { type: "string", description: "Model picker id, any engine." },
         effort: { type: "string", description: "low, medium, high, ..." },
       },
-      required: ["name", "role", "instructions"],
+      required: ["name"],
     },
   },
   {
@@ -716,7 +716,7 @@ const TOOLS = [
   {
     name: "set_keep_going",
     description:
-      "Turn this bot's Agentic Mode switch on or off. Turn it on when the user asks you to keep going, work on your own, be agentic, or agentic mode: it approves this thread's task, including later plan edits, so save the plan with update_task_state first. Turning on requires a user-typed turn; off works in any turn. start_after delays an already-on switch in any turn.",
+      "Turn Agentic Mode on or off. Turn it on when the user asks to keep going, work on your own, be agentic, or agentic mode: it approves this task and later plan edits, so save the plan with update_task_state first. On Auto, start or retry in your own chat. On Ask or after Stop, wait for a user-typed turn. Off works in any turn. start_after delays it in any turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -970,6 +970,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, id: unknow
     if (r.busy) return { text: `That bot is busy right now — try again after it finishes.` };
     if (r.error) return { text: `Couldn't reach that bot: ${r.error}`, isError: true };
     if (r.taskId) return { text: String(r.text) };
+    if (r.replied === false) return { text: `No reply from ${r.botName ?? "Bot"}.\n${r.text ?? ""}`, isError: true };
     const shown = r.shown === true ? "\n\nThe user sees this reply in the chat, so add only your own take." : "";
     return { text: `${r.botName ?? "Bot"} replied:\n${r.text ?? "(no reply)"}${shown}` };
   }
@@ -1030,9 +1031,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, id: unknow
     const botName = String(args.name ?? "").trim();
     const role = String(args.role ?? "").trim();
     const instructions = String(args.instructions ?? "").trim();
-    if (!botName || !role || !instructions) {
-      return { text: "create_bot needs name, role, and instructions.", isError: true };
-    }
+    if (!botName) return { text: "Name required. 이름이 필요해요.", isError: true };
     const r = await api(`/api/internal/create-bot`, {
       method: "POST",
       body: JSON.stringify({
@@ -1296,7 +1295,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, id: unknow
       text: args.on
         ? args.start_after
           ? `Agentic Mode will wait until ${args.start_after}.`
-          : "Agentic Mode is on for this task. Wink starts the next pending step when nothing is running."
+          : "Agentic Mode is on for this task. When idle, Wink can start a pending step or resume unfinished work after an engine error."
         : "Agentic Mode is off. Running work is left alone.",
     };
   }

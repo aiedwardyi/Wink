@@ -46,7 +46,7 @@ export function CreateBotSheet({
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const canPick = Boolean(window.ogb?.pickFolder);
-  const noEngines = isEmptyEngineLaunch(state.instances);
+  const noEngines = isEmptyEngineLaunch(state.instances) && botName.draft === null && folderName.draft === null;
   const choices = providerKind ? providerModelChoices(state.instances).filter((choice) => choice.kind === providerKind) : [];
   const choiceKey = (choice: (typeof choices)[number]) => JSON.stringify([choice.selection.instanceId, choice.selection.model]);
   const providerSelection = choices.find((choice) => choiceKey(choice) === providerModel)?.selection;
@@ -75,8 +75,11 @@ export function CreateBotSheet({
   };
 
   useEffect(() => {
+    if (!closing) inputRef.current?.focus();
+  }, [closing, saving]);
+
+  useEffect(() => {
     if (closing) return;
-    inputRef.current?.focus();
     const dialog = dialogRef.current;
     if (!dialog) return;
     const onKey = (event: KeyboardEvent) => {

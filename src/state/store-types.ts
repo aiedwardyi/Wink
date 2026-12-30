@@ -161,6 +161,8 @@ export interface Message {
   webhook?: true;
   /** The turn ended before this reply finished. */
   stopped?: true;
+  /** What a reply had said when its turn read the person's next line. */
+  beforeLine?: true;
   /** The new-bot offer reply that carries the Import Memory prompt. */
   importOffer?: true;
   /** The model used for this user message. */
@@ -498,7 +500,7 @@ export interface Bot {
   /** Allow this bot's provider to read its own Orbit terminal screen. */
   shareTerminalWithChat?: boolean;
   /** null = off. Server-owned; toggled through /keep-going, never the bot PATCH. */
-  keepGoing?: { paused: "no-progress" | "bot-paused" | "other-pc" | "task-changed" | "usage-unknown" | "usage-stale" | null } | null;
+  keepGoing?: { paused: "no-progress" | "bot-paused" | "other-pc" | "task-changed" | "usage-unknown" | "usage-stale" | "usage-low" | "waiting" | null } | null;
   workerPermissions?: Message[];
   /** The chat list left workerPermissions out; the `workerStatus` action brings it. */
   workerStatusLater?: boolean;

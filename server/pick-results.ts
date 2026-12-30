@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { answersQuestion, isAskUserCard, shownAnswer, takenBack } from "../shared/open-question.ts";
-import { asks, beforeRequest, observation, saysNothing } from "../shared/pick-observation.ts";
+import { asks, beforeRequest, observation, PICK_MARK, saysNothing } from "../shared/pick-observation.ts";
 import { entryTime } from "../shared/timeline-time.ts";
 import { cutText } from "./group-steps.ts";
 import { typedWords } from "./pick-sources.ts";
@@ -199,14 +199,13 @@ function verdict(expect: string | undefined, message: string): boolean | undefin
   if (/^[,.:!]\s/.test(rest) && observation(rest.slice(1))) return true;
 }
 
-const marker = /\s*\((?:my pick|recommended|추천|내 선택)\)\s*/i;
-export const optionLabel = (option: string) => flat(option.replace(marker, " ")).toLowerCase();
+export const optionLabel = (option: string) => flat(option.replace(PICK_MARK, " ")).toLowerCase();
 
 export function saveQuestion(pick: PickEntry, question: Message, answer: Message): void {
   const text = question.card?.expect;
   if (!text || !validExpectation(text) || !isAskUserCard(question) || question.role !== "bot") return;
   if (pick.questionId !== question.id || pick.messageId !== answer.id || question.at >= (answer.actedAt ?? answer.at)) return;
-  const recommended = question.card!.options.filter((option) => marker.test(option));
+  const recommended = question.card!.options.filter((option) => PICK_MARK.test(option));
   if (recommended.length !== 1 || optionLabel(pick.picked) !== optionLabel(recommended[0]!)) return;
   pick.extra.push(line(EXPECTED, { text, at: question.at, questionId: question.id }));
 }

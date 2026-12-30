@@ -48,6 +48,15 @@ export function isUpdateInstallPending() {
   return pendingUpdateInstall;
 }
 
+export function keepDownloadedUpdate() {
+  updaterCoordinator?.keep?.(consumePendingUpdateInstall());
+}
+
+/** Settles once a pressed update is ready to quit or has given up. */
+export function updateUnderway() {
+  return updaterCoordinator?.underway?.();
+}
+
 export function applyPendingUpdateInstall() {
   if (!autoUpdater) throw new Error("updater unavailable");
   const started = callQuitAndInstall(autoUpdater);

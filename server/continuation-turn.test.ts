@@ -75,6 +75,19 @@ describe("previous engine continuations", () => {
     expect(started).toHaveBeenCalledTimes(2);
   });
 
+  it("notes only the new words of a restarted answer", () => {
+    const source = new EventBus(vi.fn());
+    const note = vi.fn();
+    routeContinuations(source, { previousEngine: () => true, started: vi.fn(), note, deny: vi.fn(), settled: vi.fn() });
+    const turn = { ...base, threadId: "chat" };
+    source.publish({ ...turn, type: "turn.started" });
+    for (const [itemId, delta] of [["a", "Apple "], ["a", "Ban"], ["b", "Pear "], ["b", "Plum"]]) {
+      source.publish({ ...turn, type: "content.delta", streamKind: "assistant_text", itemId, delta });
+    }
+    source.publish({ ...turn, type: "turn.completed", ok: true });
+    expect(note.mock.calls).toEqual([["chat", "Pear Plum"]]);
+  });
+
   it("keeps the foreground turn live and delivers one note even if the account changes again", () => {
     const source = new EventBus(vi.fn());
     const note = vi.fn();
@@ -83,14 +96,14 @@ describe("previous engine continuations", () => {
     let current = "new";
     routeContinuations(source, { previousEngine: (_, id) => id !== current, started: vi.fn(), note, deny, settled: vi.fn() }).subscribe(live);
     source.publish({ ...base, type: "turn.started" });
-    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", delta: "first" });
-    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "first" });
+    source.publish({ ...base, type: "content.delta", streamKind: "assistant_text", itemId: "a", delta: "first" });
+    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", itemId: "a", text: "first" });
     const foreground = { ...base, providerInstanceId: current, type: "turn.started" } as const;
     source.publish(foreground);
     current = "old";
     source.publish({ ...base, type: "request.opened", requestId: "r", requestType: "permission", tool: "read", summary: "file" });
     expect(deny).toHaveBeenCalledExactlyOnceWith("thread", "old", "r");
-    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", text: "second" });
+    source.publish({ ...base, type: "item.completed", itemType: "assistant_text", itemId: "b", text: "second" });
     expect(note).not.toHaveBeenCalled();
     source.publish({ ...base, type: "turn.completed", ok: true });
     expect(note).toHaveBeenCalledExactlyOnceWith("thread", "first\n\nsecond");

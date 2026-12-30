@@ -101,6 +101,7 @@ type BotChatRouteDeps = {
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
   resumePaneWakes: (botId: string) => void;
+  personJoined?: (botId: string, threadId: string) => void;
   drainQueuedSends: () => void;
   turnStartClaims: Map<string, string | undefined>;
   botHasActiveTurn: (botId: string, threadId?: string) => boolean;
@@ -260,6 +261,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     routines,
     busyResumeThreads,
     resumePaneWakes,
+    personJoined,
     drainQueuedSends,
     turnStartClaims,
     botHasActiveTurn,
@@ -401,6 +403,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     const record = () => {
       clearUnattended(bot.id, threadId);
       resumePaneWakes(bot.id);
+      if (human) personJoined?.(bot.id, threadId);
       // the user joined this turn, so its finish alerts
       paneNoteTurnThreads.delete(threadId);
       const message = ask
@@ -467,6 +470,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const quoting = (line: string) => consumable ? composeUserTurnPrompt(line, turnOpts) : promptWithReply(line, replyTo, turnOpts.userName);
       const prompt = [
         ...notes,
+        ...turnRegistry.steerNotes(threadId, text, human),
         ...(covered ? [ANSWER_NOW] : []),
         ...(pressure ? [pressure.text] : []),
         quoting(input),

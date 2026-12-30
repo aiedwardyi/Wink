@@ -11,7 +11,7 @@ import { DATA_DIR } from "./config.ts";
 import { createDreamLive } from "./dream-live.ts";
 import { botAsks } from "./memory-lookup.ts";
 import { Store } from "./store.ts";
-import { fileLeftovers, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
+import { fileLeftovers, isOpenAsk, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { readTaskResumePacket, TASK_STATE_DIR, taskStateUpdateSchema, writeTaskResumePacket, type TaskResumePacket } from "./task-state.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -93,6 +93,24 @@ describe("two asks of one update whose words clip alike", () => {
     const record = readTaskResumePacket(threadId)!;
     return { record, call: callTaskContext({ threadId, tasks: [] }, () => record) };
   };
+
+  it.each([true, false])("keeps the first of two clipped promises open in the list and call, legacy = %s", legacy => {
+    const title = "I will review the orchard survey and record the winter inspection details for the northern tract in ";
+    const filed = fileLeftovers(undefined, ["Oak", "Elm"].map(area => ({ promise: true, ask: title + area })), 100)!;
+    const asks = filed.asks;
+    if (legacy) for (const ask of asks) delete ask.matchKey;
+    const [first, second] = asks;
+    expect(first!.key).not.toBe(second!.key);
+    expect(first!.ask).toBe(second!.ask);
+    const old = seedTaskResumePacket({ botId: "bot", threadId: "old", text: "Review", messageId: "msg", now: 100, turnsAtWrite: 0 });
+    const latest = { ...old, threadId: "new", updatedAt: 200, asks: [{ ...second!, status: "done" as const, changedAt: 200 }] };
+    const read = (id: string) => id === "old" ? { ...old, asks } : latest;
+    const tasks = ["old", "new"].map(threadId => ({ threadId, title, createdAt: 100, resumeCursors: {} }));
+    const bot = { threadId: "new", tasks };
+    const open = botAsks(bot, read, new Set()).filter(isOpenAsk).map(row => row.id);
+    const voice = callTaskContext(bot, read);
+    expect({ open, voice }).toEqual({ open: [first!.id], voice: expect.stringContaining("1 active asks total") });
+  });
 
   it("keeps the later waiting status of one on a call", () => {
     const { call } = listed();

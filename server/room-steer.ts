@@ -75,7 +75,7 @@ export async function steerRoomSend(
   if (!steersSend(adapter, true, false)) return null;
   const said = answersCard ? linkedAnswerText(path, path.length, answersCard, text) : text;
   const notes = closedAskNotes(path, said, undefined, only.id, [], adapter.capabilities.ownToolsOnly);
-  const prompt = [...notes, promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
+  const prompt = [...notes, ...turnRegistry.steerNotes(slot, text, human), promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
   let dropped = false;
   let took = adapter?.capabilities.steerConsumed !== true;
   const input = beginPeerUserReply(only.id, slot, prompt, took ? "taken" : "pending", {

@@ -747,6 +747,31 @@ describe("EnginesSettings friends Connections list", () => {
     };
   }
 
+  it.each([true, false])("shows all five missing engines until leaving Connections (scan ready: %s)", async (ready) => {
+    const saved = mockInstances.splice(0);
+    const missing = saved.map((row) => ({ ...row, snapshot: { state: "unavailable" as const, cliMissing: true } }));
+    if (ready) mockInstances.push(...missing);
+    const { host, root } = await renderList();
+    const expanded = () => [...host.querySelectorAll("button")].find((node) => /Engines$/.test(node.textContent!))?.getAttribute("aria-expanded");
+    const show = (key?: number) => act(async () => root.render(createElement(I18nProvider, null, createElement(EnginesSettings, { key }))));
+    try {
+      if (!ready) {
+        mockInstances.push(...missing);
+        await show();
+      }
+      expect(expanded()).toBe("true");
+      expect(host.querySelectorAll("[data-engine-row]")).toHaveLength(5);
+      mockInstances[0] = saved[0]!;
+      await show();
+      expect(expanded()).toBe("true");
+      await show(2);
+      expect(expanded()).toBe("false");
+    } finally {
+      await act(async () => root.unmount());
+      mockInstances.splice(0, mockInstances.length, ...saved);
+    }
+  });
+
   it("shows a slow Muse in Connections without an install action", async () => {
     const restore = stage("muse", { snapshot: { state: "unavailable", cliMissing: false } });
     const { root, row } = await renderList();

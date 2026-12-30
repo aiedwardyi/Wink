@@ -64,6 +64,35 @@ describe("EventBus", () => {
     expect(seen).toHaveLength(0);
   });
 
+  it.each([["", "ghp_Qm7Zt4Lw9Xc2Vb6Nk8", ["Pd3Rf5", "Hj1Ty0Gs4Ua7 is"]], ["after a retry", "ghp_Qm7Zt4Lw9Xc2Vb6Nk8", ["Pd3Rf5Hj1Ty0Gs4Ua7", " is"]], ["with no deltas", "ghp_Qm7Zt4Lw9Xc2Vb6Nk8", []], ["in a key long enough alone", "ghp_Qm7Zt4Lw9Xc2Vb6Nk8Wq", ["Pd3Rf5Hj1Ty0Gs4Ua7 is"]]] as const)("hides the rest of a key when an answer starts over inside it %s", async (how, first, pieces) => {
+    const { instance, emit } = await liveInstance();
+    const bus = new EventBus();
+    bus.attach([instance]);
+    const seen: RuntimeEvent[] = [];
+    bus.subscribe((e) => seen.push(e));
+    const threadId = "restarted-key-" + how.replaceAll(" ", "-");
+    const say = (itemId: string, delta: string) => emit(testEvent({ threadId, type: "content.delta", streamKind: "assistant_text", itemId, delta }));
+    say("one", "The key is " + first);
+    if (how === "after a retry") emit(testEvent({ threadId, type: "turn.retrying", attempt: 1, delayMs: 0, reason: "fixture" }));
+    for (const piece of pieces) say("two", piece);
+    emit(testEvent({ threadId, type: "item.completed", itemType: "assistant_text", itemId: "two", text: "Pd3Rf5Hj1Ty0Gs4Ua7 is what I found." }));
+    emit(testEvent({ threadId, type: "turn.completed", ok: true }));
+    expect(seen.flatMap((e) => (e.type === "content.delta" && e.itemId === "two" ? [e.delta] : [])).join("")).toBe(pieces.length ? "«redacted 18 chars» is" : "");
+    expect(seen.find((e) => e.type === "item.completed")).toMatchObject({ text: "«redacted 18 chars» is what I found." });
+    expect(readFileSync(join(EVENTS_DIR, threadId + ".ndjson"), "utf8")).not.toMatch(/Qm7Zt4|Vb6Nk8|Pd3Rf5|Gs4Ua7/);
+  });
+
+  it.each([["The key is Apple and ", "Pear is"], ["The key is ghp_Qm7Zt4", "The key is"], ["My token: ", "Something else"]])("leaves an answer that starts over after %j as it is", async (first, next) => {
+    const { instance, emit } = await liveInstance();
+    const bus = new EventBus();
+    bus.attach([instance]);
+    const seen: string[] = [];
+    bus.subscribe((e) => { if (e.type === "content.delta" && e.itemId === "two") seen.push(e.delta); if (e.type === "item.completed" && e.itemType === "assistant_text") seen.push(e.text); });
+    for (const [itemId, delta] of [["one", first], ["two", next]]) emit(testEvent({ type: "content.delta", streamKind: "assistant_text", itemId, delta }));
+    emit(testEvent({ type: "item.completed", itemType: "assistant_text", itemId: "two", text: next }));
+    expect(seen.join("|")).toBe(next + "|" + next);
+  });
+
   it("tees every published event to the per-thread NDJSON log", () => {
     const bus = new EventBus();
     bus.publish(testEvent({ threadId: "log-me" }));

@@ -8,13 +8,13 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BotTrash } from "./bot-trash.ts";
-import { chatListPage, coldPageBefore, indexChats, openedOn } from "./cold-thread.ts";
+import { chatListPage, coldPageBefore, coldSummarySection, indexChats, openedOn } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { lateWorkerStatus } from "./late-worker-status.ts";
 import { withoutTaker } from "./line-taker.ts";
-import { applySyncedRows, closeMessageDb, deleteThread, messageDbFile, replaceThread, searchMessages, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
+import { appendMessage, applySyncedRows, closeMessageDb, deleteThread, messageDbFile, replaceThread, searchMessages, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
-import { closeRoomsDb, createRoom } from "./rooms/db.ts";
+import { appendRoomEntry, closeRoomsDb, createRoom } from "./rooms/db.ts";
 import { closeJoinedDb, myRoomBotThreads, saveMyRoomBot, setMyRoomBotTurn } from "./rooms/joined.ts";
 import { windowRow, writeRoomEntry } from "./rooms/mirror.ts";
 import { searchIndexFile } from "./search-index.ts";
@@ -553,6 +553,8 @@ describe("turn index of an unloaded chat", () => {
 });
 
 describe("media of an unloaded chat", () => {
+  afterEach(closeRoomsDb);
+
   async function mediaOf(store: Store, threadId: string) {
     const route = createThreadRoutes({ dataDir: DATA_DIR, store, threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn() } as unknown as Parameters<typeof createThreadRoutes>[0]);
     let body = "";
@@ -576,6 +578,87 @@ describe("media of an unloaded chat", () => {
     expect(cold.loadedAtOnce).toBe(false);
     expect(loaded.list.ids.length).toBeGreaterThan(20);
     expect(cold.list).toEqual(loaded.list);
+  });
+
+  const fresh = () => new Store(() => ({ instanceId: "test", model: "test" }));
+  const plainRows = () => Array.from({ length: 5_200 }, (_, i): Message => ({
+    id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: 1000 + i, role: "bot", kind: "text", text: `plain ${i}`,
+  }));
+
+  it("includes a guest's upload and a teammate's bare file path before the group loads", async () => {
+    removeTestData(DATA_DIR);
+    const writer = fresh();
+    const bot = writer.createBot({}, { seedMessages: false });
+    const room = createRoom("HostedRoom");
+    const { threadId } = writer.createGroup("HostedGroup", [bot.id], false, undefined, undefined, { roomId: room.id });
+    const entry = appendRoomEntry(room.id, {
+      author: { kind: "person", id: "visitor-1", name: "Guest" },
+      text: "Guest picture",
+      files: [{ id: "vf-1", name: "guest.png", type: "image/png", bytes: 42, sha256: "abc" }],
+    });
+    const rows = plainRows();
+    rows[10] = { id: "m10", parentId: "m9", at: 1010, role: "bot", kind: "note", noteType: "visitor", quiet: true, roomEntryId: entry.id };
+    rows[20] = {
+      ...rows[20]!, text: "See C:\\repo\\plan.md",
+      author: { kind: "bot", id: "peer-1", name: "Peer", owner: "teammate-1" },
+      roomLinks: { "C:\\repo\\plan.md": { id: "rl-1", name: "plan.md", type: "text/markdown", bytes: 88, sha256: "def" } },
+    };
+    applySyncedRows(threadId, rows, "m5199");
+    await indexChats();
+
+    const { list } = await mediaOf(fresh(), threadId);
+    const loaded = fresh();
+    loaded.activePath(threadId);
+    const full = await mediaOf(loaded, threadId);
+    expect(full.list.ids).toEqual(["m20", "m10"]);
+    expect(list).toEqual(full.list);
+  });
+
+  it("skips empty media pages after a helper adds a plain note", async () => {
+    removeTestData(DATA_DIR);
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    applySyncedRows(threadId, plainRows(), "m5199");
+    await indexChats();
+    appendMessage(threadId, { id: "m5200", parentId: "m5199", at: 9999, role: "bot", kind: "note", text: "[pane 00000001] plain step" });
+
+    const requests = vi.spyOn(Worker.prototype, "postMessage");
+    try {
+      expect((await mediaOf(fresh(), threadId)).list.ids).toEqual([]);
+      expect(requests.mock.calls.filter(([request]) => request && "media" in request)).toHaveLength(0);
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
+  it("skips empty media pages after indexing and finds a picture added to an old line", async () => {
+    removeTestData(DATA_DIR);
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 8_200 }, (_, i): Message => ({
+      id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i, role: "bot", kind: "text", text: "plain",
+    }));
+    rows[1] = { ...rows[1]!, kind: "note", text: "[pane abcd1234] [Files] Read the folder." };
+    rows[2] = { ...rows[2]!, role: "user", text: "[todo] Read the files." };
+    applySyncedRows(threadId, rows, rows.at(-1)!.id);
+    const cold = new Store(() => ({ instanceId: "test", model: "test" }));
+    expect((await mediaOf(cold, threadId)).list.ids).toEqual([]);
+    const requests = vi.spyOn(Worker.prototype, "postMessage");
+    try {
+      await indexChats();
+      await coldSummarySection(["body"], 10);
+      const worker = (key: string) => requests.mock.contexts[requests.mock.calls.findIndex(([request]) => key in request)];
+      expect(worker("emptyMedia")).toBeDefined();
+      expect(worker("emptyMedia")).not.toBe(worker("section"));
+      expect((await mediaOf(cold, threadId)).list.ids).toEqual([]);
+      expect(requests.mock.calls.filter(([request]) => request.media)).toHaveLength(0);
+    } finally {
+      requests.mockRestore();
+    }
+    applySyncedRows(threadId, [{ ...rows[0]!, kind: "screen", image: "example.png" }]);
+    expect((await mediaOf(cold, threadId)).list.ids).toEqual(["m0"]);
+    await indexChats();
+    expect((await mediaOf(cold, threadId)).list.ids).toEqual(["m0"]);
+    expect(cold.loaded(threadId)).toBe(false);
   });
 
   it("returns only media candidates from a long cold chat", async () => {
@@ -625,6 +708,7 @@ describe("media of an unloaded chat", () => {
     rows[8198]!.text = "[inactive](C:/inactive.png)";
     rows[8199] = { ...rows[8199]!, parentId: "m8197", text: "[again](C:/files/linked.png)" };
     applySyncedRows(threadId, rows, "m8199");
+    await indexChats();
     const cold = fresh();
     const { list } = await mediaOf(cold, threadId);
     const full = fresh();

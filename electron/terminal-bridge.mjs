@@ -5,6 +5,7 @@ import { handleServerErrorReport } from "./error-report-capture.mjs";
 import { streamMapPanes } from "./map-events.mjs";
 import { loadTerminalBridgeToken } from "./terminal-discovery.mjs";
 import { verifyWorkerHook } from "./worker-hook-peer.mjs";
+import { workerEngine } from "./worker-selector.mjs";
 
 const BOT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const GRANT_PREFIX = "orbit-terminal-read-v1";
@@ -27,7 +28,7 @@ function accountRuns(value) {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Worker run fields are untyped host output.
     if (typeof botId !== "string" || typeof paneId !== "string" || label !== null && typeof label !== "string" || typeof accountId !== "string") return null;
     if (!BOT_ID_RE.test(botId) || paneId.length < 1 || paneId.length > 128 || label !== null && label.length > 40
-      || !["claude", "codex", "gemini"].includes(engine) || !/^[\w.-]{1,128}$/.test(accountId)
+      || !/^\w{1,32}$/.test(engine) || !/^[\w.-]{1,128}$/.test(accountId)
       || ["constructor", "prototype", "__proto__", ".", ".."].includes(accountId.toLowerCase())
       || !Number.isSafeInteger(accountGeneration) || accountGeneration < 0 || !["busy", "idle", "limit", "starting"].includes(state)) return null;
     runs.push({ botId, paneId, label, engine, accountId, accountGeneration, state });
@@ -262,7 +263,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         const botId = parsed.searchParams.get("botId");
         const engine = parsed.searchParams.get("engine");
-        if (botId !== null && !BOT_ID_RE.test(botId) || engine !== null && !["claude", "codex", "gemini"].includes(engine)) return json(res, 400, { error: "Invalid worker run filter" });
+        if (botId !== null && !BOT_ID_RE.test(botId) || engine !== null && !workerEngine(engine)) return json(res, 400, { error: "Invalid worker run filter" });
         try {
           const filter = {};
           if (botId !== null) filter.botId = botId;
@@ -302,9 +303,12 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         try {
           const sessions = {};
           const scripts = {};
-          const labels = host.paneLabels ? host.paneLabels(sessions, scripts) : {};
+          const working = {};
+          await host.readTurns?.();
+          const labels = host.paneLabels ? host.paneLabels(sessions, scripts, working) : {};
           const body = paneCountBody(labels);
           if (Object.keys(scripts).length) body.scripts = scripts;
+          if (Object.keys(working).length) body.working = working;
           if (!Object.keys(labels).length || Object.keys(sessions).length) body.sessions = sessions;
           return json(res, 200, body);
         } catch (error) {

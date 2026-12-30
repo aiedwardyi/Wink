@@ -135,6 +135,30 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"] as const)("%s focus rin
     expect(await focus()).toMatchObject({ id: "next", outline: "none" });
   });
 
+  it("leaves no ring on a message after a right-click and Escape, and keeps it for Shift+F10", async () => {
+    const { tab, focus } = await open(engine);
+    await tab.evaluate(() => {
+      const message = document.getElementById("row")!;
+      const menu = document.querySelector("dialog")!;
+      message.tabIndex = -1;
+      message.className = "outline-none";
+      const show = () => { menu.open = true; menu.querySelector("button")!.focus(); };
+      message.oncontextmenu = (event) => { event.preventDefault(); show(); };
+      message.onkeydown = (event) => { if (event.shiftKey && event.key === "F10") { event.preventDefault(); show(); } };
+      window.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        menu.close();
+        message.focus();
+      });
+    });
+    await tab.locator("#row").click({ button: "right" });
+    await tab.keyboard.press("Escape");
+    expect(await focus()).toEqual(plain);
+    await tab.keyboard.press("Shift+F10");
+    await tab.keyboard.press("Escape");
+    expect(await focus()).toMatchObject({ id: "row", outline: "solid" });
+  });
+
   it("keeps a drag that ends on another control quiet across a modifier key", async () => {
     const { tab, focus } = await open(engine);
     await tab.evaluate(() => {

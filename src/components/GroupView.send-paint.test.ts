@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setRoomHolds } from "@/lib/drafts";
 import { I18nProvider } from "@/lib/i18n";
+import { TRANSCRIPT_TAIL_SIZE } from "@/lib/transcript-window";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 
 import { GroupView } from "./GroupView";
@@ -96,6 +97,13 @@ async function mount(idle = false, messages = room.messages, extra: Partial<Grou
 }
 
 describe("GroupView sent lines", () => {
+  it("measures the short tail at its real height when a group opens", async () => {
+    await mount(true, Array.from({ length: 200 }, (_, i) => line(String(i), "Line " + i)));
+    const pane = host.querySelector<HTMLElement>("[data-room-transcript]")!;
+    expect(pane.querySelectorAll("[data-mid]")).toHaveLength(TRANSCRIPT_TAIL_SIZE);
+    expect(pane.hasAttribute("data-compact-transcript")).toBe(true);
+  });
+
   it("shows a line the moment it is sent, while the server still holds it", async () => {
     await mount();
     await act(async () => store.dispatch({ type: "sendGroup", groupId: "g1", text: "one more thing", sendId: "s1" }));

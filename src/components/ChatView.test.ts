@@ -567,7 +567,7 @@ describe("ChatView worker rows", () => {
       expect(states(host).slice(0, 2)).toEqual(["working", "ended"]);
       expect(rows(host).slice(0, 2).map((row) => Boolean(row.querySelector(".lucide-chevron-down")))).toEqual([false, true]);
       await act(async () => { rows(host)[0]!.click(); });
-      expect(onOpenTerminalPane).toHaveBeenCalledWith("p1");
+      expect(onOpenTerminalPane).toHaveBeenCalledWith("p1", true);
       expect(host.querySelector("[data-orbit-worker]")).toBeNull();
       await act(async () => { rows(host)[1]!.click(); });
       expect(host.textContent).toContain("Ran in C:\\repo");
@@ -783,7 +783,7 @@ describe("ChatView worker rows", () => {
       expect(entry.textContent).toContain("COPY");
       expect(entry.textContent).not.toContain("WORK");
       await act(async () => entry.click());
-      expect(onOpen).toHaveBeenCalledWith(liveDone);
+      expect(onOpen).toHaveBeenCalledWith(liveDone, true);
       // on desktop the pane stays: the opened worker shows in its Terminal tab
       expect(workerList()).not.toBeNull();
     } finally {

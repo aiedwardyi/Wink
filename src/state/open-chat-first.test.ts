@@ -9,6 +9,7 @@ import * as call from "@/lib/call";
 import { botDraftId, setDraft, storedDraft } from "@/lib/drafts";
 import * as phone from "@/lib/phone-swipe";
 import { speaker } from "@/lib/tts";
+import { unreadReplyCount } from "@/lib/unread";
 import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
 import { openNotificationTarget, StoreProvider, useStore, useStreaming, visibleMessages, type Bot, type Group, type Message } from "./store";
 import { createOpenChatFirst } from "./open-chat-first";
@@ -155,6 +156,23 @@ it.each([12, 13])("keeps the reply read when the list was taken at %i", async at
   await whole.answer(list(at, 2, { bots: [chat, bot("b", 1)] }));
   expect(reads()).toEqual([{ unread: false, readAt: reply.at }]);
   expect(store.state.bots[0].unread).toBe(false);
+});
+
+it("speaks, buzzes and marks one reply read when a line split it in two", async () => {
+  const { mine, whole, reads, speak, buzz } = await replyOnPage();
+  const chat = bot("a", 1, { speakReplies: true });
+  await mine.answer(answer(chat, 10));
+  await whole.answer(list(10, 1, { bots: [chat] }));
+  const post = (n: number, fields: object) => send({ kind: "message", threadId: "t-a", message: { ...row("t-a", n), replyTurnId: "turn", ...fields } }, 10 + 2 * n);
+  await post(1, { role: "user", text: "Winter", steered: true });
+  await post(2, { text: "Maple", replySource: "commentary", beforeLine: true });
+  await send({ kind: "bot", bot: { id: "a", threadId: "t-a", busy: true } }, 15);
+  await post(3, { text: "Snow", replySource: "final_answer" });
+  await send({ kind: "bot", bot: { id: "a", threadId: "t-a", unread: true } }, 17);
+  expect.soft(speak.mock.calls.map(([text]) => text)).toEqual(["Snow"]);
+  expect.soft(buzz).toHaveBeenCalledOnce();
+  expect.soft(unreadReplyCount(true, undefined, store.state.bots[0].messages)).toBe(1);
+  expect(reads()).toEqual([{ unread: false, readAt: 1_003 }]);
 });
 
 it("speaks, buzzes and marks a reply read once when its events trail the newer list", async () => {

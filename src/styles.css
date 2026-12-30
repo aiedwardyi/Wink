@@ -2111,6 +2111,16 @@ html:lang(ko) {
   --radius-xl: 0px;
 }
 
+/* Modal numbers a row from its top: step over a teammate's bubble edge, the gap under tool steps and a quote's edge. */
+[data-skin="modal"] [data-orbit-transcript] :is([data-mid], [data-team-room-row]):has(> [data-orbit-message="peer"]:last-child)::before,
+[data-skin="modal"] [data-orbit-transcript] :is([data-run], [data-mid]:has(> .term-step)) + [data-mid]:has(> [data-orbit-message="bot"]:last-child)::before {
+  margin-top: 0.625rem;
+}
+
+[data-skin="modal"] [data-orbit-transcript] :is([data-mid], [data-team-room-row]):has([data-reply-quote])::before {
+  padding-top: 0.375rem;
+}
+
 [data-skin="modal"] {
   --color-app: #0b0c14;
   --color-panel: #10111b;

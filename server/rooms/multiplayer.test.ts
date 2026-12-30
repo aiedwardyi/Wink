@@ -122,7 +122,7 @@ describe("the host bot's room prompt", () => {
     const deps = {
       bot: store.bot(wink), group: { ...group, hosted: room.hosted }, roster: "@Wink", userName: "Edward", teammatesLine: teammates,
       detailedRepliesEnabled: () => false, cfg: {}, reactionSystemGuidance: () => "", coordinationPrompt: "", fullTools: false, peerLimited: false, integrations: {},
-      works: true, guestReadOnly: false, unshared: false, TASK_STATE_GUIDANCE: "Keep the task state.", GROUP_PLAN_NOTICE, reactionToolGuidance: () => "", roomPersona: load("roomPersona", { store, oneLineName }), bulletinLine: () => "", ...turn,
+      works: true, guestReadOnly: false, unshared: false, lead: null, forGuests: false, guests: { quote: "" }, TASK_STATE_GUIDANCE: "Keep the task state.", GROUP_PLAN_NOTICE, reactionToolGuidance: () => "", roomPersona: load("roomPersona", { store, oneLineName }), bulletinLine: () => "", ...turn,
     };
     return new Function(...Object.keys(deps), `${js(system.getText(index))}\nreturn system;`)(...Object.values(deps));
   }
@@ -203,7 +203,7 @@ describe("a group turn's reply line", () => {
   // what a room this PC joined hands startTurn
   function joinedOpts(): StartOpts {
     const started: StartOpts[] = [];
-    const deps = { joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), myRoomBotTurns: { unshared: () => undefined }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn: async (_botId: string, _prompt: string, opts: StartOpts) => started.push(opts) };
+    const deps = { joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), myRoomBotTurns: { unshared: () => undefined, orders: () => undefined }, warmLinks: () => {}, roomLimits: { prepare: () => {} }, startTurn: async (_botId: string, _prompt: string, opts: StartOpts) => started.push(opts) };
     const wiring = property("startTurn", "joinedRoomThreads.add");
     new Function(...Object.keys(deps), `return ${js(`(${wiring.initializer.getText(index)})`).trim().replace(/;$/, "")};`)(...Object.values(deps))("bot", "task-1", "prompt", "typed", () => {}, false, false);
     return started[0]!;
@@ -968,9 +968,9 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   it("keeps About You out of a chained turn that carries a teammate's ask and prior answer", () => {
     const aboutYou = (authority: string | undefined, chainAsk: unknown, forGuests = false) => new Function(
-      "authority", "chainAsk", "forGuests", "aboutYouPrompt", "bot", "role", "mayUseTool", "notesShare",
+      "authority", "chainAsk", "forGuests", "aboutYouPrompt", "bot", "role", "mayUseTool", "guestChain", "memberReminders", "spoken", "notesShare",
       `const asked = ${runnerConst("asked")};\nreturn ${runnerConst("roomSystem").match(/\(\(typeof asked[\s\S]*?aboutYouPrompt\(bot\.id, notesShare\?\.facts\)\)/)![0]};`,
-    )(authority, chainAsk, forGuests, () => "owner-about-you", { id: wink }, "owner", mayUseTool);
+    )(authority, chainAsk, forGuests, () => "owner-about-you", { id: wink }, "owner", mayUseTool, false, new WeakSet(), new Set());
     expect(aboutYou(undefined, undefined)).toBe("owner-about-you");
     expect(aboutYou(undefined, { answerId: "host-answer" })).toBe("owner-about-you");
     expect(aboutYou("ask-1", undefined)).toBe("");

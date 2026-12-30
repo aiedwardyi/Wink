@@ -1,13 +1,16 @@
 // Wrong codes of short guest links. Counted for each address by itself, so nobody can use up somebody else's tries.
 // Right ones are never counted: a guest who taps a link notices nothing.
 import { steadyNow } from "../../shared/steady-time.ts";
+import { sha256 } from "../phone-devices.ts";
 
 const HOUR = 60 * 60_000;
 const PER_HOUR = 5;
+const ENTRIES_MAX = 65_536;
 
 /** A provider hands one customer a whole IPv6 /48. */
 const network = (address: string) => (address.endsWith("::/64") ? address.split(":").slice(0, 3).join(":") : address);
-const keyOf = (name: string, address: string) => `${name} ${network(address)}`;
+/** One of 4,096 numbers for a name: made-up names count too and must not fill the memory. */
+const keyOf = (name: string, address: string) => `${sha256(name).slice(0, 3)} ${network(address)}`;
 
 export class LinkTries {
   /** The one that was wrong last stands last. */
@@ -29,7 +32,7 @@ export class LinkTries {
     this.wrongs.delete(key);
     this.wrongs.set(key, times);
     for (const [old, at] of this.wrongs) {
-      if (at.at(-1)! > this.now() - HOUR) break;
+      if (this.wrongs.size <= ENTRIES_MAX && at.at(-1)! > this.now() - HOUR) break;
       this.wrongs.delete(old);
     }
   }

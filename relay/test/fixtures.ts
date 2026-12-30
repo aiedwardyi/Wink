@@ -243,6 +243,8 @@ export interface Control {
   socket: TLSSocket;
   reader: FrameReader;
   ready: ReadyMessage;
+  /** Every byte up to ready, with the fields the schema strips. */
+  raw: string;
 }
 
 /** Opens a control channel and authenticates. Rejects with the first non-ready frame or close. */
@@ -258,11 +260,15 @@ export async function openControl(
     name?: string;
     person?: string;
     pokes?: boolean;
+    shortLinks?: boolean;
+    /** Offers short links the way 1.0.361 does. */
     links?: boolean;
   } = {},
 ): Promise<Control> {
   const socket = await connectRelay(h, ALPN_CONTROL);
   socket.on("error", () => {});
+  let raw = "";
+  socket.on("data", (chunk) => (raw += chunk));
   const reader = new FrameReader(socket);
   const hello = await reader.next();
   if (hello?.type !== "hello") throw new Error("no hello");
@@ -278,13 +284,14 @@ export async function openControl(
   if (opts.name !== undefined) auth.name = opts.name;
   if (opts.person !== undefined) auth.person = opts.person;
   if (opts.pokes) auth.pokes = true;
-  if (opts.links) auth.links = true;
+  if (opts.shortLinks) auth.shortLinks = true;
+  if (opts.links) Object.assign(auth, { links: true });
   socket.write(encodeFrame(auth));
   const ready = await reader.next();
   if (ready?.type !== "ready") {
     throw Object.assign(new Error(ready ? `got ${ready.type}` : "closed"), { frame: ready });
   }
-  return { socket, reader, ready };
+  return { socket, reader, ready, raw };
 }
 
 /** Opens a data channel and sends `join`. */

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
-import type { Message } from "./store.ts";
+import { Store, type Message } from "./store.ts";
 import { planCompaction } from "./context-compaction.ts";
-import { doneForTurn, doneNote, doneSteps, stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, turnEndStamp, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
+import { doneForTurn, doneNote, doneSteps, stoppedAtLine, stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, turnEndStamp, type GroupTurn, type SettledReply, type StoppedRow } from "./stopped-reply.ts";
 
 const event = (turnId: string, patch: Record<string, unknown>) => ({
   provider: "claudeAgent", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: "t1", turnId, ...patch,
@@ -19,6 +19,61 @@ function rig() {
 }
 
 describe("stoppedReplies", () => {
+  it.each([false, true])("saves only the current stopped reply with the first item completed = %s", completed => {
+    const store = new Store(() => ({ instanceId: "stub", model: "sample" }));
+    const { threadId } = store.createBot({ name: "River" }, { seedMessages: false });
+    const tracker = stoppedReplies((id, row) => store.appendMessage(id, { role: "bot", kind: "text", ...row, stopped: true }));
+    const emit = (fields: object) => tracker.observe({
+      eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), provider: "codex", threadId, turnId: "one", ...fields,
+    } as RuntimeEvent, () => "cancelled");
+    const write = (itemId: string, text: string) => emit({ type: "content.delta", streamKind: "assistant_text", itemId, delta: text });
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Choose a color" });
+    emit({ type: "turn.started" });
+    write("original", "Blue");
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Choose a warm tone", steered: true });
+    if (completed) emit({ type: "item.completed", itemType: "assistant_text", itemId: "original", text: "Blue" });
+    write("replacement", "Or");
+    write("replacement", "ange");
+    emit({ type: "turn.completed", ok: false });
+    const rows = store.activePath(threadId);
+    const resume = stoppedRepliesSinceLastUserTurn(rows, new Set()).join(" ");
+    expect({ saved: rows.filter(row => row.stopped).map(row => row.text), resumed: resume.split("\n").at(-1) }).toEqual({ saved: ["Orange"], resumed: "Orange" });
+  });
+
+  it("saves only the new words when a restarted answer is stopped", () => {
+    const saved: (string | undefined)[] = [];
+    const replies = stoppedReplies((_thread, row) => { saved.push(row.text); });
+    for (const [itemId, delta] of [["a", "Apple "], ["a", "Ban"], ["b", "Pear "], ["b", "Plum"]]) {
+      replies.observe(event("turn", { type: "content.delta", streamKind: "assistant_text", itemId, delta }), () => undefined);
+    }
+    replies.observe(done("turn", false), () => "cancelled");
+    expect(saved).toEqual(["Pear Plum"]);
+  });
+
+  it.each([["goes on", " grows", ["Maple grows"]], ["stays there", "", []]])("saves a message its line cut whole when it %s and the turn stops", (_how, more, expected) => {
+    const { saved, feed } = rig();
+    const write = (text: string) => feed(event("a", { type: "content.delta", streamKind: "assistant_text", itemId: "one", delta: text }));
+    write("Maple");
+    feed(event("a", { type: "item.completed", itemType: "assistant_text", itemId: "one", text: "Maple", beforeLine: true }));
+    if (more) write(more);
+    feed(done("a", false));
+    expect(saved.map((row) => row.text)).toEqual(expected);
+  });
+
+  it.each([
+    ["ends well", "", true, []],
+    ["goes on after it", " One more look.", true, ["Nothing new. One more look."]],
+    ["is cut", "", false, ["Nothing new."]],
+  ])("a turn that chose no reply after its words and %s", (_how, more, ok, expected) => {
+    const { saved, feed } = rig();
+    feed(delta("a", "Nothing new."));
+    feed(event("a", { type: "item.started", itemType: "tool", itemId: "quiet", title: "mcp__agents__no_reply_needed" }));
+    feed(event("a", { type: "item.completed", itemType: "tool", itemId: "quiet", ok: true }));
+    if (more) feed(delta("a", more));
+    feed(done("a", ok));
+    expect(saved.map((row) => row.text)).toEqual(expected);
+  });
+
   it("saves the streamed words when the turn ends early", () => {
     const { saved, feed } = rig();
     feed(delta("a", "Half of "));
@@ -35,14 +90,21 @@ describe("stoppedReplies", () => {
     expect(saved).toEqual([]);
   });
 
-  it("saves nothing once the block completed or the turn finished whole", () => {
+  it("saves nothing once the block completed", () => {
     const { saved, feed } = rig();
     feed(delta("a", "Whole answer"));
     feed(event("a", { type: "item.completed", itemType: "assistant_text", text: "Whole answer" }));
     feed(done("a", false));
-    feed(delta("b", "Tail"));
-    feed(done("b", true));
     expect(saved).toEqual([]);
+  });
+
+  it("keeps the last words once when the turn succeeds without finishing the message", () => {
+    const { saved, feed } = rig();
+    feed(delta("b", "Maple"));
+    feed(done("b", true));
+    feed(done("b", true));
+    expect(saved).toMatchObject([{ text: "Maple", replyTurnId: "b", unfinished: true }]);
+    expect(saved[0]).not.toHaveProperty("stopped");
   });
 
   it("keeps the replacement turn's block when the stopped turn settles late", () => {
@@ -152,6 +214,22 @@ describe("stoppedRepliesSinceLastUserTurn", () => {
   it("is empty when the last reply finished", () => {
     expect(stoppedRepliesSinceLastUserTurn([row("u1", { role: "user", text: "Hi" }), row("b1", { text: "Hello" }), row("u2", { role: "user", text: "More" })], new Set(["u2"]))).toEqual([]);
   });
+});
+
+it("tells a bot the half above a line was its stopped reply, and settles on what it had said before", () => {
+  const store = new Store(() => ({ instanceId: "stub", model: "sample" }));
+  const { threadId } = store.createBot({ name: "River" }, { seedMessages: false });
+  const say = (text: string, patch: Partial<Message> = {}) => store.appendMessage(threadId, { role: "bot", kind: "text", text, ...patch });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "When does it leave?" });
+  const settled = (row: Message, before?: SettledReply | null): SettledReply => ({ text: row.text!, messageId: row.id, at: row.at, ...(before !== undefined && { before }) });
+  const note = settled(say("Checking."));
+  const first = settled(say("The ferry leaves", { beforeLine: true }), note);
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "Add the date", steered: true });
+  const half = settled(say("It is", { beforeLine: true }), first);
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "And the pier", steered: true });
+  expect(stoppedAtLine(store, threadId, "turn", half)).toEqual(note);
+  expect(stoppedRepliesSinceLastUserTurn(store.messagesFor(threadId), new Set())).toEqual([expect.stringMatching(/stopped before you finished[^]*\nIt is$/)]);
+  expect(stoppedAtLine(store, threadId, "turn", note)).toEqual(note);
 });
 
 describe("what the replies an edit takes away had done", () => {

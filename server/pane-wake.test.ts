@@ -249,7 +249,7 @@ describe("PaneWakeScheduler", () => {
     const { scheduler, wake } = harness();
     const startTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
     const scope = { startTurn, warmLinks: () => {}, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
-      store: { activePathBack: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
+      myRoomBotTurns: { orders: () => true }, store: { activePathBack: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
     const joined = new Function("scope", `with (scope) { return ({ ${handler} }).startTurn; }`)(scope);
     // The joined room catches rejected starts itself and the scheduler only sees the enqueue.
     wake.mockImplementation((bot, thread) => {
@@ -260,7 +260,7 @@ describe("PaneWakeScheduler", () => {
     expect(startTurn).toHaveBeenCalledOnce();
     scheduler.accountReady("main");
     expect(startTurn).toHaveBeenCalledTimes(2);
-    expect(startTurn).toHaveBeenLastCalledWith("bot", "wake", expect.objectContaining({ threadId: "joined", groupReply: true, guest: true, paneNoteWake: true }));
+    expect(startTurn).toHaveBeenLastCalledWith("bot", "wake", expect.objectContaining({ threadId: "joined", groupReply: true, guest: true, orders: true, paneNoteWake: true }));
   });
 
   it("coalesces the boot pass and a fresh notification after a failed wake", async () => {

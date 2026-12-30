@@ -27,6 +27,7 @@ import {
 } from "@/lib/memory-drafts";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { requestNotificationPermission } from "@/lib/notify";
+import { ServerError } from "@/lib/server-error-text";
 import { useSavedField } from "@/lib/saved-field";
 import { saveField } from "../../shared/saved-field";
 import { folderProblem } from "@/lib/folder-error";
@@ -120,6 +121,8 @@ const KEEP_GOING_PAUSED = {
   "task-changed": "bot.keepGoingTaskChanged",
   "usage-unknown": "bot.keepGoingUsageUnknown",
   "usage-stale": "bot.keepGoingUsageStale",
+  "usage-low": "bot.keepGoingUsageLow",
+  waiting: "bot.keepGoingWaiting",
 } as const;
 
 function KeepGoingCard({ bot }: { bot: Bot }) {
@@ -146,7 +149,7 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
       trackFeature(on ? "agentic.off" : "agentic.on");
       if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(on && e instanceof ServerError && e.status === 409 ? e.raw : e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }

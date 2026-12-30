@@ -5,7 +5,7 @@
 // Stream. The shapes and names are kept so the two codebases stay mutually
 // readable.
 
-import type { SafetyEngine } from "../shared/chat-error.ts";
+import { CLI_FAILURE, type SafetyEngine } from "../shared/chat-error.ts";
 import type { ModelDestinations } from "../shared/local-models.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import type { TurnTrace, UsageObserver } from "./turn-timing.ts";
@@ -146,7 +146,7 @@ export type RuntimeEvent = RuntimeEventBase &
         /** the link of the pull request this call opened */
         pr?: string;
       }
-    | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** the engine said the turn ends on these words */ last?: boolean; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
+    | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer"; /** the engine said the turn ends on these words */ last?: boolean; /** cut by a line the engine read */ beforeLine?: true; /** Voice turns only, where one text joins several steps: the last step's own words, or null when they cannot be told apart. */ final?: string | null }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
     | {
         type: "request.opened";
@@ -616,9 +616,9 @@ export interface ProviderInstance {
   canRecoverSignOut?(): boolean;
   /** Runs `work` alone on this login right after a sign-in check that ends after the call, with that check's answer; a check asked meanwhile starts after `work`.
    * Where checks and the logout share one line (Claude), a sign-out compares and logs out in `work`. */
-  afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T>;
+  afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated" | "reason">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T>;
   /** A focus refresh may wait on this login's verification without starting a new check. */
-  joinSignInCheck?(signal: AbortSignal): Promise<Pick<ProviderSnapshot, "authenticated" | "account">>;
+  joinSignInCheck?(signal: AbortSignal): Promise<Pick<ProviderSnapshot, "authenticated" | "account" | "reason">>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
   /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */
@@ -683,6 +683,6 @@ let eventCounter = 0;
 // Usage reads cliMissing as Not Installed, so every driver builds this one snapshot.
 export const cliNotFound = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` CLI not found`, cliMissing: true });
 // An installed CLI that is slow or failing; only cliNotFound means Install.
-export const cliNotAnswering = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` did not answer --version`, cliMissing: false });
+export const cliNotAnswering = (cause: keyof typeof CLI_FAILURE = "silent"): ProviderSnapshot => ({ state: "unavailable", reason: CLI_FAILURE[cause], cliMissing: false });
 export const newEventId = () => `ev-${Date.now().toString(36)}-${(eventCounter++).toString(36)}`;
 export const newId = () => crypto.randomUUID();

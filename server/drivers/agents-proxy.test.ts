@@ -483,6 +483,9 @@ describe("agents-proxy MCP surface", () => {
     const tool = list.result.tools.find((t: { name: string }) => t.name === "set_keep_going");
     expect(tool.description).toContain("keep going, work on your own, be agentic, or agentic mode");
     expect(tool.description).toContain("Agentic Mode");
+    expect(tool.description).toContain("On Auto, start or retry in your own chat.");
+    expect(tool.description).toContain("On Ask or after Stop, wait for a user-typed turn.");
+    expect(tool.description).toContain("Off works in any turn.");
     expect(tool.inputSchema.required).toEqual(["on"]);
     keepGoingResponse = { status: 200, body: { ok: true } };
     const on = await callTool("set_keep_going", { on: true });

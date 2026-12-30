@@ -368,6 +368,15 @@ describe("ModelPicker cross navigation", () => {
     }
   });
 
+  it("asks again for an AI that failed when the list opens", async () => {
+    mock.refreshInstances.mockClear();
+    mock.instances = [engine("codex", "codex", ["gpt-6.2-astra"])];
+    await mount({ instanceId: "codex", model: "gpt-6.2-astra" }, false);
+    expect(mock.refreshInstances).not.toHaveBeenCalled();
+    await act(async () => document.querySelector("button")!.click());
+    expect(mock.refreshInstances.mock.calls).toEqual([["failed"]]);
+  });
+
   it("keeps the model in the middle of its efforts where all of them fit", async () => {
     mock.instances = [engine("codex", "codex", ["gpt-6.3-astra"], ["low", "medium", "high", "xhigh", "max"])];
     const stage = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 0, 600, 640));

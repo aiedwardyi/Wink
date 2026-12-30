@@ -5,6 +5,7 @@ import { isFriendsEngine } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { isShownMessage } from "@/lib/shown-message";
 import { api, useStoreDispatch, type AppState, type Bot, type InstanceInfo, type Message } from "@/state/store";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { engineBadge, engineOffline, needsSignIn } from "./EngineSetup";
 import { ENGINE_GUIDE_BUTTON } from "./EngineGuide";
 import { AccountSignInCard, SignInCard } from "./SignInCard";
@@ -109,7 +110,7 @@ export function useChatNoticeHistory(state?: Pick<AppState, "hydrated" | "connec
 }
 
 export type ChatNoticeRow = "docked" | "dismissed" | "read-only";
-type ChatNotice = { bar?: ReactNode; row?: ChatNoticeRow; rejected?: boolean };
+type ChatNotice = { bar?: ReactNode; row?: ChatNoticeRow; rejected?: boolean; reopen?: () => void };
 
 function useSignOutSwitch(bot: Bot, instances: InstanceInfo[], account: InstanceInfo | undefined) {
   const path = account && `/api/bots/${bot.id}/tasks/${bot.threadId}/${encodeURIComponent(account.instanceId)}/recover-account`;
@@ -161,7 +162,8 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
     !state.pendingQueued[bot.threadId]?.length && !state.acceptedSends[bot.threadId]?.length && !question?.queued;
   const switching = useSignOutSwitch(bot, instances, live && instances.length > 1 && !keyMode && !tool?.otherPc && !tool?.folder && !tool?.safetyRefusal &&
     engine && (engine.accountMain || engine.driverKind === "museAgent") && !engine.drain && engine.loginState !== "pending" &&
-    (engine.accountState === "stopped" || (showSignIn && engine.snapshot.authenticated === false && (!engine.accountOf || engine.accountOf === engine.instanceId)))
+    (engine.accountState === "stopped" || (showSignIn && (needsPaidPlan(engine.snapshot) ||
+      (engine.snapshot.authenticated === false && (!engine.accountOf || engine.accountOf === engine.instanceId)))))
     ? engine : undefined);
   if (switching) return { row: login ? "docked" : undefined };
   if (tool?.safetyRefusal) return live && !tool.otherPc ? {} : { row: "read-only" };
@@ -177,7 +179,7 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   const retry = question?.text ? onRetry : undefined;
   if (!keyMode && (rejected || !accountReady(account)) && (failedLogin ? tool?.signIn || tool?.accountId || needsSignIn(account) : showSignIn)) {
     const key = refusal ?? identify(account, "sign-in", failedLogin ? last?.id : undefined);
-    if (history.closed.has(key)) return { rejected };
+    if (history.closed.has(key)) return { rejected, reopen: () => { history.closed.delete(key); history.changed(); } };
     const onDismiss = history.dismiss(key, account.instanceId);
     const bar = failedLogin && tool?.accountId && !rejected
       ? <AccountSignInCard key={key} instance={account} onDismiss={onDismiss} />

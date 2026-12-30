@@ -191,7 +191,7 @@ export class LimitWaits {
     if (requestKey) chain.rejected = { slot, requestKey };
   }
 
-  recover(botId: string, threadId: string, selection: ModelSelection, valid = () => true, turn?: Tracked, resume = false): Promise<boolean> {
+  recover(botId: string, threadId: string, selection: ModelSelection, valid = () => true, turn?: Tracked, resume = false, keepsModel = false): Promise<boolean> {
     const pending = this.recoveries.get(threadId);
     if (pending) return pending.work;
     const rotation = this.deps.rotation;
@@ -208,7 +208,8 @@ export class LimitWaits {
         turnId: turn?.turnId ?? "", messageId: turn?.rejection?.messageId ?? "", effectiveModel: turn?.effectiveModel,
         controlKey: current.controlKey, requestKey: current.requestKey, state: "dispatching", createdAt: now, expiresAt: now + WAIT_LIFETIME,
         attempts: 0, probe: 0, nextCheckAt: 0, weekly: false, resetsAt: null, requiredWindows: [] };
-      const chain: Chain = { slots: rotation.snapshot(undefined, source), attempted: new Set(), visited: new Set() };
+      const slots = rotation.snapshot(undefined, source);
+      const chain: Chain = { slots: keepsModel && source.free ? slots.filter(slot => slot.base === source.base) : slots, attempted: new Set(), visited: new Set() };
       const recovery: Recovery = { switched: false, resume, valid: () => {
         const live = this.currentFor(botId, source.base, row);
         return this.recoveries.get(threadId)?.work === work && valid() && this.deps.deviceId() === ownerDeviceId &&
@@ -576,7 +577,7 @@ export class LimitWaits {
       handoff?.activate();
       recovery.switched = true;
       this.deps.changed?.(to, { id, ownerDeviceId: row.ownerDeviceId, state: "finished", weekly: false, resumesAt: null,
-        cancelable: false, signedOut: true, account: rotation.label(target, row) });
+        cancelable: false, signedOut: true, ...(source.free && { free: true }), account: rotation.label(target, row) });
       if (!recovery.resume) return;
       this.chains.set(id, chain);
       if (!this.save(to)) return;

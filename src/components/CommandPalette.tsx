@@ -16,6 +16,7 @@ import { isPhone } from "@/lib/phone-swipe";
 import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
 import { isImeKey } from "@/lib/composer-enter";
 import { serverWords } from "@/lib/server-error-text";
+import { useAskAgainTurn } from "@/lib/use-when-back";
 import { ErrorDetails } from "./ErrorDetails";
 
 type PaletteCommand = {
@@ -86,6 +87,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
 
   const q = query.trim().toLowerCase();
 
+  const [turn, asking] = useAskAgainTurn();
   // Same pattern as the sidebar search: names answer instantly
   // from local state, transcript hits arrive a beat later, and a stale
   // response for an outdated query is dropped.
@@ -101,6 +103,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     setSearchError(null);
     setMoreHits(false);
     let alive = true;
+    const settled = asking();
     const request = new AbortController();
     api(`/api/search?q=${encodeURIComponent(q)}&limit=12`, { signal: request.signal })
       .then((result: { hits?: SearchHit[]; more?: boolean }) => {
@@ -108,12 +111,12 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
         setMessageHits(result.hits ?? []);
         setMoreHits(Boolean(result.more));
       })
-      .catch((error) => alive && setSearchError(serverWords(error)));
+      .catch((error) => { if (alive) { setSearchError(serverWords(error)); settled(); } });
     return () => {
       alive = false;
       request.abort();
     };
-  }, [open, q]);
+  }, [open, q, turn, asking]);
 
   useEffect(() => setCursor(0), [q]);
 

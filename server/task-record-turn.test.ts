@@ -35,7 +35,7 @@ const compile = (result: string, body = source.slice(start, end)) => new Functio
 const prepareTurn = compile("{ turnText, resume }");
 const prepareInputs = compile("{ turnText, resumeFallback, recycled: systemRecycleText() }");
 const stamp = compile('stampShownAsks(threadId, sent, "turn")', source.slice(source.indexOf("function stampShownAsks("), source.indexOf("function saveLandedCloses(")));
-const room = compile("roomContext", source.slice(source.indexOf("  const roomRecord ="), source.indexOf("  // keyed on who asked:")));
+const room = compile("roomHistory", source.slice(source.indexOf("  const roomRecord ="), source.indexOf("  // keyed on who asked:")));
 
 const RECORD = "[Wink task record]\nGoal: ship the trim";
 

@@ -40,7 +40,12 @@ async function duet(hold = false) {
     expect(await asked).toMatchObject({ replied: true, text: expect.stringContaining(words) });
     letGo(leadTurn);
   };
-  const finish = async () => { await release(); await idle(); };
+  // no bot is busy either in the moment between the turn and its second look
+  const finish = async (looks = 0) => {
+    await release();
+    if (looks) await until(() => expect(sent().filter(only)).toHaveLength(looks));
+    await idle();
+  };
   const running = async () => {
     await release();
     const gate = join(home, "holds", "reply" + name);
@@ -53,7 +58,7 @@ async function duet(hold = false) {
 
 it("answers a line the engine read during another bot's request exactly once", async () => {
   const h = await duet();
-  await h.finish();
+  await h.finish(1);
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user" && row.text === h.text)).toHaveLength(1);
   expect(replies(rows).map(row => row.text)).toEqual([words]);
@@ -75,8 +80,9 @@ it.each(["fast", "receipt", "reaction", "alarm", "note", "wrong tag", "edit", "d
   else if (kind === "delete") await inApp({ chat: { threadId } });
   else if (kind === "stop") await inApp({ chat: { threadId, id, patch: { stopped: true } } });
   else await h.row({ replyToId: id, replyTurnId: kind, turnStart: kind === "note" || kind === "alarm" ? kind : "typed" });
-  await h.finish();
-  expect(h.sent().filter(only)).toHaveLength(kind === "receipt" ? 1 : 0);
+  const looks = kind === "receipt" ? 1 : 0;
+  await h.finish(looks);
+  expect(h.sent().filter(only)).toHaveLength(looks);
   const visible = replies(await h.rows()).filter(row => row.text === words);
   expect(visible).toHaveLength(["edit", "delete", "stop", "reaction"].includes(kind) ? 0 : 1);
 });
@@ -116,7 +122,7 @@ for (const when of ["waiting", "running"]) {
       await finish();
     } else {
       expect((await h.send(line, true)).queued).toBe(true);
-      await h.finish();
+      await h.finish(1);
     }
     const requests = h.sent().filter(only);
     expect(requests).toHaveLength(1);

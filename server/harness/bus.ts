@@ -9,12 +9,32 @@ import { join } from "node:path";
 
 import { EVENTS_DIR, NATIVE_DIR } from "../config.ts";
 import { appendRotatingLog, holdLog, releaseLog } from "../rotating-log.ts";
-import { endsContentStream, flushEndedMaskers, redactLog, StreamSecretMasker } from "../redact.ts";
+import { endsContentStream, flushEndedMaskers, redactLog, RestartedKeyMasker, StreamSecretMasker } from "../redact.ts";
 import { newId, type ProviderInstance, type RuntimeEvent, type RuntimeEventListener } from "../contracts.ts";
 
 // Reasoning and assistant text interleave on one thread, so a shared masker
 // would bleed one stream's held tail into the other.
-const persistDeltaMaskers = new Map<string, Map<string, StreamSecretMasker>>();
+const persistDeltaMaskers = new Map<string, Map<string, StreamSecretMasker & { itemId?: string }>>();
+const restartedKeys = new Map<string, RestartedKeyMasker>();
+
+/** For every reader at once: windows, phones, groups, saved rows and the log. */
+function hideRestartedKey(event: RuntimeEvent): RuntimeEvent[] {
+  const { provider, providerInstanceId, threadId, createdAt, turnId } = event;
+  const masker = restartedKeys.get(threadId) ?? new RestartedKeyMasker();
+  if (event.type === "content.delta" && event.streamKind === "assistant_text") {
+    restartedKeys.set(threadId, masker);
+    return [{ ...event, delta: masker.push(event.itemId, event.delta) }];
+  }
+  const message = event.type === "item.completed" && event.itemType === "assistant_text" ? event : undefined;
+  if (!message && event.type !== "turn.completed" && event.type !== "session.exited") return [event];
+  restartedKeys.delete(threadId);
+  const { text, tail } = masker.end(message?.itemId, message?.text);
+  const held: RuntimeEvent[] = tail === undefined ? [] : [{
+    eventId: `${event.eventId}-held`, provider, providerInstanceId, threadId, createdAt, turnId,
+    type: "content.delta", streamKind: "assistant_text", itemId: message?.itemId, delta: tail,
+  }];
+  return [...held, message?.text ? { ...message, text } : event];
+}
 
 function persistCopies(event: RuntimeEvent): RuntimeEvent[] {
   if (event.type === "content.delta") {
@@ -24,10 +44,11 @@ function persistCopies(event: RuntimeEvent): RuntimeEvent[] {
       persistDeltaMaskers.set(event.threadId, byKind);
     }
     let masker = byKind.get(event.streamKind);
-    if (!masker) {
+    if (!masker || (masker.itemId && event.itemId && masker.itemId !== event.itemId)) {
       masker = new StreamSecretMasker("log");
       byKind.set(event.streamKind, masker);
     }
+    if (event.streamKind === "assistant_text") masker.itemId ??= event.itemId;
     return [redactLog({ ...event, delta: masker.push(event.delta) }) as RuntimeEvent];
   }
   const byKind = persistDeltaMaskers.get(event.threadId);
@@ -71,7 +92,7 @@ export class EventBus {
           console.error(`bus: dropped cross-driver event from ${instance.instanceId}`);
           return;
         }
-        this.publish({ ...event, providerInstanceId: instance.instanceId });
+        for (const safe of hideRestartedKey({ ...event, providerInstanceId: instance.instanceId })) this.publish(safe);
       });
       this.unsubscribes.push(unsub);
     }

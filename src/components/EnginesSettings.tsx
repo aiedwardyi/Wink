@@ -17,6 +17,7 @@ import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { signOutRefusal } from "@/lib/sign-out-reason";
+import { engineBadgeText } from "@/lib/model-chip";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useEngineInstall } from "@/lib/use-engine-install";
 import { gitRowId, useFirstInstalls } from "@/lib/first-install";
@@ -156,7 +157,7 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstalli
             <ErrorDetails raw={[installCommand, installError].filter(Boolean).join("\n") || undefined} />
           )}
         </>
-      ) : current.snapshot.state !== "available" && !signingIn ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.unavailable")}</span>} />
+      ) : current.snapshot.state !== "available" && !signingIn ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{engineBadgeText(current.snapshot, "unavailable", t)}</span>} />
       : isEngineConnected(current) && !signingIn ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>
@@ -194,7 +195,7 @@ export function EnginesSettings() {
   const { attempts, begin } = useEngineInstall(state.instances, () => refreshInstances("passive"), false);
   const installs = useFirstInstalls((mode) => refreshInstances(mode ?? true));
   const gitRow = gitRowId(installs, state.instances);
-  const [showAll, setShowAll] = useState(() => Object.values(installs).some((run) => run.status === "installing"));
+  const [expanded, setShowAll] = useState<boolean | undefined>(() => Object.values(installs).some((run) => run.status === "installing") || undefined);
   const more = useRef<HTMLDivElement>(null);
   // Same guard as the store's focus probe: a rescan can flash a window that
   // steals focus, so only a real trip away (a terminal sign-in) rescans.
@@ -228,6 +229,8 @@ export function EnginesSettings() {
   const rows = orderFriendsEngines(groups.map((accounts) => accounts[0]!).filter(isFriendsCliEngine));
   const installed = rows.filter((row) => !needsCli(row));
   const missing = rows.filter(needsCli);
+  const showAll = expanded ?? installed.length === 0;
+  if (expanded === undefined && showAll && missing.length > 0) setShowAll(true);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {/* No instances yet means the first scan has not answered, not that nothing is installed. */}

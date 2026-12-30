@@ -362,4 +362,10 @@ describe("engineBadgeText", () => {
     expect(engineBadgeText({}, "unavailable", t)).toBe("Unavailable");
     expect(engineBadgeText({ version: null }, "ready", t)).toBe("Ready");
   });
+
+  it("says that WSL isn't running", () => {
+    const snapshot = { reason: "WSL isn't running" };
+    expect(engineBadgeText(snapshot, "unavailable", t)).toBe("WSL isn't running");
+    expect(engineBadgeText(snapshot, "unavailable", (key, vars) => translate("ko", key, vars))).toBe("WSL이 꺼져 있어요");
+  });
 });

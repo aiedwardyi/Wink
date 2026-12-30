@@ -250,6 +250,31 @@ describe("launch rows while streaming", () => {
     expect(stream.streaming.t1).toBe("Opening worker worker worker ");
   });
 
+  it("shows only the new words when an answer starts over after a follow-up", async () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    await mountOriginStore([], true);
+    await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const paint = async () => {
+      now += 1000;
+      await act(async () => { for (const callback of frames.splice(0)) callback(now); });
+    };
+    await emit({ kind: "runtime", event: { type: "turn.started", threadId: "t1", turnId: "turn-1" } });
+    const chunk = (itemId: string, delta: string) => emit({ kind: "runtime", event: { type: "content.delta", threadId: "t1", turnId: "turn-1", streamKind: "assistant_text", itemId, delta } });
+    await chunk("a", "Apple");
+    await paint();
+    expect(stream.streaming.t1).toBe("Apple");
+    await chunk("a", "Ban");
+    await emit({ kind: "message", threadId: "t1", message: { id: "s1", at: 2, role: "user", kind: "text", steered: true } });
+    await chunk("b", "Pear");
+    await chunk("b", " Plum");
+    await paint();
+    expect(stream.streaming.t1).toBe("Pear Plum");
+  });
+
   it("keeps streamed text whole when the user steers mid-turn", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("EventSource", FakeEventSource);

@@ -23,7 +23,8 @@ interface Turn {
 export const lineDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 export const hasWords = (text?: string) => Boolean(text && /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text));
 
-const isReply = (row: Message) => row.role === "bot" && row.kind === "text" && !row.summarized && row.replySource !== "summary" && !row.comm && !row.roomEcho && !isVoiceLine(row) && hasWords(row.text);
+// a half above a line, or a message its turn never finished, answers none
+const isReply = (row: Message) => row.role === "bot" && row.kind === "text" && !row.summarized && !row.beforeLine && !("unfinished" in row) && row.replySource !== "summary" && !row.comm && !row.roomEcho && !isVoiceLine(row) && hasWords(row.text);
 
 /** Undefined for a plain reply, which names no line. */
 function namedLines(row: Message) {

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isVoiceLine, type VoiceAnswer } from "../shared/live-call.ts";
 import { unwrapUserTags } from "../shared/user-tags.ts";
-import { isShownMessage } from "../src/lib/shown-message.ts";
+import { isShownMessage, newReplies } from "../src/lib/shown-message.ts";
 import { ensureDirs, NATIVE_DIR } from "./config.ts";
 import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "./contracts.ts";
 import { bindVoiceTurn, voiceAnswer, voiceTurn } from "./voice-answer.ts";
@@ -25,6 +25,7 @@ import { takePeerReplyStamp, watchPeerTurn } from "./peer-takeover.ts";
 import { persistPeerUserReply } from "./peer-user-reply.ts";
 import * as procs from "./procs.ts";
 import { captureReplyPictures } from "./reply-pictures.ts";
+import { stoppedAtLine, stoppedReplies, type SettledReply } from "./stopped-reply.ts";
 import type { Message } from "./store.ts";
 import { recordEvents } from "./testing/events.ts";
 import { testHome } from "./testing/test-home.ts";
@@ -57,11 +58,13 @@ function required<T>(node: T | undefined, label: string): T {
 
 const ledger = required(parsed.statements.find((node) => ts.isVariableStatement(node)
   && node.declarationList.declarations.some((declaration) => declaration.name.getText(parsed) === "turnSummary")), "turnSummary declaration");
+const stopped = required(find(parsed, (node) => ts.isVariableStatement(node) && node.getText(parsed).startsWith("const stoppedReply =")), "stoppedReply declaration");
 const fold = required(find(parsed, (node) => ts.isSwitchStatement(node)
   && node.expression.getText(parsed) === "event.type"
-  && node.getText(parsed).includes("const settledReply = lastReply.get(event.threadId)")) as ts.SwitchStatement | undefined, "event.type switch");
+  && node.getText(parsed).includes("const settledReply =")) as ts.SwitchStatement | undefined, "event.type switch");
 const clause = (type: string) => required(fold.caseBlock.clauses.find((node) => ts.isCaseClause(node) && node.expression.getText(parsed) === `"${type}"`), `${type} case`);
 const textRow = clause("item.completed");
+const settled = required(find(clause("turn.completed"), (node) => ts.isVariableStatement(node) && node.getText(parsed).startsWith("const settledReply =")), "settledReply declaration");
 const settle = required(find(clause("turn.completed"), (node) => (ts.isExpressionStatement(node) || ts.isForOfStatement(node)) && node.getText(parsed).includes("turnSummary.settle")), "turnSummary.settle call");
 
 const isText = (e: RuntimeEvent): e is Extract<RuntimeEvent, { itemType: "assistant_text" }> =>
@@ -81,7 +84,9 @@ function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "
     turnSummaries, takePeerReplyStamp, isVoiceLine, persistPeerUserReply, peerReplyComm, lastReply: new Map(), markChatLatency: () => {}, paneNoteTurnThreads: new Set<string>(), askTexts: { text() {} }, turnOwnerId: undefined,
     store: {
       messagesFor: () => messages,
+      lastTypedId: () => messages.findLast(row => row.role === "user")?.id,
       findLast: (_threadId: string, predicate: (message: Message) => boolean) => messages.findLast(predicate),
+      findLastOnPath: (_threadId: string, predicate: (message: Message) => boolean) => messages.findLast(predicate),
       row: (_threadId: string, id: string) => messages.find((message) => message.id === id),
       patchMessage: patchRow,
       patchRow,
@@ -94,14 +99,21 @@ function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "
     },
   };
   deps.turnSummary = compile(`${ledger.getText(parsed)}\nreturn turnSummary;`, deps);
+  const stoppedReply = compile(`${stopped.getText(parsed)}\nreturn stoppedReply;`, { ...deps, stoppedReplies, turnStart: () => ({}), store: { ...deps.store as object, botByThread: () => ({}), appendMessage: (_threadId: string, row: Omit<Message, "id" | "at">) => (deps.pushMessage as (row: Omit<Message, "id" | "at">) => Message)(row) } });
+  let reply: SettledReply | undefined;
   return {
     messages,
     patches,
+    reply: () => reply?.text,
     peerReplyComm,
     feed(event: RuntimeEvent) {
       if (event.threadId !== threadId) return;
+      stoppedReply.observe(event, () => (event.type === "turn.completed" && !event.ok ? "failed" : undefined));
       if (isText(event)) compile(`switch (event.type) { ${textRow.getText(parsed)} }`, { ...deps, event });
-      if (event.type === "turn.completed") compile(settle.getText(parsed), { ...deps, event });
+      if (event.type === "turn.completed") {
+        reply = compile(`${settled.getText(parsed)}\nreturn settledReply;`, { ...deps, stoppedAtLine, event, cut: event.ok ? undefined : "failed" });
+        compile(settle.getText(parsed), { ...deps, event });
+      }
     },
     shown: () => messages.filter((message) => message.kind === "text" && isShownMessage(message)).map((message) => message.text),
   };
@@ -276,7 +288,7 @@ describe("a turn's commentary after its final answer", () => {
     await instance.adapter.steer!(threadId, "Another", undefined, { fromUser: true });
     await recorder.until(e => e.type === "turn.completed");
     expect(recorder.events.flatMap(e => e.type === "content.delta" ? [e.delta] : [])).toEqual(["working", "Another"]);
-    expect(recorder.events.filter(isText).map(e => e.text)).toEqual([command]);
+    expect(recorder.events.filter(isText).map(e => e.text)).toEqual(["working", command]);
   });
 
   it.each(["direct", "queued", "folded", "late", "steer", "retry", "foreign", "failed", "stale", "interrupted", "revoked", "unphased", "typed", "other call", "automated"])("binds only an isolated completed voice turn (%s)", async mode => {
@@ -344,6 +356,49 @@ describe("a turn's commentary after its final answer", () => {
     view.feed(events.find((e) => e.type === "turn.completed")!);
     expect(view.shown()).toEqual([commentary, final]);
     expect(view.patches).toEqual([]);
+  });
+
+  it.each(["before", "after"])("keeps a repeated phrase across a person's line saved %s the first piece", async order => {
+    const threadId = "t-repeat";
+    const view = chat(threadId);
+    const line = () => view.messages.push({ id: "winter", at: 1, role: "user", kind: "text", text: "Winter", steered: true });
+    const events = await codexTurn(threadId, [{ text: "Maple", phase: "commentary" }, { text: "Maple", phase: "final_answer" }]);
+    if (order === "before") line();
+    for (const event of events) {
+      if (isText(event) && event.phase === "commentary") {
+        view.feed(order === "before" ? Object.assign(event, { beforeLine: true }) : event);
+        if (order === "after") line();
+      } else view.feed(event);
+    }
+    // a half cut by the line stands once, in the message that begins with it
+    expect(view.shown().filter(text => text === "Maple")).toHaveLength(order === "before" ? 1 : 2);
+  });
+
+  it.each([true, false])("shows a half once when the message that begins with it is never finished (turn ok %s)", (ok) => {
+    const threadId = "t-begun";
+    const view = chat(threadId);
+    const feed = (event: object) => view.feed({ threadId, turnId: "turn", provider: "codex", createdAt: new Date().toISOString(), eventId: crypto.randomUUID(), ...event } as RuntimeEvent);
+    feed({ type: "item.completed", itemType: "assistant_text", text: "Maple groves", phase: "commentary", beforeLine: true });
+    feed({ type: "content.delta", streamKind: "assistant_text", itemId: "next", delta: "Maple groves grow" });
+    feed({ type: "turn.completed", ok });
+    expect(view.shown()).toEqual(["Maple groves grow"]);
+  });
+
+  it.each([true, false].flatMap((ok) => [
+    [ok, "at once", "", "", { text: "Maple groves", stopped: true }],
+    [ok, "in the same message", "half", " grow", { text: "Maple groves grow", stopped: true, replyTurnId: "turn" }],
+    [ok, "in the next message", "next", "On Friday", { text: "On Friday", stopped: true, replyTurnId: "turn" }],
+  ] as const))("counts one stopped reply and no finished one when the turn ends after a line (ok %s), %s", (ok, _when, itemId, next, last) => {
+    const view = chat("t-cut");
+    const feed = (event: object) => view.feed({ threadId: "t-cut", turnId: "turn", provider: "codex", createdAt: new Date().toISOString(), eventId: crypto.randomUUID(), ...event } as RuntimeEvent);
+    feed({ type: "content.delta", streamKind: "assistant_text", itemId: "half", delta: "Maple groves" });
+    feed({ type: "item.completed", itemType: "assistant_text", itemId: "half", text: "Maple groves", phase: "commentary", beforeLine: true });
+    if (next) feed({ type: "content.delta", streamKind: "assistant_text", itemId, delta: next });
+    feed({ type: "turn.completed", ok });
+    expect(view.reply()).toBeUndefined();
+    expect(view.messages.at(-1)).toMatchObject(last);
+    expect(view.messages.filter((row) => row.stopped)).toHaveLength(1);
+    expect(newReplies(view.messages, [...view.messages.keys()])).toBe(1);
   });
 
   it("keeps a commentary-only turn's rows", async () => {

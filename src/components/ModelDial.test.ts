@@ -13,7 +13,8 @@ import { savePickerLook } from "@/lib/picker-look";
 import * as phoneSwipe from "@/lib/phone-swipe";
 import { applySkin } from "@/lib/skins";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
-import type { Bot, InstanceInfo } from "@/state/store";
+import { resetFirstInstalls } from "@/lib/first-install";
+import { StoreProvider, type Bot, type InstanceInfo } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 
 const L5 = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -164,6 +165,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root?.unmount());
+  resetFirstInstalls();
+  delete window.ogb;
   savePickerLook("theme");
   document.body.replaceChildren();
   dispatch.mockReset();
@@ -548,6 +551,16 @@ describe("ModelDial", () => {
     expect(saved()).toBeUndefined();
   });
 
+  it("explains the paid plan beside sign-in for a free account", async () => {
+    media();
+    const claude = engine("claude", "claudeAgent", ["claude-opus-4-6"]);
+    claude.snapshot = { state: "available", authenticated: true, account: "free@example.test", reason: "inactive_subscription" };
+    claude.install = { login: { args: ["auth", "login"] } };
+    await mount({ model: "claude-opus-4-6", engines: [claude, engine("codex", "codex", ["gpt-5.4"])] });
+    expect(document.querySelector("[data-dial-sign-in]")).toBeTruthy();
+    expect(document.querySelector(".model-dial")!.textContent).toMatch(/paid/i);
+  });
+
   it("offers sign-in in place of Pick for a signed-out engine", async () => {
     media();
     await mount({ grokSignedIn: false });
@@ -603,9 +616,88 @@ describe("ModelDial", () => {
     expect(line()).toContain("Unavailable");
   });
 
+  it.each(["dial", "chart"])("draws Install and Copy in the %s as the buttons the list has, with the scores out of their way", async (view) => {
+    media();
+    localStorage.setItem("omb-model-picker-view", view);
+    const sheet = document.head.appendChild(document.createElement("style"));
+    const here = dirname(fileURLToPath(import.meta.url));
+    sheet.textContent = readFileSync(join(here, view === "dial" ? "ModelDial.css" : "ModelChart.css"), "utf8");
+    // happy-dom cannot match a path inside :not(), so the reset's exception is matched by itself.
+    const spared = sheet.textContent.match(/:where\(button(?::not\((.+?)\))?\)/)![1] ?? "none";
+    window.ogb = { platform: "win32", openInstallTerminal: vi.fn() } as never;
+    try {
+      const missing = { snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install grok" } } } as Partial<InstanceInfo>;
+      const engines = [engine("claude", "claudeAgent", ["claude-opus-5-6"]), { ...engine("grok", "grokAgent", ["grok-4.7"]), ...missing }];
+      await mount({ engines });
+      await key("ArrowUp");
+      const setup = document.querySelector("[data-dial-setup], .chart-setup")!;
+      const buttons = [...setup.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual(["Copy", "Open Install in Terminal"]);
+      expect(buttons.map((button) => button.matches(spared))).toEqual([true, true]);
+      expect(document.querySelector(".dial-seg, .chart-lab")!.matches(spared)).toBe(false);
+      for (const stat of document.querySelectorAll(".dial-stats > :is(.dial-stat, .dial-stat-text)")) expect(getComputedStyle(stat).display).toBe("none");
+    } finally {
+      sheet.remove();
+      delete window.ogb;
+    }
+  });
+
+  it.each([
+    ["on Windows", "win32", {}, false, ["grid"]],
+    ["on Windows with nothing to install", "win32", null, false, ["grid"]],
+    ["on a Mac", "darwin", {}, false, ["block"]],
+    ["on a Mac with a guide link", "darwin", { docsUrl: "https://example.invalid" }, false, ["block"]],
+    ["on a Mac with a Node line and a guide link", "darwin", { needsNode: true, docsUrl: "https://example.invalid" }, false, ["block"]],
+    ["after a failed install on Windows", "win32", { docsUrl: "https://example.invalid" }, true, ["block", "grid"]],
+    ["after a failed install on a Mac", "darwin", { needsNode: true }, true, ["block", "block"]],
+  ] as const)("stands a setup part in the second column only beside a headline, %s", async (_, platform, install, fails, shown) => {
+    vi.useFakeTimers();
+    media();
+    const installs: Record<string, unknown> = {};
+    vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).includes("install") ? Response.json({ installs }) : new Promise<Response>(() => {})));
+    window.ogb = { platform, openEngineInstall: vi.fn(), openInstallTerminal: vi.fn() } as never;
+    const sheet = document.createElement("style");
+    sheet.textContent = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    document.body.append(sheet);
+    const grok = { ...engine("grok", "grokAgent", ["grok-4.7"]), snapshot: { state: "unavailable", cliMissing: true }, install: install ? { command: { [platform]: "npm install grok" }, ...install } : undefined } as InstanceInfo;
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(StoreProvider, null, createElement(I18nProvider, null, control({ engines: [engine("claude", "claudeAgent", ["claude-opus-5-6"]), grok] })))));
+    await key("ArrowUp");
+    const setup = document.querySelector<HTMLElement>("[data-dial-setup]")!;
+    if (fails) {
+      await act(async () => [...setup.querySelectorAll("button")].find((button) => button.textContent === "Install")!.click());
+      installs.grokAgent = { status: "failed", reason: "space", lines: [] };
+      await wait(5000);
+      expect(setup.textContent).toContain("Try Again");
+    }
+    const cards = [...setup.querySelectorAll(".picker-setup")];
+    expect(cards.map((card) => getComputedStyle(card).display)).toEqual(shown);
+    expect(cards.map((card) => card.children[1] ? getComputedStyle(card.children[1]).gridArea : "").filter(Boolean)).toEqual(shown.filter((display) => display === "grid").map(() => "1 / 2 / -1"));
+    expect(getComputedStyle(setup).flexBasis, "two cards share the full width").toBe(fails ? "100%" : "900px");
+  });
+
   it("gives the setup card the phone grid's full second row, as sign-in has", () => {
     const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
     expect(sheet).toMatch(/\.dial-stage\[data-phone\] :is\([^)]*\[data-dial-setup\][^)]*\) \{[^}]*grid-column: 1 \/ -1; grid-row: 2;/);
+  });
+
+  it.each([
+    ["leaves the scores beside a sign-in nobody started", false, false, "flex"],
+    ["puts a waiting sign-in in the scores' place on a PC, above the footer", false, true, "none"],
+    ["puts a waiting sign-in in the scores' place on a phone", true, true, "none"],
+  ])("%s", async (_, phone, started, scores) => {
+    media({ phone });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: "pending", inputGeneration: 1 })));
+    const sheet = document.createElement("style");
+    sheet.textContent = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    document.body.append(sheet);
+    await mount({ engines: [engine("claude", "claudeAgent", ["claude-opus-5-6"]), { ...engine("grok", "grokAgent", ["grok-4.7"], false), install: { login: { args: ["login"], deviceArgs: ["login", "--device"] } } }] });
+    await key("ArrowDown");
+    if (started) await act(async () => document.querySelector<HTMLButtonElement>("[data-dial-sign-in] button")!.click());
+    expect(document.querySelectorAll("[data-dial-sign-in] input")).toHaveLength(started ? 1 : 0);
+    expect(new Set([...document.querySelectorAll(".dial-stats > :is(.dial-stat, .dial-stat-text)")].map((stat) => getComputedStyle(stat).display))).toEqual(new Set([scores]));
+    if (started && !phone) expect(getComputedStyle(document.querySelector(".dial-stats")!).bottom).toBe("70px");
   });
 
   it("leaves keys typed into the sign-in code field alone", async () => {

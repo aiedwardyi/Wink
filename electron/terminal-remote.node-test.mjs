@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { CODEX_PANE_ENV } from "./codex-pane-env.mjs";
+import { SCRIPTS_BLOCKED_PS1 } from "./terminal-mailbox.mjs";
 import { createRemoteHosts, remoteArgs, remoteHost, remoteLaunchLine, remoteSlot, remoteSshArgs, sshFailure } from "./terminal-remote.mjs";
 
 const GB = 1024 ** 3;
@@ -156,13 +157,14 @@ test("open probes the host and has the start bring the tools that PC lacks", asy
   const text = (name) => Buffer.from(files.find((file) => file.name === name).data, "base64").toString("utf8");
   assert.match(text("claude-worker.json"), /D:\/wink-remote\/bin\/orbit-msg\.ps1/);
   assert.match(text("orbit-msg.ps1"), /ORBIT_MSG_AUTH/);
-  assert.deepEqual(text("orbit-remote.ps1").split("\n").slice(0, 10), [
+  assert.deepEqual(text("orbit-remote.ps1").split("\n").slice(0, 11), [
     "Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue",
     "$env:CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION = 'false'",
     "$claudeConfig = if ($env:CLAUDE_CONFIG_DIR) { Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json' } else { Join-Path $HOME '.claude.json' }",
     "$claudeCaveats = Get-Content -Raw -LiteralPath $claudeConfig -ErrorAction SilentlyContinue",
     "if (-not $env:CLAUDE_CODE_EXPERIMENTAL_CODE_MODE -and $claudeCaveats -match '\"codeModeCaveatsAcceptedV1\"\\s*:\\s*true' -and $claudeCaveats -match '\"codeModeAutoModeCaveatAcceptedV1\"\\s*:\\s*true') { $env:CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = '1' }",
     "$env:PATH = 'D:\\wink-remote\\bin;' + $env:PATH",
+    `if (-not $env:PSExecutionPolicyPreference -and ${SCRIPTS_BLOCKED_PS1}) { $env:PSExecutionPolicyPreference = 'RemoteSigned' }`,
     "$env:ORBIT_SCRATCH = 'D:\\wink-remote\\scratch\\' + $env:ORBIT_PANE",
     "New-Item -ItemType Directory -Force $env:ORBIT_SCRATCH | Out-Null",
     "$env:TEMP = $env:ORBIT_SCRATCH; $env:TMP = $env:ORBIT_SCRATCH",
@@ -447,6 +449,16 @@ test("Codex runs from where that PC's own Wink runs it", windows, async (t) => {
   assert.equal((await pc.start("codex hi")).file, join(pc.home, NPM, "codex.js"));
   rmSync(join(pc.home, NPM, "codex.cmd"));
   await assert.rejects(pc.open("codex hi"), { message: "codex is not installed on home." });
+});
+
+test("a helper on a host that blocks scripts gets a rule for its own window only", windows, async (t) => {
+  const pc = await hostPc(t);
+  pc.signIn(".claude");
+  const pane = await pc.open("claude hi");
+  for (const [rule, expected] of [["Undefined", "RemoteSigned"], ["Restricted", "RemoteSigned"], ["AllSigned", undefined], ["Bypass", undefined]]) {
+    const start = (env) => { const { files, script } = pane.start(env); return { files, script: `function Get-ExecutionPolicy { [pscustomobject]@{ Scope = 'LocalMachine'; ExecutionPolicy = '${rule}' } }\n${script}` }; };
+    assert.equal((await pc.type({ ...pane, start })).env.PSExecutionPolicyPreference, expected, rule);
+  }
 });
 
 test("a host without a folder of its own works in Wink's folder there", windows, async (t) => {

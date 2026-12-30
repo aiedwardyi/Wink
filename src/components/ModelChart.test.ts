@@ -36,7 +36,7 @@ function media() {
   }));
 }
 
-async function mount({ view = "chart", grokSignedIn = true, slow = false, model = "claude-opus-5-6", six = false } = {}) {
+async function mount({ view = "chart", grokSignedIn = true, slow = false, missing = false, model = "claude-opus-5-6", six = false } = {}) {
   localStorage.setItem("omb-model-picker-view", view);
   const instances = [
     engine("claude", "claudeAgent", ["claude-opus-5-6", "claude-sonnet-5-6"]),
@@ -44,7 +44,7 @@ async function mount({ view = "chart", grokSignedIn = true, slow = false, model 
     engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn),
   ];
   if (six) instances.push(engine("antigravity", "antigravityAgent", ["gemini-4-neon-high"]), engine("muse", "museAgent", ["muse-ember-1.1"]), { ...engine("glimmer", "glimmerAgent", ["glimmer-1.5"]), capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] }, models: { default: "glimmer-1.5", options: [{ id: "glimmer-1.5", label: "Jennova 0.1", builtOn: "Muse Glimmer 1.5" }] } });
-  if (slow) instances[2]!.snapshot = { state: "unavailable", cliMissing: false };
+  if (slow || missing) instances[2]!.snapshot = { state: "unavailable", cliMissing: missing };
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Chart", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
   const host = document.createElement("div");
   document.body.append(host);
@@ -220,6 +220,18 @@ describe("ModelChart", () => {
     expect(phone("\\.chart-models")).toContain("flex: 0 999 153px; min-height: auto;");
     expect(phone("\\.chart-stage")).toContain("flex: 1 1 auto;");
     expect(phone("\\.chart-delta")).toMatch(/(?<!-)height: auto;/);
+  });
+
+  it("lets a phone scroll past a setup card to Pick, with the plot at its full height", async () => {
+    vi.spyOn(window.Element.prototype, "getBoundingClientRect").mockImplementation(() => new window.DOMRect(0, 0, 390, 844));
+    const sheet = document.createElement("style");
+    sheet.textContent = readFileSync("src/components/ModelChart.css", "utf8");
+    document.body.append(sheet);
+    await mount({ missing: true });
+    await key("3");
+    expect(document.querySelector(".chart-setup .picker-setup")).not.toBeNull();
+    const style = (part: string) => getComputedStyle(document.querySelector(part)!);
+    expect([style(".model-chart").overflowY, style(".chart-stage").minHeight, style(".chart-plot").minHeight]).toEqual(["auto", "auto", "160px"]);
   });
 
   it.each([["en", 27, 7], ["ko", 20, 9]] as const)("keeps Now, the name, the captions and the ring apart on a phone for every pick and running model, %s", async (locale, nowWide, nowTall) => {

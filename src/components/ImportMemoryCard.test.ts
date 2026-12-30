@@ -107,6 +107,28 @@ it("opens the full import card and folds it back without dismissing either offer
   expect(host.querySelector("[data-import-card]")?.closest("[inert]")).toBeTruthy();
 });
 
+it.each(["dismiss", "save"])("returns to the same six start cards after import (%s)", async (action) => {
+  vi.stubGlobal("ogb", { platform: "win32" });
+  const post = vi.fn(() => Response.json({ source: "ChatGPT", found: 1, added: 1, hidden: 0 }));
+  const host = await mount(bot([quiz]), { sources: [], declined: false, startCard: "show" }, post);
+  const card = host.querySelector("[data-start-card]");
+  expect(card).not.toBeNull();
+  await press(host, "[data-start-import]");
+  if (action === "save") {
+    const box = host.querySelector("[data-import-card] textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Plays cello.");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Add to memory")!.click());
+    await press(host, "[data-import-saved] button[aria-label=Close]");
+  } else await press(host, "[data-import-card] button[aria-label=\"Don't import\"]");
+  expect(host.querySelector("[data-start-card]")).toBe(card);
+  expect(host.querySelectorAll(".start-show:not([inert]) .start-names button")).toHaveLength(6);
+  expect(host.querySelector("[data-start-import]")).toBeNull();
+  expect(post).toHaveBeenCalledExactlyOnceWith(action === "save" ? "/api/about-you" : "/api/about-you/decline");
+});
+
 it.each([{ sources: [{}], declined: false }, { sources: [], declined: true }, { sources: [], declined: false, imported: true }])("still offers a first line without the import link %#", async (about) => {
   const host = await mount({ ...bot([]), id: "already" }, { ...about, startCard: "show" });
   expect(host.querySelector("[data-start-card]")).not.toBeNull();

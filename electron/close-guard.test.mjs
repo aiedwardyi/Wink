@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
 
 import { createCloseGuard } from "./close-guard.mjs";
 import { taskbarBusyIndicator } from "./desktop-notify.mjs";
@@ -92,6 +93,25 @@ describe("main window asks before closing while work is running", () => {
     expect(confirm).toContain('type: "none"');
     expect(confirm).toContain("defaultId: 1");
     expect(confirm).toContain("cancelId: 1");
+  });
+
+  it.each([true, false])("handles an update quit with a Windows work question already open = %s", async asking => {
+    const answer = Promise.withResolvers();
+    const guard = createCloseGuard({
+      platform: "win32", workerCount: () => 1, botBusy: () => false, confirm: () => answer.promise,
+    });
+    const first = { preventDefault: vi.fn() };
+    const closing = asking ? guard.handleClose(first, vi.fn()) : null;
+    if (asking) expect(first.preventDefault).toHaveBeenCalledOnce();
+    const listener = main.match(/^app\.on\("before-quit", \(e\) => \{[\s\S]*?^}\);/m)[0];
+    const update = { preventDefault: vi.fn() };
+    runInNewContext(listener, {
+      app: { on: (_, invoke) => invoke(update), quit() {} }, closeGuard: guard,
+      isUpdateInstallPending: () => true, startFreshRequested: false, signalQuitRequested: false,
+    });
+    answer.resolve(false);
+    if (asking) expect(await closing).toBe("keep");
+    expect(update.preventDefault).toHaveBeenCalledTimes(asking ? 1 : 0);
   });
 
   it("skips the dialog on every deliberate quit and on Windows session end", () => {

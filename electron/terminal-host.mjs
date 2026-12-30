@@ -944,7 +944,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const runs = [];
     for (const session of sessions.values()) {
       const runEngine = session.workerEngine === "agy" ? "gemini" : session.workerEngine;
-      if (!session.botPane || !session.workerAccount || (runEngine !== "claude" && runEngine !== "codex" && runEngine !== "gemini") || session.workerFinished || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+      if (!session.botPane || !session.workerAccount || !runEngine || session.workerFinished || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
       if (botId && session.botId !== botId || engine && runEngine !== engine) continue;
       runs.push({ botId: session.botId, paneId: session.id, label: session.label ?? null, engine: runEngine,
         accountId: session.workerAccount.id, accountGeneration: session.workerAccount.generation, state: runState(session, runEngine) });
@@ -2524,12 +2524,13 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     },
     storage: () => paneCleanup?.storage?.() ?? null,
     cleanStorage: (at) => paneCleanup?.clean?.(at) ?? null,
-    paneLabels(sessionsByBot, scripts) {
+    paneLabels(sessionsByBot, scripts, working) {
       const labels = {};
       for (const session of sessions.values()) {
         if (!livePane(session)) continue;
         (labels[session.botId] ??= []).push(session.label ?? "");
         if (scripts) scripts[session.id] = session.script;
+        if (working) working[session.id] = !session.script && (!session.workerFinished || !!session.commandEngine) && atWork(session, session.engine ?? session.workerEngine);
         if (sessionsByBot) (sessionsByBot[session.botId] ??= []).push(session.id);
       }
       return labels;

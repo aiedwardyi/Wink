@@ -73,12 +73,13 @@ import { trackAction } from "@/lib/usage-stats-actions";
 import { holdReload } from "@/lib/reload-hold";
 import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client";
 import { pictureLanded } from "@/lib/use-picture-retry";
+import { notePageIn } from "@/lib/use-when-back";
 import { cutRoomSends, resumeRoomSend, returnRoomLine } from "@/lib/room-drafts";
 import { boxFiles, composeMessage, type Attachment } from "@/lib/composer-attachments";
 import { noAnswer, uploadsOffline, uploadsOnline, watchUploadLink } from "@/lib/upload-link";
 import { dropWaitingFiles, filesOf, keepWaitingFiles, loadWaitingFiles, needsUpload, uploadWaitingFiles, waitingFiles, waitingText } from "@/lib/waiting-files";
 import { canFollowLine, claimLine, hasLineLocks, letLineGo, linesPaused, needsClaim, pauseLines } from "@/lib/line-lock";
-import { CHANGES_KEY, FAILED_SENDS_KEY, botDraftId, boxInUse, changeEnded, confirmUnconfirmedSend, draftChangedElsewhere, keepUnconfirmedSend, keepWaitingChange, recoverFailedComposerSend, releaseEdits, rememberFailedComposerSend, returnLineEdit, returnedQueuedDraft, returnSendsToComposer, saveLate, takeClosedRoomHold, takeQueuedDraft, unconfirmedSend, unconfirmedSends, unsentChips, waitingChanges, type UnconfirmedRecord } from "@/lib/drafts";
+import { CHANGES_KEY, FAILED_SENDS_KEY, botDraftId, boxInUse, changeEnded, confirmUnconfirmedSend, draftChangedElsewhere, forgetBotDrafts, keepUnconfirmedSend, keepWaitingChange, recoverFailedComposerSend, releaseEdits, rememberFailedComposerSend, returnLineEdit, returnedQueuedDraft, returnSendsToComposer, saveLate, takeClosedRoomHold, takeQueuedDraft, unconfirmedSend, unconfirmedSends, unsentChips, waitingChanges, type UnconfirmedRecord } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { hapticTick } from "@/lib/phone-swipe";
 import { savingBotFields, savingGroupName } from "@/lib/saved-field";
@@ -150,7 +151,8 @@ function storedPath(bot: Pick<Bot, "messages" | "activeLeafId" | "hasMore">): Me
   const hasMore = Boolean(bot.hasMore);
   const cached = visibleCache.get(bot.messages);
   if (cached?.leafId === leafId && cached.hasMore === hasMore) return cached.visible;
-  const visible = walkVisible(bot.messages, leafId, hasMore);
+  const path = walkVisible(bot.messages, leafId, hasMore);
+  const visible = path.length === bot.messages.length && path.every((row, i) => row === bot.messages[i]) ? bot.messages : path;
   visibleCache.set(bot.messages, { leafId, hasMore, visible });
   return visible;
 }
@@ -907,9 +909,10 @@ function reduceAction(state: AppState, action: Action): AppState {
         // room thread: plain linear append, no branching/mascot machinery
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
-        if (group.messages.some((m) => m.id === action.message.id)) return state;
+        if (rowLinks(group.messages).ids.has(action.message.id)) return state;
         if (!group.hosted && action.message.parentId !== undefined && action.message.parentId !== group.messages.at(-1)?.id) return placedRoom(state, group, action.imported ? undefined : action.message.id, action.message);
         const messages = [...group.messages, action.message];
+        handRowLinks(group.messages, messages, action.message);
         updateOpenRequests(group.messages, messages, action.message);
         return {
           ...state,
@@ -924,7 +927,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       const { ids, parents } = rowLinks(bot.messages);
       const linkedChild = parents.has(action.message.id) ? bot.messages.findLast((row) => row.answersCard && row.parentId === action.message.id) : undefined;
       if (ids.has(action.message.id)) {
-        const row = bot.messages.find((row) => row.id === action.message.id)!;
+        const row = bot.messages.findLast((row) => row.id === action.message.id)!;
         if (action.keepLeaf || !(pendingAnswer in row)) return state;
         const { [pendingAnswer]: _pending, ...confirmed } = row;
         return updateBot(state, bot.id, (b) => patchMessage(b, confirmed));
@@ -935,7 +938,7 @@ function reduceAction(state: AppState, action: Action): AppState {
         const appended = [...b.messages, message];
         const arrived = action.message.kind === "screen" ? keepNewestScreenFrames(appended) : appended;
         handRowLinks(b.messages, arrived, message);
-        const messages = settledRows(arrived, b.activeLeafId);
+        const messages = settledRows(arrived, b.activeLeafId, false, arrived === appended ? b.messages : undefined);
         const currentLeaf = b.activeLeafId ? b.messages.findLast((message) => message.id === b.activeLeafId) : undefined;
         const parentId = action.message.parentId ?? null;
         const currentLeafId = b.activeLeafId ?? null;
@@ -956,6 +959,13 @@ function reduceAction(state: AppState, action: Action): AppState {
           workerPermissions: keepCurrentLeaf ? b.workerPermissions : action.workerPermissions ?? b.workerPermissions,
           workerStatusLater: !keepCurrentLeaf && action.workerPermissions ? undefined : b.workerStatusLater,
         };
+        const path = visibleCache.get(b.messages);
+        // A missing parent arriving below its child can close a loop instead of extending the path.
+        if (messages === appended && currentLeaf && parentId === currentLeafId && !parents.has(message.id) &&
+          chat.activeLeafId === message.id && path?.leafId === parentId) {
+          const visible = path.visible === b.messages ? messages : path.visible.concat(message);
+          visibleCache.set(messages, { ...path, leafId: message.id, visible });
+        }
         return !keepCurrentLeaf && workerEvent(action.message) ? withWorkerProjection(chat) : chat;
       });
       const motion =
@@ -1724,7 +1734,7 @@ interface Store {
   /** Commit any debounced profile edits before an operation reads the bot. */
   flushBotPatches: (botId: string) => Promise<void>;
   /** `passive` re-probes without starting WSL; true allows WSL; default reads the last check. */
-  refreshInstances: (mode?: boolean | "passive") => Promise<EngineCheck>;
+  refreshInstances: (mode?: boolean | "passive" | "failed") => Promise<EngineCheck>;
   /** Raise it when newer rows land another way: a check already out can no longer replace them. */
   instancesVersion: { current: number };
   /** `start` stands in for a turn whose own start this window never saw. */
@@ -1956,6 +1966,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const pendingNotificationSwitch = useRef<Extract<Action, { type: "notificationSwitchPending" }> | null>(null);
   const streamCurrent = useRef(false);
   const [catchingUp, setCatchingUp] = useState(() => Boolean(confirmed.bots.length || confirmed.groups.length));
+  const [pagesIn, setPagesIn] = useState(0);
+  // after the commit that draws the page, so what is asked again starts from its rows
+  useEffect(() => { if (pagesIn) notePageIn(true); }, [pagesIn]);
   const pendingTaskResumes = useRef(new Map<string, ResumeClick>());
   const listCurrent = useRef(false);
   const awaitingEcho = useRef(new Map<string, Message>());
@@ -1984,6 +1997,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const listener of streamListeners.current) listener();
   }, [peerPreviews.shown]);
   const deltaBuffer = useRef(new Map<string, PendingDeltas>());
+  const replyItems = useRef(new Map<string, string>());
   const deltaFlush = useRef<number | null>(null);
   // A settled reply waits for its live text to finish typing; the thread's
   // later frames queue behind it so nothing lands out of order.
@@ -2006,6 +2020,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // is actually waiting, and the next block's deltas append onto the
     // duplicated tail instead of starting a fresh bubble.
     deltaBuffer.current.delete(threadId);
+    replyItems.current.delete(threadId);
     setStream((prev) => {
       const next = nextStreamState(prev, threadId, reason);
       if (reason === "completed" && keepReply && loadReplyStyle() === "paragraphs" && prev.streaming[threadId]) {
@@ -2098,7 +2113,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const receiveSend = (threadId: string, message: Message) => {
     if (!listCurrent.current) awaitingEcho.current.set(message.id, message);
-    if (carriesReply(message) && lastMessageIdFor(threadId) === (message.parentId ?? "")) appendStreamRow(threadId, message);
+    const tail = lastMessageIdFor(threadId);
+    if (carriesReply(message) && (tail === (message.parentId ?? "") || tail === streamAnchor(message.sentAfterId)?.tail)) appendStreamRow(threadId, message);
     else rawDispatch({ type: "messageAdded", threadId, message });
   };
   // With a frame time, live text types out; without one (turn end, a window
@@ -3982,7 +3998,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const arrivals = new Set<string>();
     const arrive = (frame: any) => {
       const row = frame.message, state = latest.current;
-      if (frame.kind !== "message" || row?.role !== "bot" || !isReply(row) || !chatFrameAfterSnapshot(frame, snapshotBoundary)) return false;
+      if (frame.kind !== "message" || row?.role !== "bot" || row.beforeLine || !isReply(row) || !chatFrameAfterSnapshot(frame, snapshotBoundary)) return false;
       const key = `${frame.threadId}\0${row.id}`;
       if (arrivals.has(key)) return false;
       arrivals.add(key);
@@ -4301,6 +4317,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // the app tree re-renders at most ~60x/s while streaming.
             const buf = deltaBuffer.current;
             if (event.streamKind === "assistant_text" || event.streamKind === "reasoning_text") {
+              if (event.streamKind === "assistant_text" && event.itemId) {
+                const previous = replyItems.current.get(event.threadId);
+                if (previous && previous !== event.itemId) clearStream(event.threadId);
+                replyItems.current.set(event.threadId, event.itemId);
+              }
               const tail = lastMessageIdFor(event.threadId);
               const pending = buf.get(event.threadId);
               const base: PendingDeltas = pending?.tail === tail ? pending : { tail };
@@ -4378,6 +4399,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           queueCancelled((frame.sends ?? []).flatMap((send: { sendId?: string }) => send.sendId ? [send.sendId] : []));
           break;
+        case "bot.emptied":
+          forgetBotDrafts(frame);
+          for (const [sendId, back] of withdrawals.current) if (back.botId === frame.botId) withdrawals.current.delete(sendId);
+          for (const { action } of [...waitingSends.current.values(), ...postingBotSends.current.values()]) {
+            if (action?.type === "send" && action.botId === frame.botId) {
+              dispatch({ type: "cancelWaiting", threadId: action.threadId, sendId: action.sendId, heard: true });
+            }
+          }
+          break;
         case "bot.deleted":
           if (openFirst.restored(frame.botId, frame.seq)) break;
           botPatchQueue.cancel(frame.botId);
@@ -4432,6 +4462,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const stopLive = openLiveEvents({
       batchReplayFrom: frame => isChatFrame(frame) || frame.kind === "runtime" || frame.kind === "notify" || frame.kind === "peer.preview",
       onCurrent: (current) => {
+        if (!current) notePageIn(false);
+        else if (!streamCurrent.current && alive) setPagesIn((count) => count + 1);
         streamCurrent.current = current;
         if (alive) setCatchingUp(!current);
         if (current) openPendingNotification();
@@ -4485,6 +4517,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         pendingFrames.splice(0);
         arrivals.clear();
         deltaBuffer.current.clear();
+        replyItems.current.clear();
         liveTurns.current = {};
         // A list drawn on this opening is seconds old: its open chat needs no page of its own.
         openFirst.reset(hydrated && !snapshotBoundaries ? undefined : cursor);
@@ -4570,7 +4603,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Re-probe the engines on demand. A CLI installed while the app is running
   // is invisible until something asks again — the setup screens expose this
   // as "Check again" so the user isn't told to restart when a refresh will do.
-  const loadInstances = useCallback(async (query: "" | "?refresh=1" | "?rescan=1"): Promise<EngineCheck> => {
+  const loadInstances = useCallback(async (query: "" | "?refresh=failed" | "?refresh=1" | "?rescan=1"): Promise<EngineCheck> => {
     const reads = instanceReads.current;
     const read = ++reads.asked;
     const version = instancesVersion.current;
@@ -4594,9 +4627,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // One engine check at a time: the one in flight may have begun before an install finished,
   // so any asked for meanwhile share a single check right after it.
   const engineChecks = useRef<{ running?: Promise<EngineCheck>; next?: Promise<EngineCheck>; rescan: boolean }>({ rescan: false });
-  const refreshInstances = useCallback((mode: boolean | "passive" = false) => {
+  const refreshInstances = useCallback((mode: boolean | "passive" | "failed" = false) => {
     if (!mode) return loadInstances("");
     const checks = engineChecks.current;
+    if (mode === "failed") return checks.running ?? loadInstances("?refresh=failed");
     const run = () => {
       const query = checks.rescan ? "?rescan=1" : "?refresh=1";
       checks.next = undefined;

@@ -11,6 +11,7 @@ import { MSP_MUSE_MODELS } from "../../server/drivers/msp/muse.ts";
 
 const dispatched: Action[] = [];
 const apiCalls: Array<{ path: string; init?: RequestInit }> = [];
+const refreshed: unknown[][] = [];
 let apiImpl: (path: string, init?: RequestInit) => Promise<{ bot: Pick<Bot, "id" | "name"> }> = () =>
   Promise.reject(new Error("unexpected api call"));
 
@@ -64,7 +65,7 @@ vi.mock("@/state/store", async (importOriginal) => {
       dispatch: (action: Action) => {
         dispatched.push(action);
       },
-      refreshInstances: () => Promise.resolve(),
+      refreshInstances: (...mode: unknown[]) => { refreshed.push(mode); return Promise.resolve(); },
     }),
   };
 });
@@ -145,6 +146,7 @@ afterEach(() => {
   document.body.replaceChildren();
   dispatched.length = 0;
   apiCalls.length = 0;
+  refreshed.length = 0;
   bots = [...defaultBots];
   instances = [engine("codex-1", "codex", "Codex"), engine("muse-1", "museAgent", "Meta Muse")];
   botSeq = 0;
@@ -152,6 +154,12 @@ afterEach(() => {
 });
 
 describe("GroupWizard members", () => {
+  it("asks again for an AI that failed when it opens", async () => {
+    const { root } = await renderWizard();
+    expect(refreshed[0]).toEqual(["failed"]);
+    await act(async () => root.unmount());
+  });
+
   it("keeps the wizard open when Escape dismisses an engine menu", async () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
@@ -164,6 +172,40 @@ describe("GroupWizard members", () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(document.querySelector('[role="dialog"]')).not.toBeNull();
       expect(document.activeElement).toBe(menuTrigger(document.body, "Switch engine"));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps Tab inside and closes on Escape from anywhere, but not under another window", async () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const onClose = vi.fn();
+    const press = (key: string, shiftKey = false) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+    });
+    try {
+      await act(async () => root.render(createElement(GroupWizard, { onClose })));
+      const name = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+      const create = button(document.body, "Create");
+      create.focus();
+      await press("Tab");
+      expect(document.activeElement).toBe(name);
+      await press("Tab", true);
+      expect(document.activeElement).toBe(create);
+      opener.focus();
+      await press("Tab");
+      expect(document.activeElement).toBe(name);
+
+      const over = document.body.appendChild(document.createElement("div"));
+      over.setAttribute("aria-modal", "true");
+      opener.focus();
+      await press("Escape");
+      expect(onClose).not.toHaveBeenCalled();
+      over.remove();
+      await press("Escape");
+      expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
     }

@@ -59,6 +59,15 @@ async function show(messages: Message[], joins?: RoomJoin[], readOnly = false, o
 }
 
 describe("people in a shared group's chat", () => {
+  it("marks a teammate's bubble as a peer and counts joined room rows from the room in Modal", async () => {
+    const host = await show([{ ...theirs, id: "m-peer", text: "Hello from teammate" }]);
+    expect.soft(host.querySelector('[data-mid="m-peer"] [data-orbit-message]')?.getAttribute("data-orbit-message")).toBe("peer");
+    const css = readFileSync(join(here, "../skins/tool-skins.css"), "utf8");
+    const modal = css.slice(css.indexOf('@scope ([data-skin="modal"])'));
+    expect.soft(modal).toMatch(/main\s*\{[\s\S]*?counter-reset:\s*modal-line/);
+    expect.soft(modal).toContain("[data-team-room-row]");
+  });
+
   it("shows a teammate's line on the left under their name, never as you", async () => {
     const host = await show([mine, theirs]);
     const rows = [...host.querySelectorAll<HTMLElement>("[data-orbit-message]")];

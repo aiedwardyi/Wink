@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
+import { forgetBotDrafts } from "@/lib/drafts";
 import { api, sameFaces, sameFields, terminalAttentionForBot, terminalPanesForBot, useStoreDispatch, useStoreRead, useStoreSelect, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -26,7 +27,7 @@ import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
 import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
-import { sidebarWorkerStatus } from "@/lib/worker-status";
+import { sidebarWorkers } from "@/lib/worker-status";
 import { turnElsewhere } from "@/lib/turn-stage";
 import { terminalAttentionCopy } from "@/lib/notify";
 import { shortcutLabel } from "@/lib/shortcuts";
@@ -128,15 +129,17 @@ const GroupListItem = memo(function GroupListItem({
   const { t, locale } = useI18n();
   const dispatch = useStoreDispatch();
   const readStore = useStoreRead();
-  const { selected, text, ringing } = useStoreSelect((store) => ({
+  const { selected, working, showToolCalls, ringing } = useStoreSelect((store) => ({
     selected: store.selectedId === group.id,
-    text: preview ?? roomConversationPreview(group, store.bots, showToolCallsEnabled(store.config)),
+    working: preview == null && (group.busyBotId || group.working) ? roomConversationPreview(group, store.bots) : undefined,
+    showToolCalls: showToolCallsEnabled(store.config),
     ringing: routineRinging(store.routineRuns, group.threadId, group.tasks),
   }), sameFields);
+  const text = useMemo(() => preview ?? working ?? roomConversationPreview(group, [], showToolCalls, t), [preview, working, group, showToolCalls, t]);
   const members: MemberFace[] = useStoreSelect((store) => group.memberIds
     .map((id) => store.bots.find((b) => b.id === id))
     .filter((b): b is Bot => Boolean(b)), sameFaces);
-  const last = group.messages.filter(isShownMessage).at(-1);
+  const last = group.messages.findLast(isShownMessage);
   const question = chatNeedsYou(group);
   const asking = question || ringing;
   const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages, group.hasMore, group.earlierReplies]);
@@ -348,14 +351,15 @@ const BotListItem = memo(function BotListItem({
   const avatarSize = iconOnly ? 44 : density === "compact" ? 32 : 40;
   // the visible branch, so a version switch changes the row with the chat
   const visible = previewMessages(bot);
-  const last = visible.filter(isShownMessage).at(-1);
+  const last = visible.findLast(isShownMessage);
   const model = useStoreSelect((store) => botModel(bot, botEngine(bot, store.instances), t), sameModel);
   const modelLabel = model?.label ?? null;
   const expandedModelLabel = model?.text ?? null;
   const { terminalAttention, unseenWake, whereKind, whereName = "" } = state;
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
   const { panes } = state;
-  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, panes, t, bot.workerPermissions), [visible, panes, t, bot.workerPermissions]);
+  const workers = useMemo(() => sidebarWorkers(visible, panes, t, bot.workerPermissions), [visible, panes, t, bot.workerPermissions]);
+  const workerStatus = workers?.label;
   const elsewhere = useMemo(() => whereKind ? { kind: whereKind, name: whereName } : null, [whereKind, whereName]);
   const question = chatNeedsYou(bot);
   const asking = question || state.ringing;
@@ -415,6 +419,13 @@ const BotListItem = memo(function BotListItem({
             )}
           >
             <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} accent={model?.accent} surface="sidebar" />
+          </span>
+        )}
+        {iconOnly && workers && (
+          <span data-sidebar-worker-count={workers.count} role="img" aria-label={workerStatus}
+            className={cn(COUNT_BADGE, "bg-accent text-accent-ink", selected ? "ring-raised" : "ring-panel",
+              (unreadCount || terminalAttention) && "right-auto -left-1")}>
+            {workers.count}
           </span>
         )}
         {terminalAttention && terminalCopy ? (
@@ -840,7 +851,8 @@ function RecentlyDeletedPanel({
     setEmptying(true);
     setError("");
     try {
-      await api("/api/bot-trash/empty", { method: "POST" });
+      const { removed } = await api("/api/bot-trash/empty", { method: "POST" });
+      for (const bot of removed ?? []) forgetBotDrafts(bot);
       onChanged();
       onClose();
     } catch (cause) {

@@ -108,7 +108,7 @@ export function RemoteTerminalView({
   bot: Pick<Bot, "id" | "name"> & Partial<Pick<Bot, "messages" | "activeLeafId" | "hasMore" | "workerPermissions">>;
   onClose: () => void;
   visible: boolean;
-  paneFocus?: { sessionId: string | null } | null;
+  paneFocus?: { sessionId: string | null; workerOnly?: boolean } | null;
   onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
 }) {
   const { t } = useI18n();
@@ -141,6 +141,7 @@ export function RemoteTerminalView({
   const [paint, setPaint] = useState(() => runPaint(() => ""));
   // A remembered worker that closed while this bot was away opens the chat, not Main.
   const restoringRef = useRef(selectedPane === MAIN_TAB ? null : selectedPane);
+  const openingWorker = useRef<string | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -151,7 +152,10 @@ export function RemoteTerminalView({
   if (tapped !== paneFocus) {
     setTapped(paneFocus);
     const id = paneFocus?.sessionId;
-    if (id && !panes.some((pane) => pane.sessionId === id && pane.main)) setSelectedPane(id);
+    if (paneFocus?.workerOnly && id) {
+      setSnapshot(null);
+      setSelectedPane(id);
+    } else if (id && !panes.some((pane) => pane.sessionId === id && pane.main)) setSelectedPane(id);
   }
   const order: RemoteTerminalPane[] = !panes.length
     ? panes
@@ -176,6 +180,11 @@ export function RemoteTerminalView({
     const { signal } = entry.read;
     const path = `/api/bots/${encodeURIComponent(bot.id)}/terminal`;
     const targetPane = onMainTab ? undefined : picked ?? fallbackPane;
+    const missingWorker = () => {
+      openingWorker.current = null;
+      lastViewedPanes.set(bot.id, null);
+      closeRef.current();
+    };
     try {
       const qs = targetPane ? `?sessionId=${encodeURIComponent(targetPane)}` : "";
       noteTerminalFetching(targetPane, mainPane?.sessionId);
@@ -183,6 +192,11 @@ export function RemoteTerminalView({
       if (request < appliedRequestRef.current) return;
       // A body cut off mid-read decodes to {}: it holds no frame, so the last one stays.
       if (!Object.keys(next ?? {}).length) return;
+      if (targetPane && targetPane === openingWorker.current) {
+        const worker = next.panes?.find((pane: RemoteTerminalPane) => pane.sessionId === targetPane && !pane.main);
+        if (!worker || worker.exited || next.sessionId !== targetPane || next.exited) return missingWorker();
+        openingWorker.current = null;
+      }
       appliedRequestRef.current = request;
       restoringRef.current = null;
       setSnapshot(next);
@@ -195,6 +209,7 @@ export function RemoteTerminalView({
       appliedRequestRef.current = request;
       const message = cause instanceof Error ? cause.message : String(cause);
       if (targetPane && /unknown terminal/i.test(serverWords(cause))) {
+        if (targetPane === openingWorker.current) return missingWorker();
         setSelectedPane(null);
         if (targetPane === restoringRef.current) {
           restoringRef.current = null;
@@ -240,6 +255,12 @@ export function RemoteTerminalView({
   useEffect(() => {
     if (!paneFocus || focusedRef.current === paneFocus) return;
     restoringRef.current = null;
+    openingWorker.current = paneFocus.workerOnly ? paneFocus.sessionId : null;
+    if (paneFocus.workerOnly) {
+      focusedRef.current = paneFocus;
+      setDraftPane(paneFocus.sessionId);
+      return;
+    }
     if (paneFocus.sessionId === null) {
       focusedRef.current = paneFocus;
       setSelectedPane(mainPane ? null : MAIN_TAB);
@@ -446,6 +467,7 @@ export function RemoteTerminalView({
   const watchedName = watched ? parseWorkerLabel(watched.label).nick ?? watched.sessionId.slice(0, 8) : bot.name;
   const pc = phone && watched ? latestPaneRun(workers, watched.sessionId)?.pc : undefined;
   const pick = (sessionId: string | null) => {
+    openingWorker.current = null;
     setSelectedPane(sessionId);
     draftTo(sessionId === MAIN_TAB ? null : sessionId ?? (mainPane ? MAIN_TAB : null));
     focusInput(inputRef.current);

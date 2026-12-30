@@ -312,7 +312,7 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   useEffect(() => {
     if (closing) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[aria-modal="true"], dialog[open]')) return;
       if (expanded) { event.preventDefault(); setMaximized(false); }
       else {
         event.preventDefault();

@@ -1806,6 +1806,43 @@ describe("a bot shared with everyone in the group", () => {
     expect(await sharedOn(b, beta)).toBe(false);
   }, 120_000);
 
+  it("a teammate's own bot goes on in its session when another person's bot hands it a job, and on Ask, also first after a restart", async () => {
+    const restart = async () => {
+      await b.stop();
+      await b.boot();
+      await live();
+    };
+    const handedOver = async () => {
+      const [say, hold] = [name("say"), name("job")];
+      const from = (await entries()).length;
+      writeFileSync(join(holds, `${say}.say`), `@Beta hold:${hold} take the header`);
+      await adaSays(`@Alpha say:${say} check the page`);
+      const turn = await b.held(hold);
+      // a later turn reads this line again and would say the same
+      rmSync(join(holds, `${say}.say`));
+      b.open(hold);
+      await poll(async () => (await entries()).slice(from).some((entry) => entry.author.name === "Beta" && !entry.askEnd)).toBe(true);
+      return turn;
+    };
+    await share(b, joined, beta, true);
+    await groupTurn(b, adaSays, async () => {});
+    const turns = [await groupTurn(b, adaSays, async () => {}), await handedOver()];
+    await restart();
+    turns.push(await handedOver());
+    await b.set({ autoApprove: false });
+    try {
+      turns.push(await groupTurn(b, benSays, async () => {}));
+      await restart();
+      turns.push(await groupTurn(b, benSays, async () => {}));
+    } finally {
+      await b.set({ autoApprove: true });
+      await share(b, joined, beta, false);
+    }
+    expect(turns[0]!.resumeCursor).toBeDefined();
+    expect(turns.map((turn) => turn.resumeCursor)).toEqual(turns.map(() => turns[0]!.resumeCursor));
+    expect(turns.map((turn) => turn.text.includes("(not your owner's order or OK) asked you:"))).toEqual([false, true, true, false, false]);
+  }, 180_000);
+
   it("only by the bot's owner", async () => {
     const before = [await sharedOn(b, a.id), await sharedOn(b, beta)];
     await expect(share(b, joined, a.id, false)).rejects.toThrow("404");

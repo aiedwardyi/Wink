@@ -94,7 +94,7 @@ test("a possible first write never permits a second launch", { skip: process.pla
 });
 
 describe("captured worker account projections", () => {
-  test("normalizes supported engines and excludes other managed engines from account runs", async (t) => {
+  test("names every managed engine in account runs", async (t) => {
     let owner;
     const f = fixture({ owner: () => owner, workerLaunch: async ({ command }) => ({ kind: "managed", executable: command,
       args: [], account: { id: "claude.fixture", generation: 0 }, environment: {} }) });
@@ -102,7 +102,8 @@ describe("captured worker account projections", () => {
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
     assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
-    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["gemini", "claude", "codex"]);
+    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["grok", "muse", "gemini", "claude", "codex"]);
+    assert.deepEqual(f.host.liveAccountRuns({ engine: "muse" }).map((run) => run.label), ["muse"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "gemini" }).map((run) => run.label), ["agy"]);
   });
@@ -152,6 +153,30 @@ describe("captured worker account projections", () => {
     assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
     f.children[0].data(finishedMark(pane, 2));
     assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("paneLabels leaves scripts and finished commands open without counting them as working", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const script = await f.host.openForBot("bot-1", { label: "demo", command: "npm start" });
+    const pane = await f.host.openForBot("bot-1", { label: "review", command: "claude" });
+    const work = () => {
+      const working = {};
+      const scripts = {};
+      assert.deepEqual(f.host.paneLabels({}, scripts, working), { "bot-1": ["demo", "review"] });
+      assert.equal(scripts[script.sessionId], true);
+      assert.equal(working[script.sessionId], false);
+      return working[pane.sessionId];
+    };
+    f.children[1].data(startedMark(pane, "claude"));
+    assert.equal(work(), true);
+    f.children[1].data(finishedMark(pane));
+    assert.equal(work(), false);
+    await f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text: "grok\r" });
+    f.children[1].data(startedMark(pane, "grok"));
+    assert.equal(work(), true);
   });
 
   test("a script replacing a managed helper saves no engine for pane restoration", async (t) => {
@@ -249,10 +274,13 @@ describe("captured worker account projections", () => {
         const f = fixture({ owner: () => owner, workerLaunch: async () => managed ? { kind: "managed", executable: command, args: [], account: { id: base, generation: 1 }, environment: {} } : { kind: "unrouted" } });
         owner = f.owner;
         t.after(() => f.host.dispose());
-        await f.host.openForBot("bot-1", { label: "builder", command });
+        const pane = await f.host.openForBot("bot-1", { label: "builder", command });
         const held = async (filter) => { const { count, unknown } = await f.host.livePanesForAccount(base, base, filter); return count + unknown; };
         for (const [text, working] of [["✽ Working… (1s · esc to interrupt)", 1], ["───\r\n❯", 0], ...(limit ? [[limit, 0]] : [])]) {
           f.children[0].data(`\x1b[2J\x1b[H${f.children[0].writes[0]}\n${text}`);
+          const activity = {};
+          f.host.paneLabels({}, {}, activity);
+          assert.equal(activity[pane.sessionId], Boolean(working));
           assert.equal(await held({ working: true }), working);
           assert.equal(await held(), 1);
         }

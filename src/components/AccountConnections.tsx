@@ -3,6 +3,7 @@ import { Ellipsis } from "lucide-react";
 import { api, useStore, type InstanceInfo } from "@/state/store";
 import { emailNames } from "@/lib/account-email-names";
 import { accountReady, type UsageAccount } from "@/lib/accounts";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { cn } from "@/lib/cn";
 import { engineSignInFlow } from "@/lib/devices-setup";
 import { afterFold } from "@/lib/fold-press";
@@ -76,7 +77,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
   const { t } = useI18n();
   const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated);
   const status = waiting ? t(capture.code ? "engines.enterCode" : "engines.finishInBrowser")
-    : failed || "";
+    : failed || (needsPaidPlan(instance.snapshot) ? t("engineConnect.paid") : "");
   const steps = waiting && (capture.code || capture.inputGeneration || failed);
   const line = !loading && (connected ? t("connections.connected") : status || t("accounts.signedOut"));
   const actions = <>{loading || connected ? null : computerOnly ? <span data-computer-only="">{t("engines.signInFromComputer")}</span> : waiting ? <>
@@ -138,6 +139,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   const name = named && saved && saved.revision >= revision ? saved : named;
   const fromEmail = name?.nickname === null && emailName ? emailName : undefined;
   const ready = accountReady(account);
+  const address = ready || needsPaidPlan(account.snapshot) ? label : undefined;
   const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent", "antigravityAgent"].includes(account.driverKind);
   useEffect(() => {
     if (!menu) return;
@@ -186,7 +188,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   return (
     <div data-connection-account={account.instanceId} data-account-row={account.instanceId} tabIndex={-1} {...(reorder && reorderable(t("usage.desk.reorder", { name: name?.name ?? account.displayName })))} className={ACCOUNT_ROW}>
       {/* A signed-out row keeps a signed-in row's shape: its status where the address goes, Sign In beside Remove (desktop) or the menu (phone). */}
-      {signInRow ? <SignInRow instance={account} name={ready ? label : undefined} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && clearable && remove}{signIn}{phone && (canName || removable) && more}</>, ready ? label : status) : undefined} />
+      {signInRow ? <SignInRow instance={account} name={address} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && clearable && remove}{signIn}{phone && (canName || removable) && more}</>, address ?? status) : undefined} />
         : head(control, !checking && (named?.signIn === "free" && !draining ? <>{label} · {t("usage.chat.freePlan")}</> : label))}
       {named?.codexPromo && <p className="pb-2 text-[12px] text-ink-secondary">{t("usage.desk.codexPromo")}</p>}
       <Fold open={menu} id={`${id}-actions`} onOpened={() => revealOnOpen(actions.current)}>
@@ -286,7 +288,7 @@ export function AccountConnections({ accounts, reload, update }: { accounts: Usa
     }
     finally { setBusy(false); }
   };
-  const addable = accounts.length < 8 && accounts.some(accountReady);
+  const addable = accounts.length < 8 && accounts.some(account => accountReady(account) || needsPaidPlan(account.snapshot));
   // Messages name an account the way its row does.
   const accountName = (id: string | null) => {
     const instance = state.instances.find((account) => account.instanceId === id);

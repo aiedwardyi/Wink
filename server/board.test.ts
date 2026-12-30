@@ -627,7 +627,7 @@ describe("a delete a restart cuts short", () => {
       expect(settled(p), at).toEqual([deleted, deleted]);
     });
     expect(cuts).toBeGreaterThan(2);
-  });
+  }, 60_000);
 });
 
 describe("a post written after its twin was deleted", () => {

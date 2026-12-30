@@ -46,6 +46,7 @@
 .code-toggle { flex: none; color: var(--color-ink-secondary); font-size: 12.5px; font-weight: 500; }
 .code-toggle[aria-pressed="true"] > svg { color: var(--color-accent-text); }
 .code-pick-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 12px; color: var(--color-ink); font-size: 13px; text-align: left; }
+.code-pick-row:focus-visible { outline-offset: -2px; }
 .code-pick-row > svg, .code-pick-none { flex: none; width: 14px; color: var(--color-accent); }
 
 .code-changes { display: flex; flex: 1; flex-direction: column; min-height: 0; }

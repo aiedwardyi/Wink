@@ -263,6 +263,7 @@ describe("every bot reads About You", () => {
   const asked = () => js(declared("asked")?.getText(index) ?? "");
   const roomSystem = (turn: Record<string, unknown>) =>
     evaluate(`${asked()}\n${js(declared("roomSystem")!.getText(index))}\nreturn roomSystem;`, {
+      guestChain: false, memberReminders: new WeakSet(), spoken: new Set(),
       role: "owner", mayUseTool, system: "", projectFolderPrompt: () => "", cwd: ".", detailedRepliesEnabled: () => false, cfg: {},
       DETAILED_REPLY_INSTRUCTIONS: "", ALWAYS_REPLY_INSTRUCTIONS: "", DEFAULT_RULES: "", aboutYouPrompt, memorySystemPrompt: () => "",
       memoryNotesEnabled: () => false, bot: { id: "bot", playbooks: [] }, group: {}, lane: false, renderSkillInstructions: () => "", selectedSkills: [],

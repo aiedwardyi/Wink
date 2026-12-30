@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { providerDestination } from "../shared/local-models.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { needsPaidPlan } from "../shared/model-selection.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import { resolveAutomaticSelection, supportsAutomaticBot, type AutomaticCandidate, type AutomaticCapability } from "./automatic-selection.ts";
 import { SIGNED_OUT, SIGN_IN_UNCONFIRMED, type BotAccounts } from "./bot-accounts.ts";
@@ -43,15 +44,17 @@ export function signedOutLogin(id: string, registry: ProviderRegistry, accounts:
   if (!instance?.enabled || registry.accountChecking(id) || registry.signingOutNow(id) ||
       registry.logins.state(id) === "pending" || accounts.shownDrain(id) || registry.cliMissing(id)) return;
   if (instance.canRecoverSignOut?.() === false) return;
+  const free = snapshot?.state === "available" && snapshot.authChecked && snapshot.authenticated && needsPaidPlan(snapshot);
   if (added) {
-    if (added.state !== "stopped" || !added.identity || added.generation !== instance.account?.generation ||
-        !registry.accountStopped(id) || registry.cliMissing(added.of)) return;
+    if (!added.identity || added.generation !== instance.account?.generation || registry.cliMissing(added.of)) return;
+    const stopped = added.state === "stopped" && registry.accountStopped(id);
+    if (!stopped && !(free && added.state === "ready" && snapshot.accountIdentity === added.identity)) return;
     if (snapshot?.authenticated && snapshot.accountIdentity && snapshot.accountIdentity !== added.identity) return;
-  } else if (instance.account || !accounts.isBase(id) || (!registry.accountStopped(id) &&
+  } else if (instance.account || !accounts.isBase(id) || (!free && !registry.accountStopped(id) &&
       !(snapshot?.state === "available" && snapshot.authenticated === false && snapshot.authChecked))) return;
   const engine = instance.driverKind === "claudeAgent" ? "claude" : instance.driverKind === "codex" ? "codex" : terminalEngines.get(instance.driverKind);
   const identity = added?.identity ?? snapshot?.accountIdentity ?? id;
-  if (engine) return { id, base: added?.of ?? id, engine, generation: added?.generation ?? 0, identity, loginKey: identity };
+  if (engine) return { id, base: added?.of ?? id, engine, generation: added?.generation ?? 0, identity, loginKey: identity, ...(free && !registry.accountStopped(id) && { free }) };
 }
 
 export function recoverySelection(bot: BotRecord, threadId: string, registry: ProviderRegistry): ModelSelection {
@@ -80,8 +83,10 @@ export function recoverAccount(waits: LimitWaits, bots: BotAccounts, registry: P
       await startupTiming.waitFor("probes");
     }
     if (!valid() || bot.modelSelection !== saved) return false;
-    const switched = await waits.recover(bot.id, threadId, { ...choice, instanceId }, valid);
+    // Opening a chat sends nothing, so a free account never costs it a hand-picked model.
+    const switched = await waits.recover(bot.id, threadId, { ...choice, instanceId }, valid, undefined, false, !!expected && choice.mode !== "automatic");
     if (!expected && !switched && valid() && bot.modelSelection === saved && waits.deps.rotation?.signedOut?.(bots.catalogInstanceId(choice))) {
+      if (needsPaidPlan(registry.accountSnapshot(instanceId) ?? {})) return false;
       const fresh = choice.mode === "automatic" && !bot.tasks?.some(task => task.lastInstanceId);
       throw new AccountError(fresh && !registry.accountStopped(instanceId) ? SIGN_IN_UNCONFIRMED : SIGNED_OUT);
     }
@@ -102,7 +107,7 @@ export function subscriptionLogin(id: string, config: InstanceConfigMap[string],
   blocked: (id: string, generation: number) => boolean, refused = false): Login | undefined {
   const instance = registry.get(id);
   const snapshot = registry.accountSnapshot(id);
-  if (!config || !instance?.enabled || snapshot?.state !== "available" || snapshot.authenticated !== true ||
+  if (!config || !instance?.enabled || snapshot?.state !== "available" || snapshot.authenticated !== true || needsPaidPlan(snapshot) ||
       registry.accountBlocked(id) || registry.accountChecking(id) || registry.signingOutNow(id) ||
       accounts.shownDrain(id) || registry.logins.state(id) === "pending") return;
   const base = instance.account?.of ?? id;

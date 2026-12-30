@@ -2129,6 +2129,32 @@ describe("open window and jump pill", () => {
   const snapshotOf = (view: "chat" | "room", messages: Message[], hasMore: boolean) =>
     view === "chat" ? { bots: [bot(messages, hasMore)], groups: [] } : { bots: [], groups: [room(messages, hasMore)] };
 
+  it.each(["chat", "room"] as const)("measures the %s composer only while Jump to latest needs its height", async (view) => {
+    const box = HTMLElement.prototype.getBoundingClientRect;
+    let height = 72;
+    let reads = 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("[data-orbit-transcript] ~ div") || !this.querySelector("[data-orbit-composer]")) return box.call(this);
+      reads++;
+      return DOMRect.fromRect({ height });
+    });
+    pagedServer("thread-x", [], snapshotOf(view, lettered("x", 150), false));
+    const host = await mount(view);
+    await vi.waitFor(() => expect(host.textContent).toContain("x row 149;"));
+    expect(reads).toBe(0);
+
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    layout(scroller, { client: 400, scroll: 1000 });
+    scroller.scrollTop = 600;
+    await act(async () => scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -10, bubbles: true })));
+    scroller.scrollTop = 300;
+    await act(async () => scroller.dispatchEvent(new Event("scroll")));
+    expect(pill(host)?.style.bottom).toBe("72px");
+    height = 128;
+    await resize();
+    expect(pill(host)?.style.bottom).toBe("128px");
+  });
+
   it.each(["chat", "room"] as const)("lets the browser anchor late layout in %s scrollback without writing scrollTop", async (view) => {
     pagedServer("thread-x", [], snapshotOf(view, lettered("x", 150), false));
     const host = await mount(view);

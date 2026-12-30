@@ -23,6 +23,8 @@ let lessons: OwnerAsk[] = [];
 let messages: Message[] = [];
 let refuse: false | [status: number, error: string] = false;
 let canShare = true;
+let shared: string[] = [];
+let store: ReturnType<typeof useStore>;
 const posts: Array<{ path: string; body: unknown }> = [];
 let error: string | null = null;
 let root: ReturnType<typeof createRoot> | null = null;
@@ -30,11 +32,12 @@ let host: HTMLElement;
 
 const question = (text: string, botId = bot.id): OwnerAsk => ({ id: `owner-ask-${++count}`, botId, person: { id: "mina", name: "Mina" }, text });
 function Probe() {
-  error = useStore().state.error ?? null;
+  store = useStore();
+  error = store.state.error ?? null;
   return null;
 }
 function View() {
-  const { pins, dialog } = useOwnerAsks({ asks, lessons, group: group.name, photo: () => undefined, bots: [bot], localBot: (id) => id, canShare, answer: (id, answer) => answerOwnerAsk("/api/rooms/room", id, answer) });
+  const { pins, dialog } = useOwnerAsks({ asks, lessons, group: group.name, shared, photo: () => undefined, bots: [bot], localBot: (id) => id, canShare, answer: (id, answer) => answerOwnerAsk("/api/rooms/room", id, answer) });
   return createElement("div", null, createElement(Composer, { group: { ...group, messages }, members: [bot], ownerAsks: pins }), dialog);
 }
 const draw = () => act(async () => root!.render(createElement(StoreProvider, null, createElement(Probe), createElement(View))));
@@ -80,6 +83,7 @@ afterEach(async () => {
   root = null;
   refuse = false;
   canShare = true;
+  shared = [];
   posts.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -167,6 +171,19 @@ it("goes when another screen answered, and steps between two", async () => {
   asks = [];
   await draw();
   await until(() => expect([card(), row()]).toEqual([null, null]));
+});
+
+it("leaves a bot on Ask when its sharing was taken back on another screen while the Auto question stands", async () => {
+  await act(async () => store.dispatch({ type: "hydrate", bots: [{ ...bot, autoApprove: false }], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } }));
+  await press("Share with everyone", card());
+  await press("Share");
+  shared = [bot.id];
+  await draw();
+  shared = [];
+  await draw();
+  await press("Set to Auto");
+  await settle();
+  expect(store.state.bots[0]!.autoApprove).toBe(false);
 });
 
 describe("what a teammate taught my bot", () => {

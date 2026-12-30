@@ -20,7 +20,7 @@ export function DriveFull() {
     {t("settings.storage.full")}
     {available && dispatch && <> <button type="button" className="font-medium text-accent hover:underline"
       onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "general", storage: true })}>
-      {t("settings.title")} &gt; {t("settings.storage.title")}
+      {t("settings.title")} &gt; {t("settings.section.general")} &gt; {t("settings.storage.title")}
     </button></>}
   </span>;
 }

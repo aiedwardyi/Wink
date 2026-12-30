@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +7,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { buildMediaIndex, createMediaIndex } from "./media-index.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
+import { removeRows } from "./testing/remove-rows.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 // a test can hold every disk size read until it lets go
@@ -80,6 +81,36 @@ describe("media index", () => {
     expect("name" in next && next.name).toEqual(["b.pdf", "a.png"]);
   });
 
+  it("keeps the list through plain notes and their edits, then drops a picture edited out", async () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const picture = store.appendMessage(threadId, shot(1));
+    const path = vi.fn(() => store.activePath(threadId));
+    const media = createMediaIndex(store, path);
+    const first = await media(threadId);
+    for (let i = 0; i < 40; i++) {
+      const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: `[pane ${i}] working` });
+      expect(await media(threadId, first.v)).toEqual({ v: first.v });
+      store.patchMessage(threadId, note.id, { text: "finished" });
+    }
+    expect(await media(threadId)).toMatchObject({ ids: [picture.id] });
+    expect(path).toHaveBeenCalledTimes(1);
+
+    store.patchMessage(threadId, picture.id, { text: "removed" });
+    expect(await media(threadId)).toMatchObject({ ids: [] });
+  });
+
+  it("drops a deleted picture from a held list", async () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const picture = store.appendMessage(threadId, shot(1));
+    const media = createMediaIndex(store);
+    expect(await media(threadId)).toMatchObject({ ids: [picture.id] });
+
+    removeRows(store, threadId, [picture.id]);
+    expect(await media(threadId)).toMatchObject({ ids: [] });
+  });
+
   it("follows a streamed reply and a branch switch", async () => {
     const store = new Store(selection);
     const { threadId } = store.createBot({}, { seedMessages: false });
@@ -106,6 +137,29 @@ describe("media index", () => {
     const index = await createMediaIndex(store)(threadId);
 
     expect("size" in index && index.size).toEqual([300, null, null, null, 2048]);
+  });
+
+  it("follows a linked file that grows or goes, without reading the chat again", async () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const report = join(DATA_DIR, "report.pdf");
+    writeFileSync(report, "x".repeat(300));
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: `[report.pdf](<${report}>)` });
+    const path = vi.fn(() => store.activePath(threadId));
+    const media = createMediaIndex(store, path);
+    const first = await media(threadId);
+    expect(first).toMatchObject({ size: [300] });
+
+    writeFileSync(report, "x".repeat(900));
+    const note = store.appendMessage(threadId, { role: "bot", kind: "text", text: "Added the missing pages." });
+    const grown = await media(threadId, first.v);
+    expect(grown).toMatchObject({ size: [900] });
+    expect(await media(threadId, grown.v)).toEqual({ v: grown.v });
+
+    rmSync(report);
+    store.patchMessage(threadId, note.id, { text: "Moved the report." });
+    expect(await media(threadId, grown.v)).toMatchObject({ size: [null] });
+    expect(path).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a file that lands while the first index builds", async () => {

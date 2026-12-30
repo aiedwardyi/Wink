@@ -3,16 +3,16 @@ import { join } from "node:path";
 import type { ServerResponse } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { GUEST_LINKS_PER_PC, type GuestLinkName } from "../../shared/relay-protocol.ts";
+import { GUEST_LINKS_PER_PC, linkTag, type GuestLinkName } from "../../shared/relay-protocol.ts";
 import { VISITOR_LINK_RE, type VisitorLinkView } from "../../shared/visitors.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store } from "../store.ts";
 import { deferred } from "../testing/fragile.ts";
 import { removeTestData } from "../testing/test-home.ts";
-import { closeRoomsDb, createRoom } from "./db.ts";
+import { closeRoomsDb, createRoom, roomsDatabase } from "./db.ts";
 import { closeInvitesDb } from "./invites.ts";
 import { guestLinkRoute, manageGuestLink, type ShortLinks } from "./visitor-routes.ts";
-import { addVisitor, openLinkNames, visitorByKey, visitorsSince } from "./visitors.ts";
+import { addVisitor, makeVisitorLink, nameVisitorLink, openLinkNames, unnameVisitorLink, visitorByKey, visitorsSince } from "./visitors.ts";
 
 const HOST = "abcdefghijklmnop.wink.test";
 
@@ -64,7 +64,7 @@ it("forwards a joined group's link actions to the host's PC", async () => {
   expect(client.guestLink).toHaveBeenLastCalledWith("r1", "make", "harbor-cafe");
 });
 
-const SHORT = /^https:\/\/getwink\.dev\/([a-z0-9-]+)-([2-9a-hj-np-z]{8})$/;
+const SHORT = /^https:\/\/getwink\.dev\/([a-z0-9-]+)-([2-9a-hjkmnp-z]{8})$/;
 /** A relay that takes short links, but for the tags `taken` says no to. */
 const relayWith = (taken: (tag: string) => boolean = () => false): ShortLinks => {
   const leads = () => openLinkNames().filter(({ tag }) => !taken(tag));
@@ -113,6 +113,20 @@ it("takes the next two characters when somebody has these, and stays long when a
   const long = await ask("POST", path());
   expect([long!.body.shortUrl, long!.body.url?.startsWith(`https://${HOST}/guest#`)]).toEqual([undefined, true]);
   expect(openLinkNames()).toEqual([]);
+});
+
+it("puts no sign in a code that looks like another one", () => {
+  const { id } = createRoom("Crew");
+  makeVisitorLink(id);
+  roomsDatabase().exec("BEGIN");
+  const codes = Array.from({ length: 10_000 }, (_, n) => {
+    const name = `cafe-${n}`;
+    const code = nameVisitorLink(id, name, linkTag(name, "abcdefghijklmnop", n % 8))!;
+    unnameVisitorLink(name, code);
+    return code;
+  });
+  roomsDatabase().exec("COMMIT");
+  expect(codes.filter((code) => !/^[2-9a-hjkmnp-z]{8}$/.test(code))).toEqual([]);
 });
 
 it("ignores a late name conflict on a link the owner ended and replaced", async () => {

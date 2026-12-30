@@ -234,7 +234,7 @@ export function QuickModelPicker({
   onCloseStyle: () => void;
   onClose: (returnFocus?: "trigger" | "composer" | "none") => void;
   onCommit: (next: ModelSelection) => void;
-  refreshInstances: () => Promise<unknown>;
+  refreshInstances: (mode?: "failed") => Promise<unknown>;
   selection: ModelSelection;
 }) {
   const { t } = useI18n();
@@ -328,7 +328,7 @@ export function QuickModelPicker({
     if (closing) return;
     cardRef.current?.focus({ preventScroll: true });
     // After the entrance, so its first frames are not shared with the refresh.
-    const timer = window.setTimeout(() => void refreshInstances(), QUICK_OPEN_MS);
+    const timer = window.setTimeout(() => void refreshInstances("failed"), QUICK_OPEN_MS);
     return () => clearTimeout(timer);
   }, [cardRef, closing, refreshInstances]);
 
@@ -575,7 +575,8 @@ export function QuickModelPicker({
         </div>
       </div>
 
-      <div className="quick-models-scroll">
+      <div className="quick-models-scroll" key={viewedBlocked ? viewedRow?.instance.instanceId : undefined}>
+        {viewedRow && (badge === "not-installed" || badge === "sign-in") && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" className="quick-setup" /></div>}
         {rated && (
           <div className="quick-models-head">
             <span aria-hidden="true" />
@@ -641,7 +642,6 @@ export function QuickModelPicker({
           </div>
         )}
         {viewedRow && (badge === "checking" || badge === "unavailable") && <div role="status" className="quick-setup-wrap">{engineBadgeText(viewedRow.instance.snapshot, badge, t)}</div>}
-        {viewedRow && (badge === "not-installed" || badge === "sign-in") && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
       </div>
 
       <div

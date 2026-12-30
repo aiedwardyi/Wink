@@ -73,6 +73,11 @@ describe("live worker runs", () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it("keeps every run when one is on an engine named later", async () => {
+    const runs = [RUN, { ...RUN, paneId: "pane-m", engine: "muse", accountId: "muse", accountGeneration: 0 }, { ...RUN, paneId: "pane-g", engine: "grok" }, { ...RUN, paneId: "pane-n", engine: "nova" }];
+    expect(await panes.liveWorkerRuns(ACCESS, {}, 5_000, async () => Response.json({ runs }))).toEqual({ known: true, runs });
+  });
+
   it("keeps no host, bad responses and fetch errors unknown", async () => {
     expect(panes).toHaveProperty("liveWorkerRuns");
     const never = vi.fn();

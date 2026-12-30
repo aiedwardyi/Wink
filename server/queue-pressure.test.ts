@@ -59,7 +59,7 @@ describe("queue pressure rule", () => {
     expect(queuePressure([{ text, at: START }], START + 10 * 60 * SEC)).toBe(false);
   });
 
-  it.each([{ summarized: true }, { replySource: "summary" }] as const)("keeps the window open past a summary row: %o", (mark) => {
+  it.each([{ summarized: true }, { replySource: "summary" }, { beforeLine: true }] as const)("keeps the window open past a summary row or a half: %o", (mark) => {
     const path = [
       user("build the landing page", START),
       user("swap the logo", START + 10 * SEC, { steered: true }),

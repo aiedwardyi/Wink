@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { WORKER_SESSION_PS1, claudePromptHook, claudeSessionSettings, workerSessionHook } from "./worker-session.mjs";
 import { MAILBOX_ID_PS1, MAILBOX_DELIVERY_PS1 } from "./mailbox-send.mjs";
 import { CARD_NEXT } from "./worker-selector.mjs";
@@ -55,12 +57,24 @@ export async function postPaneNote(mailbox, { pane, bot, teacher }, text, fetchI
   if (!response.ok) throw new Error(`Mailbox post failed: ${response.status}`);
 }
 
+/** Whether Windows PowerShell blocks scripts here because nobody chose a rule. The list comes in Windows' own order; no answer counts as chosen. */
+export const SCRIPTS_BLOCKED_PS1 = "$(try { @($null, 'Restricted') -contains (Get-ExecutionPolicy -List -ErrorAction Stop | Where-Object { $_.Scope -ne 'Process' -and $_.ExecutionPolicy -ne 'Undefined' } | Select-Object -First 1).ExecutionPolicy } catch { $false })";
+
+export async function scriptsBlocked(run = promisify(execFile)) {
+  // PowerShell 7's module path keeps Windows PowerShell from loading its own Get-ExecutionPolicy.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
+  return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SCRIPTS_BLOCKED_PS1], { env, windowsHide: true, timeout: 10_000 })
+    .then(({ stdout }) => stdout.trim() === "True", () => false);
+}
+
 export function terminalPaneEnv(base, { pane, bot, teacher = bot, mailbox = null }) {
   const env = { ...base, ORBIT_PANE: pane, ORBIT_BOT: bot, ORBIT_TEACHER: teacher };
   if (!mailbox) return env;
   env.ORBIT_URL = mailbox.url;
   env.ORBIT_MSG_AUTH = mailboxGrant(mailbox.token, pane, bot, teacher);
   env.ORBIT_WEB_AUTH = paneWebGrant(mailbox.token, pane, bot, teacher);
+  // PowerShell keeps one window's script rule here, and every shell started in the pane inherits it.
+  if (mailbox.scriptsBlocked) env.PSExecutionPolicyPreference ??= "RemoteSigned";
   if (mailbox.binDir) {
     const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
     env[key] = env[key] ? `${mailbox.binDir}${path.delimiter}${env[key]}` : mailbox.binDir;

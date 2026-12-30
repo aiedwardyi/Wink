@@ -2685,3 +2685,62 @@ it("opens Main once the pane list lands without the clicked worker", async () =>
   expect(f.open).toHaveBeenCalledTimes(1);
   expect(f.open.mock.calls[0]?.[0].sessionId).toBeUndefined();
 });
+
+function pressFixture() {
+  const f = paneFixture();
+  const answer = f.open.getMockImplementation()!;
+  let settle!: (fail?: string) => void;
+  const opening = new Promise<string | undefined>((resolve) => { settle = resolve; });
+  f.open.mockImplementation(async (input) => {
+    const fail = input.sessionId === "pane-one" ? await opening : undefined;
+    if (fail) throw new Error(fail);
+    return answer(input);
+  });
+  const press = (sessionId: string) => act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, paneFocus: { sessionId, workerOnly: true } })));
+  return { ...f, press, settle: (fail?: string) => act(async () => settle(fail)) };
+}
+
+it.each([
+  ["a second press on another one while it opened", 2, undefined],
+  ["a press on another one that failed to open", 1, "terminal bridge unreachable"],
+])("stays on the worker picked in the list after %s", async (_name, presses, fail) => {
+  const f = pressFixture();
+  await f.render({ ...f.props, visible: false });
+  for (let n = 0; n < presses; n++) await f.press("pane-one");
+  await f.settle(fail);
+  await f.select("two");
+  await act(async () => { f.opened({ botId: "bot-1", id: "pane-three", label: "three", generation: 1 }); });
+  await act(async () => { terminal.__emitData("hello\r"); });
+  expect(shownPane()).toBe("two");
+  expect(f.write).toHaveBeenLastCalledWith("pane-two", "hello\r");
+});
+
+it("closes once when a worker pressed twice is gone", async () => {
+  const f = pressFixture();
+  await f.render({ ...f.props, visible: false });
+  await f.press("pane-one");
+  await f.press("pane-one");
+  await f.settle("Unknown terminal");
+  expect(f.props.onClose).toHaveBeenCalledOnce();
+});
+
+it("opens a pressed worker the list lacks when the second look at the list fails", async () => {
+  const f = pressFixture();
+  await f.render({ ...f.props, visible: false });
+  f.readBot.mockRejectedValueOnce(new Error("terminal bridge unreachable"));
+  await f.press("pane-three");
+  expect(f.open).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "pane-three" }));
+  expect(f.props.onClose).not.toHaveBeenCalled();
+});
+
+it("opens Main picked while a pressed worker is still looked up, and stays there", async () => {
+  const f = pressFixture();
+  await f.render({ ...f.props, visible: false });
+  let found!: (snapshot: typeof f.snapshot) => void;
+  f.readBot.mockImplementationOnce(() => new Promise((resolve) => { found = resolve; }));
+  await f.press("pane-three");
+  await f.select(null);
+  await act(async () => found({ ...f.snapshot, panes: [...f.snapshot.panes, { ...f.snapshot.panes[0], sessionId: "pane-three", label: "three" }] }));
+  expect(shownPane()).toBe("Desk");
+  expect(f.open.mock.calls.map(([input]) => input.sessionId)).toEqual([undefined]);
+});

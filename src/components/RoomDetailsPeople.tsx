@@ -5,7 +5,7 @@ import { UserPlus } from "lucide-react";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { canEditRoom, endCanWork, hostRoomBase, inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomBase, letBackIn, ownerAction, ownerProblem, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomHostSeats, roomPeople, roomRemoved, roomSharedBots, roomTeamBots, setGuestLinks, shareErrorKey, shareGroup, shareHostBot, shareMyBot, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
+import { canEditRoom, endCanWork, hostRoomBase, inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomBase, joinedSharedBots, letBackIn, ownerAction, ownerProblem, removeFromRoom, removeJoinedPerson, removeMyBot, removeTeamBot, roomHostSeats, roomPeople, roomRemoved, roomSharedBots, roomTeamBots, setGuestLinks, shareErrorKey, shareGroup, shareHostBot, shareMyBot, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, useStoreDispatch, type Group } from "@/state/store";
 
@@ -217,6 +217,7 @@ export function useHostPeopleManage(group: Group) {
   const botRemove = useRemoveBotConfirm();
   const share = useShareBot({
     group: group.name,
+    shared: roomSharedBots(group),
     send: (botId, on) => shareHostBot(group.hosted!.roomId, botId, on),
     localBot: (botId) => botId,
     onProblem: setProblem,
@@ -347,6 +348,7 @@ export function useJoinedPeopleManage(room: JoinedView) {
   const botRemove = useRemoveBotConfirm();
   const share = useShareBot({
     group: room.state?.roomName ?? "",
+    shared: joinedSharedBots(room),
     send: (botId, on) => shareMyBot(room.roomId, botId, on),
     localBot: (id) => room.myBots?.find((bot) => bot.id === id)?.botId,
     onProblem: setProblem,
@@ -384,8 +386,7 @@ export function useJoinedPeopleManage(room: JoinedView) {
       ? () => void endCanWork(joinedRoomBase(room.roomId), personId).catch(() => setProblem("errors.request"))
       : undefined;
 
-  const isShared = (bot: { id: string }) =>
-    Boolean([...(room.state?.bots ?? []), ...(room.state?.teamBots ?? [])].find((each) => each.id === bot.id)?.shared);
+  const isShared = (bot: { id: string }) => joinedSharedBots(room).includes(bot.id);
 
   // an older host names no workers and can't share a bot; this PC still decides about its own
   const shareableBot = (bot: { id: string; name: string }) => {

@@ -1,9 +1,11 @@
 // Building asks whose ref names GitHub PRs close as done once all of them merge. take() never waits on gh: it uses what the last check found.
 import { z } from "zod";
 
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { redactSecretsInText } from "../shared/redact.ts";
 import { checkState, ghRun, type MapGh } from "./map-pr.ts";
-import type { Message } from "./store.ts";
+import { messageDatabase, notesBackOn } from "./message-db.ts";
+import type { Message, Store } from "./store.ts";
 import { closedAsk, partsLeft, type TaskAsk } from "./task-asks.ts";
 import type { PrChecks } from "./tries-prs.ts";
 import { NOT_FOUND, UNLANDED_REFRESH_MS } from "./unlanded.ts";
@@ -61,6 +63,17 @@ export function askPr(ref: string | undefined): Pr | null {
 /** Repos named by PR links and owner/repo#n refs, lowercase, first seen first. A plain github.com/o/r link names none: reports cite other repos' docs. */
 export function reposIn(texts: readonly string[]): string[] {
   return [...new Set(texts.flatMap((text) => refPrs(text).flatMap((pr) => pr.repo ? [pr.repo] : [])))];
+}
+
+// Even a report without a link counts towards reportNotes' cutoff.
+const repoNote = rowKind((row: Message) => row.kind === "note" && !!row.text &&
+  (/(?:DONE|FAIL|BLOCKED) /.test(row.text) || row.text.includes("/") && /\/pull\/|#\d/i.test(row.text)));
+
+export function* repoNotes(store: Pick<Store, "loaded" | "messagesFor">, threadId: string): Iterable<Message> {
+  if (!store.loaded(threadId)) return yield* notesBackOn(messageDatabase(), threadId, true);
+  const rows = store.messagesFor(threadId);
+  const places = pathPlaces(rows, repoNote);
+  for (let i = places.length - 1; i >= 0; i--) yield rows[places[i]];
 }
 
 /** The GitHub repo a git remote URL points at, lowercase; undefined for any other. */

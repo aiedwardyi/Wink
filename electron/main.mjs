@@ -20,7 +20,7 @@ import { createGoogleAccountController, createGoogleSessionPush, googleClient, g
 import { createTerminalHost, paneProcesses, trustedTerminalSender } from "./terminal-host.mjs";
 import { createPaneCleanupWorker } from "./pane-cleanup.mjs";
 import { resolveWorkerLaunch } from "./terminal-worker.mjs";
-import { installOrbitMsg, postPaneNote, readMailboxSecret } from "./terminal-mailbox.mjs";
+import { installOrbitMsg, postPaneNote, readMailboxSecret, scriptsBlocked } from "./terminal-mailbox.mjs";
 import { deliverMailboxOutbox } from "./mailbox-outbox.mjs";
 import { publishTerminalDiscovery } from "./terminal-discovery.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
@@ -33,7 +33,7 @@ import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { stageGiveWay } from "./give-way.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { readTerminalAppearance } from "./terminal-appearance.mjs";
-import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
+import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, keepDownloadedUpdate, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge, updateUnderway } from "./updater.mjs";
 import { channelFromCommandLine } from "./update-channel.mjs";
 import { appendUpdateTrace } from "./update-trace.mjs";
 import { completeQuitAfterCleanup, hideWindowsForQuit } from "./app-quit.mjs";
@@ -258,11 +258,14 @@ function applyUnreadBadge(win = mainWindow) {
   const count = normalizeUnreadCount(unreadCount);
   if (process.platform === "win32") {
     if (!win || win.isDestroyed()) return;
-    unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 });
-    win.setOverlayIcon(
-      count > 0 && !unreadOverlayIcon.isEmpty() ? unreadOverlayIcon : null,
-      count > 0 ? `${count} unread conversation${count === 1 ? "" : "s"}` : "No unread conversations",
-    );
+    // Windows can refuse the badge before the first loadURL.
+    try {
+      if (count > 0) unreadOverlayIcon ??= nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 });
+      win.setOverlayIcon(
+        count > 0 && !unreadOverlayIcon.isEmpty() ? unreadOverlayIcon : null,
+        count > 0 ? `${count} unread conversation${count === 1 ? "" : "s"}` : "No unread conversations",
+      );
+    } catch {}
     return;
   }
   if (process.platform === "darwin" || process.platform === "linux") app.setBadgeCount(count);
@@ -357,13 +360,14 @@ app.on("second-instance", (_event, commandLine) => {
 let serverProc = null;
 let serverToken = app.isPackaged ? null : (process.env.OMB_COMMS_TOKEN ?? null);
 const appAuthorization = createAppAuthorization();
+const paneScripts = process.platform === "win32" ? scriptsBlocked() : null;
 // Grants come from the persisted key, so a server restart does not strand panes.
 async function paneMailbox() {
   const token = await readMailboxSecret(app.getPath("userData"));
   if (!token) return null;
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
   const binDir = await installOrbitMsg(path.join(app.getPath("home"), ".orbit", "bin"), process.platform, app.getPath("userData")).catch(() => null);
-  return { url: `http://127.0.0.1:${port}`, token, binDir, profile: app.getPath("userData") };
+  return { url: `http://127.0.0.1:${port}`, token, binDir, scriptsBlocked: await paneScripts, profile: app.getPath("userData") };
 }
 async function paneBotNames() {
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
@@ -1653,6 +1657,8 @@ ipcMain.on("desktop:taskbar-busy", (event, value) => {
 
 const closeGuard = createCloseGuard({
   platform: process.platform,
+  keepUpdate: keepDownloadedUpdate,
+  updateUnderway,
   workerCount: () => terminalHost.liveWorkerCount({ closing: true }),
   closingScript: () => terminalHost.closingScript(),
   botBusy: () => botBusy,
@@ -2496,6 +2502,7 @@ app.whenReady().then(async () => {
   if (!verifyProbe) {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
+    let outboxTimer;
     // Panes the worker host kept come back first, so a delivered report never closes the record of a pane that still runs.
     const takeWorkers = detached => adoptWorkers({ client: workerHost, runs: paneRuns, detached, host: terminalHost, mailbox: paneMailbox, botNames: paneBotNames, warn: slog, recover: async (kept) => {
       // Queued reports reach their bots before any KEPT or RESTARTED note.
@@ -2519,6 +2526,14 @@ app.whenReady().then(async () => {
       await recoverWorkers({ runs, host: terminalHost, mailbox: paneMailbox, notePane: postPaneNote, warn: slog, kept });
       if (serverReady) await deliverMailboxOutbox(app.getPath("userData"), mailboxUrl, paneRuns);
       await terminalHost.shareOpen();
+      outboxTimer ??= setInterval(async () => {
+        if (!serverReady || quitting) return;
+        const profile = app.getPath("userData");
+        const waiting = await fs.promises.readdir(path.join(profile, "mailbox-outbox")).catch(() => []);
+        if (waiting.length && serverReady && !quitting) {
+          await deliverMailboxOutbox(profile, app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : mailboxUrl, paneRuns).catch(slog);
+        }
+      }, 30_000).unref();
     } }).catch(slog);
     workerHost.onDisconnect((ids, fenced) => {
       if (fenced) return paneRuns.fence();
@@ -2590,6 +2605,7 @@ process.once("SIGTERM", requestSignalQuit);
 
 // First, because the listeners below end things and only run for a quit that goes on.
 app.on("before-quit", (e) => {
+  if (!startFreshRequested && !signalQuitRequested && isUpdateInstallPending() && closeGuard.holdUpdate?.(e)) return;
   if (isUpdateInstallPending() || startFreshRequested || signalQuitRequested) closeGuard.leave();
   void closeGuard.handleQuit(e, () => app.quit());
 });

@@ -19,9 +19,9 @@ const ROWS: [string, string, string, string, string][] = [
   ["Windows command too long", "spawn failed: command line too long for Windows (40123 chars > 32767)", "chatNotice.commandTooLong", "This message is too long for Windows to hand to Gemini. Try a shorter message, or attach it as a file.", "Windows에서 Gemini로 넘기기엔 메시지가 너무 길어요. 줄이거나 파일로 첨부해 보세요."],
   ["overloaded after retries", "API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment.", "chatNotice.overloaded", "Claude is very busy right now. Try again in a few minutes.", "지금 Claude 쪽이 많이 바빠요. 몇 분 뒤에 다시 해 보세요."],
   ["connection dropped", "read ECONNRESET", "chatNotice.connectionDropped", "The connection dropped partway. Check your internet, then send again.", "중간에 연결이 끊겼어요. 인터넷을 확인한 뒤 다시 보내 주세요."],
-  ["Grok signed out", "Grok CLI is not signed in — run `grok login` in a terminal", "chatNotice.signedOutSettings", "Grok is signed out on this PC. You can sign in from Settings > AI apps.", "이 PC에서 Grok 로그인이 풀렸어요. 설정 > AI 앱에서 로그인할 수 있어요."],
-  ["Grok needs WSL", "Grok runs in WSL. Send it a message or press Check again to start WSL.", "chatNotice.wsl", "Grok needs Linux on Windows (WSL), which isn't ready on this PC yet. You can set it up from Settings > AI apps.", "Grok은 Windows용 Linux(WSL)가 있어야 하는데, 이 PC에는 아직 준비되지 않았어요. 설정 > AI 앱에서 준비할 수 있어요."],
-  ["Muse signed out", "Muse CLI is not signed in — run `muse login` in a terminal and complete the browser sign-in", "chatNotice.signedOutSettings", "Muse is signed out on this PC. You can sign in from Settings > AI apps.", "이 PC에서 Muse 로그인이 풀렸어요. 설정 > AI 앱에서 로그인할 수 있어요."],
+  ["Grok signed out", "Grok CLI is not signed in — run `grok login` in a terminal", "chatNotice.signedOutSettings", "Grok is signed out on this PC. You can sign in from Settings > Connections.", "이 PC에서 Grok 로그인이 풀렸어요. 설정 > 연결에서 로그인할 수 있어요."],
+  ["Grok needs WSL", "Grok runs in WSL. Send it a message or press Check again to start WSL.", "chatNotice.wsl", "Grok needs Linux on Windows (WSL), which isn't ready on this PC yet. Send your message again to start it.", "Grok은 Windows용 Linux(WSL)가 있어야 하는데, 이 PC에는 아직 준비되지 않았어요. 메시지를 다시 보내면 시작해요."],
+  ["Muse signed out", "Muse CLI is not signed in — run `muse login` in a terminal and complete the browser sign-in", "chatNotice.signedOutSettings", "Muse is signed out on this PC. You can sign in from Settings > Connections.", "이 PC에서 Muse 로그인이 풀렸어요. 설정 > 연결에서 로그인할 수 있어요."],
   ["Claude account not signed in", "Sign in to this Claude account before starting a turn", "chatNotice.accountSignIn", "Sign in to this Claude account first, then send again.", "먼저 이 Claude 계정에 로그인한 뒤 다시 보내 주세요."],
   ["Gemini message too large", "This Gemini prompt is too large for a read-only turn that cannot read files.", "chatNotice.geminiTooLarge", "This message is too big for Gemini to take in one go. Try a shorter message.", "Gemini가 한 번에 받기엔 메시지가 너무 길어요. 조금 줄여서 보내 주세요."],
   ["message bigger than its model", "This message is too big for Jennova 0.1", "chatNotice.tooLarge", "This message is too big for Jennova 0.1 to take in one go. Try a shorter message.", "Jennova 0.1에 한 번에 보내기엔 메시지가 너무 길어요. 조금 줄여서 보내 주세요."],
@@ -35,6 +35,15 @@ const ROWS: [string, string, string, string, string][] = [
 ];
 
 describe("each chat error reason says what happened", () => {
+  it("explains a saved group refusal without the original error or path", () => {
+    expect(classifyChatError("error: 루나 wasn't asked: spawn failed: C:\\private\\engine.exe.")).toEqual({
+      kind: "known", key: "errors.mentionStart", vars: { name: "루나" },
+    });
+    expect(classifyChatError("error: 루나 wasn't asked: the durable room task record could not be flushed.")).toEqual({
+      kind: "known", key: "errors.mentionSave", vars: { name: "루나" },
+    });
+  });
+
   it.each(ROWS)("%s", (_name, raw, key, english, korean) => {
     for (const line of [raw, `error: ${raw}`, `queued message could not start - ${raw}`]) {
       expect(classifyChatError(line)).toMatchObject({ kind: "known", key });
@@ -58,7 +67,7 @@ describe("each chat error reason says what happened", () => {
 
   it("names the AI app from its own words, else the bot", () => {
     expect(chatErrorText("Codex is not signed in.", "Atlas", ko)?.text).toBe("이 PC에서 Codex 로그인이 풀렸어요. 로그인하면 이어서 할 수 있어요.");
-    expect(chatErrorText("Muse CLI is not signed in — run `muse login` in a terminal", "Atlas", en)?.text).toBe("Muse is signed out on this PC. You can sign in from Settings > AI apps.");
+    expect(chatErrorText("Muse CLI is not signed in — run `muse login` in a terminal", "Atlas", en)?.text).toBe("Muse is signed out on this PC. You can sign in from Settings > Connections.");
     expect(chatErrorText("provider overloaded, try again", "Atlas", en)?.text).toBe("Atlas is very busy right now. Try again in a few minutes.");
   });
 

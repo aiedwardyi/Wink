@@ -254,12 +254,14 @@ export function createApiServer(opts: ApiOptions): Server {
     if (link) {
       if (req.method !== "GET") return reply(res, 405, { error: "method" });
       const cors: Record<string, string> = { vary: "Origin", "access-control-allow-origin": opts.guestSite! };
-      if (!linkMisses.has(ip)) return reply(res, 429, { error: "rate-limited" }, cors);
-      if (opts.linkOff?.(link[1], link[2])) return reply(res, 410, { error: "off" }, cors);
+      // A provider hands one customer a whole IPv6 /48.
+      const network = ip.includes(":") ? ip.split(":", 3).join(":") : ip;
+      if (!linkMisses.has(network)) return reply(res, 429, { error: "rate-limited" }, cors);
+      const off = opts.linkOff?.(link[1], link[2]);
       const label = opts.guestLinks!.lookup(link[1], link[2]);
-      if (label && !opts.isRevoked?.(label)) return reply(res, 200, { label, online: hub.status(label).online }, cors);
-      linkMisses.take(ip);
-      return reply(res, 404, { error: "not-found" }, cors);
+      if (!off && label && !opts.isRevoked?.(label)) return reply(res, 200, { label, online: hub.status(label).online }, cors);
+      linkMisses.take(network);
+      return off ? reply(res, 410, { error: "off" }, cors) : reply(res, 404, { error: "not-found" }, cors);
     }
 
     if (url === "/v1/enroll") {

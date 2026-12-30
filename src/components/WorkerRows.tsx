@@ -177,7 +177,7 @@ export function NoteReport({ note, settled = false }: { note: PaneNote; settled?
 }
 
 /** A worker run's one transcript row. An open pane goes straight to its terminal; a closed one has none, so its report folds open. */
-export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded, onToggle }: ShownRun & { live: boolean | null; onOpenTerminalPane?: (sessionId: string) => void; open?: boolean; onToggle?: () => void }) {
+export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded, onToggle }: ShownRun & { live: boolean | null; onOpenTerminalPane?: (sessionId: string, workerOnly?: boolean) => void; open?: boolean; onToggle?: () => void }) {
   const { t } = useI18n();
   const [localOpen, setLocalOpen] = useState(false);
   const open = expanded ?? localOpen;
@@ -189,7 +189,7 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
       <button
         type="button"
         data-list-press={jump ?? run.id}
-        onClick={jump ? () => onOpenTerminalPane?.(jump) : onToggle ?? (() => setLocalOpen((v) => !v))}
+        onClick={jump ? () => onOpenTerminalPane?.(jump, true) : onToggle ?? (() => setLocalOpen((v) => !v))}
         aria-expanded={jump ? undefined : open}
         className="group flex w-full border-b border-hairline/40 py-0.5 text-left text-[13px]"
       >
@@ -376,7 +376,7 @@ export type PeopleTarget = { kind: "host"; groupId: string } | { kind: "joined";
 export type MentionPeer = { id: string; name: string };
 
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs and People roster. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, PaneLabel>; activities?: ReadonlyMap<string, WorkerActivity>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity; peopleTarget?: PeopleTarget; onMention?: (peer: MentionPeer) => void };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, PaneLabel>; activities?: ReadonlyMap<string, WorkerActivity>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string, workerOnly?: boolean) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity; peopleTarget?: PeopleTarget; onMention?: (peer: MentionPeer) => void };
 
 export function listedFor({ runs, livePanes = null, paneLabels, activities, waitForLive = false }: WorkerSource): ShownRun[] {
   if (!livePanes) return listedRuns(waitForLive ? runs.filter(({ run }) => run.remote) : runs, null);
@@ -491,7 +491,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
       </div>
       {helpers.length > 0 && <HelperJobEntries jobs={helpers} />}
       {listed.length > 0
-        ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
+        ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane && ((id) => source.onOpenTerminalPane?.(id, true))} onClose={onClose} />
         : source && !helpers.length && (
           <div className="show-workers-empty">
             <p><span aria-hidden><Bot size={14} /></span>{t("terminal.workersEmpty", { name: source.name })}</p>

@@ -22,7 +22,7 @@ import { dropMyBotJob, dropMyYes, holdMyBotAsk, joinedBotReplies, joinedEntries,
 import { joinedBotShared, memberLineMay, memberLineWorks } from "./member-access.ts";
 import { collabLine, handoffText, LINKED_FILES_LINE, REACH_LINE, rowsForOthers } from "./multiplayer.ts";
 import { FILES_LINE, missingFiles } from "./shared-links.ts";
-import { aboutGuest, chainHalted, membersBegan, roomTurnRoot, type RoomStop } from "./turn-root.ts";
+import { aboutGuest, chainHalted, membersBegan, passedByOwn, roomTurnRoot, type RoomStop } from "./turn-root.ts";
 import { guestsNote, quotedGuest } from "./visitor-prompt.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
 
@@ -30,7 +30,7 @@ export type MyBotTurn = { working?: boolean; since?: number; waiting?: boolean; 
 
 export interface MyRoomBotDeps {
   client: Pick<GuestClient, "botSend" | "botPicture" | "file">;
-  bot(botId: string): { id: string; name: string; cwd?: string | null } | null;
+  bot(botId: string): { id: string; name: string; cwd?: string | null; autoApprove?: boolean } | null;
   ownTools?(botId: string, threadId: string): boolean;
   busy(botId: string): boolean;
   /** Whether another PC's bot is in a turn in the room. */
@@ -66,7 +66,7 @@ export interface MyRoomBotDeps {
 
 /** `tags`: bots' tags on the same message that came before its turn began, read with it. */
 export type Waiting = { roomId: string; id: string; botId: string; after: number; claimed?: boolean; begin?: () => boolean; quote?: JoinedEntry; entry: JoinedEntry; tags?: JoinedEntry[]; pending?: () => boolean; allowed?: boolean; /** What this PC's person answered to the question its turn on this line asked. */ answer?: string; early?: boolean; /** Left by the last run, or a bot's tag from a replay: waits until this PC holds the room's lines. */ restored?: boolean; /** Its turn was cut by the restart. */ died?: boolean; /** Stopped before its turn began: it waits for no file. */ halt?(): void };
-type Running = Waiting & { since: number; head: number; pictureAbort: AbortController; starterLimited: boolean; unshared: boolean; fromOthers: string; asked?: boolean; stopped?: true; start?(next?: RoomLimitNext): Promise<void>; /** Its job went on with another plan. */ moved?: boolean };
+type Running = Waiting & { since: number; head: number; pictureAbort: AbortController; starterLimited: boolean; unshared: boolean; orders: boolean | undefined; fromOthers: string; asked?: boolean; stopped?: true; start?(next?: RoomLimitNext): Promise<void>; /** Its job went on with another plan. */ moved?: boolean };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
 const quotedName = (name: string) => JSON.stringify(oneLineName(name));
@@ -637,12 +637,19 @@ export class MyRoomBotTurns {
       // only this PC's person may name a file on it with @: every other name and word goes in inert
       const ours = (line: JoinedEntry) => line.author.kind !== "bot" && sentLine(roomId, line) !== null;
       const said = (line: JoinedEntry) => inert`${oneLineName(line.author.name)}: ${ours(line) ? asIs(line.text) : line.text}`;
-      const unshared = Boolean(row.claimed || entry.unshared || (row.pending && this.deps.webhookWake?.(local.id, threadId)));
+      const fromOutside = Boolean(entry.unshared || (row.pending && this.deps.webhookWake?.(local.id, threadId)));
+      const unshared = row.claimed || fromOutside;
+      const mineToo = (seat?: string) => seat === room.me.id || Boolean(room.me.host && (!seat || state.hostSeats?.includes(seat)));
+      const onAsk = shared === true && local.autoApprove !== true;
+      const mayOrder = shared === true && !readOnly && !fromOutside && !guest && !aboutGuest(entry, find);
+      const passedOn = mayOrder && !passedByOwn(entry, mineToo, find);
+      // unset where the turn itself says that no order counts: its session needs no fresh start
+      const orders = mayOrder && (onAsk || passedOn ? undefined : true);
       const fromOthers = window.filter((line) => !ours(line) && line.author.id !== bot.id).map((line) => said(line).text).join("\n");
       const atWork = hearsAtWork(row, this.atWork(row));
       const guests = guestsNote([...came, ...joinedEntries(roomId, WINDOW_ENTRIES, entry.seq)].some((line) => line.seq > row.after && isVisitor(line.author)), state.visitors !== undefined);
       const lines: PromptText[] = [
-        inert`(You are in the team room ${quotedName(state.roomName)} on ${quotedName(state.host)}'s Wink, as ${quotedName(roomName)}. Your answer is posted there for everyone in the room. ${me} runs you${shared ? "; everyone here may make you work." : `${trusted.length ? `; ${trusted.join(", ")} may also make you work` : ""}; everyone else here is read-only.`}${hostWorks} ${collabLine(`${oneLineName(room.me.name)} has to share me first.`, [...state.bots, ...(state.teamBots ?? [])].flatMap((other) => (other.shared && other.id !== bot.id ? [other.name] : [])))}${!readOnly && !unshared && this.deps.takesLinks?.(roomId) ? inert` ${asIs(LINKED_FILES_LINE)}` : ""}${others.length
+        inert`(You are in the team room ${quotedName(state.roomName)} on ${quotedName(state.host)}'s Wink, as ${quotedName(roomName)}. Your answer is posted there for everyone in the room. ${me} runs you${shared ? "; everyone here may make you work." : `${trusted.length ? `; ${trusted.join(", ")} may also make you work` : ""}; everyone else here is read-only.`}${hostWorks} ${collabLine(`${oneLineName(room.me.name)} ${onAsk ? "has me on Ask and can switch me to Auto" : "has to share me first"}.`, [...state.bots, ...(state.teamBots ?? [])].flatMap((other) => (other.shared && other.id !== bot.id ? [other.name] : [])), orders)}${!readOnly && !unshared && this.deps.takesLinks?.(roomId) ? inert` ${asIs(LINKED_FILES_LINE)}` : ""}${others.length
           ? inert` Bots here: ${others.join(", ")}. ${asIs(REACH_LINE)} A name without @ reaches nobody. @ another bot only to hand it real work, never just to thank or confirm; when the job is done, say so and tag no bot.`
           : ""})`,
         ...(state.instructions.trim() ? [inert`Room bulletin (shared instructions for everyone):\n${state.instructions.trim()}`] : []),
@@ -652,12 +659,12 @@ export class MyRoomBotTurns {
         ...(files.length ? [asIs(FILES_LINE), ...files] : []),
         ...(atWork ? [asIs(atWork)] : []),
         // someone else's words stay one quoted string, so no line of theirs reads as another request
-        inert`${asker} asked you: ${ours(entry) ? asIs(entry.text) : JSON.stringify(entry.text)}`,
+        inert`${asker}${passedOn ? " (not your owner's order or OK)" : ""} asked you: ${ours(entry) ? asIs(entry.text) : JSON.stringify(entry.text)}`,
         ...(row.allowed ? [inert`${asIs(ownerSaidYesLine(oneLineName(room.me.name), this.deps.ownTools?.(local.id, threadId)))}`] : []),
         ...(row.answer ? [inert`${me} answered your question: ${asIs(row.answer)}`] : []),
       ];
       const prompt = lines.map((line) => line.text).join("\n");
-      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, head: joinedEntries(roomId, 1)[0]?.seq ?? 0, pictureAbort: new AbortController(), starterLimited: readOnly, unshared, fromOthers }));
+      this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, head: joinedEntries(roomId, 1)[0]?.seq ?? 0, pictureAbort: new AbortController(), starterLimited: readOnly, unshared, orders, fromOthers }));
       this.note(row, true);
       const run = mine;
       run.start = async (next) => {
@@ -747,6 +754,11 @@ export class MyRoomBotTurns {
   /** Whether a webhook is behind the line this thread's turn answers. */
   unshared(threadId: string) {
     return this.running.get(threadId)?.unshared;
+  }
+
+  /** Whether this thread's turn heard that a member's order counts as its owner's; unset when it says itself why none does. */
+  orders(threadId: string) {
+    return this.running.get(threadId)?.orders;
   }
 
   answersGuest(threadId: string): boolean {

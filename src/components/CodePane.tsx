@@ -422,7 +422,7 @@ function Picker({ workers, helper, color, runs, onPick }: { workers: readonly Ma
         <ChevronDown size={14} aria-hidden />
       </button>
       {pop.at && createPortal(
-        <div ref={pop.menu} role="menu" aria-label={t("code.worker")} className={cn(MENU_CLASS, "code-pop z-[60] w-80 animate-none")} style={{ left: pop.at.left, top: pop.at.top }} onKeyDown={event => menuKeyDown(pop.menu, event)}>
+        <div ref={pop.menu} role="menu" aria-label={t("code.worker")} className={cn(MENU_CLASS, "code-pop z-[60] w-80 animate-none overflow-y-auto")} style={{ left: pop.at.left, top: pop.at.top, maxHeight: `calc(100dvh - ${pop.at.top + 8}px)` }} onKeyDown={event => menuKeyDown(pop.menu, event)}>
           {workers.map(worker => {
             const shown = runs.get(worker.id);
             const run = shown?.run;

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEarlierWindow, jumpWindowMessages, mergeForwardPage, useJumpWindow, useOlderMessages, useThreadMessage } from "./message-pages";
 import { tailWindowStart } from "./transcript-window";
+import { notePageIn } from "./use-when-back";
 import { NOTICE_NAMES } from "../../shared/sync-notice";
 import { missingRow } from "@/state/row-places";
 import { initialState, reducer, visibleMessages, type Action, type Bot, type Message } from "@/state/store";
@@ -112,6 +113,81 @@ describe("useJumpWindow forward paging", () => {
       await act(async () => release(Response.json({ messages: fresh, hasMore: true })));
       expect(jump.messages).toEqual([...rows(0, 10), ...fresh, ...rows(30, 40)]);
       expect(jump.hasMore).toBe(false);
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("asks again for the page and the refresh an open jump missed, once the PC is back", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let up = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!up) return new Response("{}", { status: 502 });
+      return Response.json(String(url).includes("before=") ? { messages: rows(0, 10), hasMore: false } : { messages: rows(10, 30).map((message) => ({ ...message, text: `read ${vi.mocked(fetch).mock.calls.length}` })), hasMore: true });
+    }));
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe({ snapshot }: { snapshot: number }) {
+      jump = useJumpWindow(vi.fn(), "a", "thread-a", rows(300, 500), "m499", undefined, snapshot, focus);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe, { snapshot: 0 })));
+      await act(async () => jump.open(focus.messageId, focus.nonce));
+      notePageIn(false);
+      up = false;
+      await act(async () => root.render(createElement(Probe, { snapshot: 1 })));
+      await act(async () => jump.older());
+      expect(fetch).toHaveBeenCalledTimes(3);
+      up = true;
+      await act(async () => notePageIn(true));
+      expect(fetch).toHaveBeenCalledTimes(5);
+      expect(jump.messages!.map((message) => message.id)).toEqual(rows(0, 30).map((message) => message.id));
+      expect(jump.messages!.at(-1)!.text).not.toBe("read 1");
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it.each([[404, 1], [502, 3]])("asks for a jump answered %i this often over two returns of the PC: %i", async (status, times) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "no such message" }, { status })));
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe() {
+      jump = useJumpWindow(vi.fn(), "a", "thread-a", rows(300, 500), "m499", undefined, 0, focus);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await act(async () => jump.open(focus.messageId, focus.nonce));
+      for (let i = 0; i < 2; i++) {
+        notePageIn(false);
+        await act(async () => notePageIn(true));
+      }
+      expect(fetch).toHaveBeenCalledTimes(times);
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("opens the second of two jumps once when the first fails after the PC is back", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const answer = new Map<string, (response: Response) => void>();
+    vi.stubGlobal("fetch", vi.fn((url: string) => new Promise<Response>((resolve) => { answer.set(/around=(\w+)/.exec(url)![1]!, resolve); })));
+    let jump!: ReturnType<typeof useJumpWindow>;
+    function Probe({ to }: { to: typeof focus }) {
+      jump = useJumpWindow(vi.fn(), "a", "thread-a", rows(300, 500), "m499", undefined, 0, to);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    try {
+      notePageIn(false);
+      const second = { ...focus, messageId: "m120", nonce: 2 };
+      await act(async () => root.render(createElement(Probe, { to: focus })));
+      await act(async () => jump.open(focus.messageId, focus.nonce));
+      await act(async () => root.render(createElement(Probe, { to: second })));
+      await act(async () => jump.open(second.messageId, second.nonce));
+      await act(async () => notePageIn(true));
+      const reply = answer.get("m120")!;
+      await act(async () => answer.get("m20")!(new Response("{}", { status: 502 })));
+      await act(async () => reply(Response.json({ messages: rows(100, 140), hasMore: true })));
+      expect(jump.messages).toEqual(rows(100, 140));
+      expect(fetch).toHaveBeenCalledTimes(2);
     } finally { await act(async () => root.unmount()); }
   });
 
@@ -223,6 +299,21 @@ describe("useJumpWindow forward paging", () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it.each([[404, 1], [502, 2]])("asks for a quote answered %i this often once the PC is back: %i", async (status, times) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "no such message" }, { status })));
+  function Quote() {
+    return useThreadMessage("gone-thread", "m12", undefined)?.text ?? null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(createElement(Quote)));
+    notePageIn(false);
+    await act(async () => notePageIn(true));
+    expect(fetch).toHaveBeenCalledTimes(times);
+  } finally { await act(async () => root.unmount()); }
 });
 
 it("shares a fetched quote only until its last view unmounts", async () => {

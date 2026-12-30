@@ -336,6 +336,12 @@ interface AcmeConfig {
   termsOfServiceAgreed?: true;
 }
 
+/** What an update does not name stays as it was last written for the same base. */
+async function writtenConfig(file: string, base: string): Promise<{ acme?: AcmeConfig }> {
+  const last = await readFile(file, "utf8").then((text) => JSON.parse(text) as { base?: string; acme?: AcmeConfig }).catch(() => null);
+  return last?.base === base ? last : {};
+}
+
 export function realLocal(relayDir: string, buildDir: string): Local {
   return {
     async build() {
@@ -367,10 +373,13 @@ export function realLocal(relayDir: string, buildDir: string): Local {
     },
     async writeConfig(opts) {
       await mkdir(buildDir, { recursive: true });
-      const acme: AcmeConfig = { directoryUrl: opts.acmeDirectory };
+      const target = join(buildDir, "wink-relay.config.json");
+      const last = await writtenConfig(target, opts.base);
+      const acme: AcmeConfig = { ...last.acme, directoryUrl: opts.acmeDirectory };
       if (opts.acmeEmail) acme.email = opts.acmeEmail;
       acme.termsOfServiceAgreed = true;
       const config = {
+        ...last,
         base: opts.base,
         listen: { host: "::", port: 443 },
         dataDir: "/var/lib/wink-relay",
@@ -379,14 +388,14 @@ export function realLocal(relayDir: string, buildDir: string): Local {
       };
       const withGoogle = opts.google ? { ...config, google: opts.google } : config;
       const withTeam = opts.teamOwnerEmail ? { ...withGoogle, teamOwnerEmail: opts.teamOwnerEmail } : withGoogle;
-      const withSite = opts.guestSite ? { ...withTeam, guestSite: opts.guestSite } : withTeam;
+      const withSite = opts.guestSite !== undefined ? { ...withTeam, guestSite: opts.guestSite } : withTeam;
       const withStats = opts.statsReadKeySha256 ? { ...withSite, stats: { readKeySha256: opts.statsReadKeySha256 } } : withSite;
       const withOld = opts.oldBase ? { ...withStats, oldBases: [opts.oldBase] } : withStats;
       const withGts = opts.gtsProject ? { ...withOld, gts: { project: opts.gtsProject, perHour: opts.gtsPerHour ?? GTS_PER_HOUR } } : withOld;
       // Half of what the CAs issue, so renewals and retries fit. Let's Encrypt alone leaves the relay's own default.
       const perWeek = opts.enrollPerWeek ?? (opts.gtsProject ? Math.floor(certsPerWeek(opts) / 2) : undefined);
       const file = opts.google && perWeek !== undefined ? { ...withGts, limits: { googleEnrollPerWeek: perWeek } } : withGts;
-      await writeFile(join(buildDir, "wink-relay.config.json"), `${JSON.stringify(file, null, 2)}\n`);
+      await writeFile(target, `${JSON.stringify(file, null, 2)}\n`);
     },
     async waitDns(fqdn, ip) {
       const { Resolver } = await import("node:dns/promises");

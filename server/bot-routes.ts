@@ -24,6 +24,7 @@ import type { createMemoryHealthCheck } from "./memory-health.ts";
 import { modelPickPatch } from "./pending-model.ts";
 import { parseTimeline, PICKS_FILE, timelineEntries } from "./picks.ts";
 import { validateProjectNotes, type createProjectNotesCheck } from "./project-notes.ts";
+import { requestError } from "./request-error.ts";
 import { sectionKey, type BotRecord, type Store } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { timelinePicks } from "./timeline-picks.ts";
@@ -237,7 +238,14 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (body.on) {
         resumePaneWakes(bot.id);
         keepGoing.enable(bot.id, bot.threadId, taskPacketForWrite(bot.threadId));
-      } else keepGoing.disable(bot.id);
+      } else {
+        try { keepGoing.disable(bot.id, true); }
+        catch (error) {
+          broadcast({ kind: "bot", bot: wireBot(bot) });
+          const failure = requestError(error);
+          return json(res, failure.status, failure.body);
+        }
+      }
       const visible = wireBot(bot);
       broadcast({ kind: "bot", bot: visible });
       return json(res, 200, { bot: visible });

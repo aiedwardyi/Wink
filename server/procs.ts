@@ -129,6 +129,8 @@ export function cliRevision(cli: string): string | null {
 
 const MISSING_TARGET = "wink-cli-target-missing";
 class MissingCliTarget extends Error {}
+export class ScriptPolicyError extends Error {}
+export class WslBlockedError extends Error {}
 
 function claudePlaceholder(file: string): boolean {
   if (process.platform !== "win32" || !/[\\/]node_modules[\\/]@anthropic-ai[\\/]claude-code[\\/]bin[\\/]claude\.exe$/i.test(file)) return false;
@@ -226,7 +228,7 @@ export function execCli(
 ): void {
   const versionProbe = args.length === 1 && args[0] === "--version";
   if (versionProbe && isWslCommand(cli)) {
-    void wslProbeAllowed().then((ok) => ok ? runCli(cli, args, opts, cb) : cb(new Error("WSL version probe is blocked"), "", ""));
+    void wslProbeAllowed().then((ok) => ok ? runCli(cli, args, opts, cb) : cb(new WslBlockedError("WSL version probe is blocked"), "", ""));
     return;
   }
   runCli(cli, args, opts, cb);
@@ -250,6 +252,9 @@ function runCli(...[cli, args, opts, cb]: Parameters<typeof execCli>): void {
       ? new MissingCliTarget(resolved.command) : error;
   try {
     execFile(resolved.command, launch.args, { ...options, ...(account ? { env: launch.env } : {}), windowsHide: true, encoding: "utf8" }, (err, stdout, stderr) => {
+      if (versionProbe && err && /PSSecurityException|about_Execution_Policies|running scripts is disabled|스크립트를 실행할 수 없으므로/i.test(stderr)) {
+        return cb(new ScriptPolicyError("The execution policy blocked the launcher script. 실행 정책으로 시작 스크립트가 차단됐어요."), "", stderr);
+      }
       if (versionProbe && !err && !stdout.trim()) return cb(new Error("Empty version"), "", stderr);
       if (versionKey && !err) {
         if (versionByBinary.size >= VERSION_CACHE_MAX) versionByBinary.clear();
@@ -263,7 +268,7 @@ function runCli(...[cli, args, opts, cb]: Parameters<typeof execCli>): void {
   }
 }
 
-const timedOut = (err: (Error & { killed?: boolean; code?: string | number | null }) | null) =>
+export const timedOut = (err: (Error & { killed?: boolean; code?: string | number | null }) | null) =>
   Boolean(err && ((err.killed && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") || err.code === "ETIMEDOUT"));
 
 /** `cli --version`, else the first later `cli` on PATH that answers, which every later spawn of `cli` then runs. */

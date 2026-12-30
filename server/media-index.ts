@@ -4,6 +4,7 @@ import { stat } from "node:fs/promises";
 
 import { mediaKey, messageRefs, showKind, type MediaRef } from "../src/lib/chat-media.ts";
 
+import { mayHaveMedia, threadEdits } from "./message-db.ts";
 import type { Message, Store } from "./store.ts";
 
 export interface MediaIndex {
@@ -38,6 +39,7 @@ export async function buildMediaIndex(threadId: string, path: readonly Message[]
   for (let i = path.length - 1; i >= 0; i--) {
     if (i % SLICE === 0 && i) await new Promise((resolve) => setImmediate(resolve));
     const message = path[i]!;
+    if (!mayHaveMedia(message)) continue;
     let held = refsOf.get(message);
     if (!held || held.roomId !== roomId) refsOf.set(message, held = { roomId, refs: messageRefs(message, roomId) });
     for (const ref of held.refs) {
@@ -73,28 +75,51 @@ async function linkedSizes(list: MediaList): Promise<MediaList> {
 export function createMediaIndex(store: Pick<Store, "activePath" | "onChange" | "groupByThread">, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
   const held = new Map<string, MediaIndex>();
   const dirty = new Set<string>();
+  // a row without a file may still follow a linked file that changed on disk
+  const resize = new Set<string>();
   const building = new Set<string>();
   // the build each held index came from, so a slower older build never replaces a newer one
-  const builtBy = new WeakMap<MediaIndex, number>();
+  const builtBy = new WeakMap<MediaIndex, { build: number; edits: number }>();
   let builds = 0;
   let count = 0;
   store.onChange((change) => {
-    if (!("threadId" in change) || !(held.has(change.threadId) || building.has(change.threadId))) return;
-    if (change.type === "thread.deleted") held.delete(change.threadId);
-    else dirty.add(change.threadId);
+    if (!("threadId" in change) || change.type === "task.packet") return;
+    const { threadId } = change;
+    const index = held.get(threadId);
+    if (!index && !building.has(threadId)) return;
+    if ("message" in change && !change.imported && !mayHaveMedia(change.message)) {
+      resize.add(threadId);
+      if (change.type === "message" && !change.branched && !change.beside) return;
+      if (change.type === "message.patch" && !change.moved && index && !building.has(threadId) && !index.ids.includes(change.message.id)) {
+        const read = builtBy.get(index)!;
+        if (read.edits + 1 === threadEdits(threadId)) read.edits++;
+        return;
+      }
+    }
+    if (change.type === "thread.deleted") held.delete(threadId);
+    else dirty.add(threadId);
   });
   return async (threadId: string, v?: string | null): Promise<MediaIndex | { v: string }> => {
     let index = held.get(threadId);
-    if (!index || dirty.has(threadId)) {
+    const edits = threadEdits(threadId);
+    if (!index || dirty.has(threadId) || builtBy.get(index)?.edits !== edits) {
       dirty.delete(threadId);
+      resize.delete(threadId);
       building.add(threadId);
       const build = ++builds;
       const list = await Promise.resolve(pathOf(threadId)).then((path) => buildMediaIndex(threadId, path, store.groupByThread(threadId)?.hosted?.roomId)).then(linkedSizes).finally(() => building.delete(threadId));
       index = held.get(threadId);
-      if (!index || (builtBy.get(index) ?? 0) < build) {
+      if (!index || (builtBy.get(index)?.build ?? 0) < build) {
         if (!index || !same(index, list)) index = { v: `${boot}.${++count}`, ...list };
-        builtBy.set(index, build);
+        builtBy.set(index, { build, edits });
       }
+    } else if (resize.delete(threadId)) {
+      const sized = await linkedSizes({ ...index, size: [...index.size] });
+      if (held.get(threadId) === index && !same(index, sized)) {
+        const read = builtBy.get(index)!;
+        index = { ...sized, v: `${boot}.${++count}` };
+        builtBy.set(index, read);
+      } else index = held.get(threadId) ?? index;
     }
     held.delete(threadId);
     held.set(threadId, index);

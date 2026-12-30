@@ -329,6 +329,41 @@ describe("same-bot call", () => {
     }
   });
 
+  it("sends an unfinished interruption after quiet and hangs up immediately after a recovered line", async () => {
+    vi.useFakeTimers();
+    const s = await started();
+    const { events } = s.engine();
+    s.gate.onSpeech(true, 100);
+    events.heard("check status");
+    s.gate.onSpeech(false, 200);
+    events.transcription?.(true);
+    expect(s.sent).toEqual(["check status"]);
+    s.call.observe({ busy: false, messages: [user("u1", "check status", s.ids[0]), bot("b1", "Here is the status report.", { at: 2_100 })] });
+    events.answering();
+    events.audio(new Int16Array(4));
+    events.said("Here is the status report.");
+    events.turnDone();
+    expect(s.call.state().status).toBe("speaking");
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 300);
+    s.audio.flush();
+    s.audio.onIdle();
+    s.gate.onSpeech(false, 400);
+    events.heard("wait check the logs");
+    vi.advanceTimersByTime(3_500);
+    expect.soft(s.sent).toEqual(["check status", "wait check the logs"]);
+    s.call.end();
+
+    const next = await started();
+    next.gate.onSpeech(true, 100);
+    next.engine().events.heard("deploy the build");
+    next.gate.onSpeech(false, 200);
+    vi.advanceTimersByTime(3_000);
+    expect(next.sent).toEqual(["deploy the build"]);
+    next.call.end();
+    expect.soft(next.engine().closed).toBe(true);
+  });
+
   it("stops reading when he talks over it, and sends what he said", async () => {
     const s = await started();
     answered(s, "A reply long enough to be read aloud for a while.");
@@ -724,6 +759,35 @@ it("its own voice transcribed after the read ended is still its own, and what he
     expect(s.engine().texts).toEqual(texts);
   });
 
+  it("reads no half its line cut, only the answer that follows", async () => {
+    const s = await started();
+    say(s, "is it finished");
+    say(s, "which file");
+    const rows = [
+      user("u1", "is it finished", s.ids[0]), bot("b1", "It is al", { replyTurnId: "t1", replySource: "commentary", beforeLine: true }),
+      { ...user("u2", "which file", s.ids[1]), steered: true },
+    ];
+    s.call.observe({ busy: false, messages: rows });
+    expect(s.engine().texts).toEqual([]);
+    s.call.observe({ busy: false, messages: [...rows, bot("b2", "See report.pdf.", { replyTurnId: "t2", replySource: "final_answer" })] });
+    expect(s.engine().texts).toEqual(["[READ]\nSee report.pdf."]);
+  });
+
+  it("reads no words their turn never finished, only the answer that follows", async () => {
+    const s = await started();
+    say(s, "is it finished");
+    say(s, "which file");
+    const rows = [
+      user("u1", "is it finished", s.ids[0]), bot("b1", "It is al", { replyTurnId: "t1", replySource: "commentary", beforeLine: true }),
+      { ...user("u2", "which file", s.ids[1]), steered: true },
+      bot("b2", "The file is", { replyTurnId: "t1", stopped: true, ...{ unfinished: true } }),
+    ];
+    s.call.observe({ busy: false, messages: rows });
+    expect(s.engine().texts).toEqual([]);
+    s.call.observe({ busy: false, messages: [...rows, bot("b3", "See report.pdf.", { replyTurnId: "t2", replySource: "final_answer" })] });
+    expect(s.engine().texts).toEqual(["[READ]\nSee report.pdf."]);
+  });
+
   it("forgets pending quiet when the call reconnects", async () => {
     const s = await started();
     s.audio.mic!(loudFrame());
@@ -1035,4 +1099,243 @@ it("its own voice transcribed after the read ended is still its own, and what he
     expect(s.posts.at(-1)!.body.hungUp).toBe(when.startsWith("the network"));
     vi.unstubAllGlobals();
   });
+});
+
+it("submits the unfinished caption at three quiet seconds and only once", async () => {
+  vi.useFakeTimers();
+  const s = await started();
+  try {
+    const frame = provider(s);
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    frame({ inputTranscription: { text: "water the plants" } });
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+    vi.advanceTimersByTime(2_999);
+    expect(s.sent).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect.soft(s.sent).toEqual(["water the plants"]);
+    frame({ turnComplete: true });
+    expect(s.sent).toEqual(["water the plants"]);
+  } finally {
+    s.call.end();
+  }
+});
+
+/** He says a line and stops; the voice service leaves its mark, or none. */
+async function spoken(text: string, finished?: boolean) {
+  vi.useFakeTimers();
+  const s = await started();
+  const frame = provider(s);
+  s.audio.mic!(loudFrame());
+  s.gate.onSpeech(true, 160);
+  frame({ inputTranscription: { text, finished } });
+  const pause = () => {
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+  };
+  return { s, frame, pause };
+}
+
+it.each([["no mark", undefined], ["marked unfinished", false]] as const)("sends the line on the screen once after End, %s", async (_mark, finished) => {
+  for (const paused of [false, true]) for (const lost of [false, true]) {
+    const { s, pause } = await spoken("Please water the plants on the balcony.", finished);
+    if (paused) pause();
+    vi.advanceTimersByTime(1_000);
+    expect(s.call.state().caption?.text).toBe("Please water the plants on the balcony.");
+    s.call.end();
+    if (lost) s.engine().events.closed(1006, "lost");
+    vi.advanceTimersByTime(3_000);
+    expect(s.engine().closed).toBe(true);
+    expect(s.sent).toEqual(["Please water the plants on the balcony."]);
+  }
+});
+
+it("submits a finished sentence nobody marks after 1.2 quiet seconds", async () => {
+  const { s, pause } = await spoken("Please water the plants on the balcony.");
+  pause();
+  vi.advanceTimersByTime(1_199);
+  expect(s.sent).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(s.sent).toEqual(["Please water the plants on the balcony."]);
+  s.call.end();
+  expect(s.engine().closed).toBe(true);
+});
+
+it.each(["finished", "turn"])("sends the second half that comes after End when the first was marked unfinished (%s)", async (mark) => {
+  const { s, frame, pause } = await spoken("Please water the plants on the balcony", false);
+  pause();
+  vi.advanceTimersByTime(3_200);
+  s.call.end();
+  vi.advanceTimersByTime(600);
+  frame({ inputTranscription: { text: " and then close the kitchen window.", finished: mark === "finished" || undefined }, turnComplete: mark === "turn" || undefined });
+  vi.advanceTimersByTime(3_000);
+  expect(s.sent).toEqual(["Please water the plants on the balcony", "and then close the kitchen window."]);
+  expect(s.engine().closed).toBe(true);
+});
+
+it.each([undefined, false])("does not send a partial word on End (finished %s)", async finished => {
+  for (const lost of [false, true]) {
+    for (const [text, sent] of [["wat", []], ["light the gard", ["light the"]]] as const) {
+      const { s } = await spoken(text, finished);
+      s.call.end();
+      if (lost) s.engine().events.closed(1006, "lost");
+      vi.advanceTimersByTime(3_000);
+      expect(s.engine().closed).toBe(true);
+      expect(s.sent).toEqual(sent);
+    }
+  }
+});
+
+it("keeps only the line on screen if the next word never finishes", async () => {
+  const { s, frame } = await spoken("Water the plants.");
+  s.call.end();
+  frame({ inputTranscription: { text: " Clo", finished: false } });
+  vi.advanceTimersByTime(3_000);
+  expect(s.sent).toEqual(["Water the plants."]);
+});
+
+it("holds an unfinished word through a pause and accepts its final spelling", async () => {
+  for (const done of [true, false]) {
+    const { s, pause, frame } = await spoken("wat", false);
+    pause();
+    s.call.end();
+    if (done) frame({ inputTranscription: { text: "er plants", finished: true } });
+    vi.advanceTimersByTime(3_000);
+    expect(s.sent).toEqual(done ? ["water plants"] : []);
+  }
+});
+
+it.each(["yes", "Do not", "Turn it off", "정원에 물을 줘."])("keeps complete words on End: %s", async text => {
+  const { s } = await spoken(text);
+  s.call.end();
+  vi.advanceTimersByTime(3_000);
+  expect(s.sent).toEqual([text]);
+});
+
+it.each([
+  ["Water the plants.", " Then close the window", "Water the plants. Then close the"],
+  ["Water the plants.", " Water the pla", "Water the plants."],
+  ["정원에 물을 줘.", " 사진은 지우지 마", "정원에 물을 줘. 사진은 지우지 마"],
+  ["Water the plants, cancel Friday", "", "Water the plants, cancel"],
+  ["Water the plants. Cancel Fri", "", "Water the plants. Cancel"],
+  ["그 파일은 절대로 지우지 마", "", "그 파일은 절대로 지우지 마"],
+  ["사진은 지우지마세요", "", "사진은 지우지마세요"],
+  ["사진은 지우지 말", "", "사진은 지우지 말"],
+  ["정원에 물을 줘.", " 창문은 열지 마세", "정원에 물을 줘. 창문은 열지 마세"],
+  ["사진은 지우지 않", "", "사진은 지우지 않"],
+  ["Close the window but don't", "", "Close the window but don't"],
+  ["어디 있는지 말해", "", "어디 있는지"],
+  ["꽃 사진 올려. 아니, 올리지는 마", "", "꽃 사진 올려. 아니, 올리지는 마"],
+  ["꽃 사진 올려. 아니, 올리진 마", "", "꽃 사진 올려. 아니, 올리진 마"],
+  ["꽃 사진 올리지 좀 마", "", "꽃 사진 올리지 좀 마"],
+  ["카드 보내 줘. 이 사진 말고", "", "카드 보내 줘. 이 사진 말고"],
+  ["있는지는 말해", "", "있는지는"],
+  ["Water the plants.", " Water the plants.", "Water the plants."],
+  ["Water the plants.", " Water the plants on the roof.", "Water the plants. Water the plants on the roof."],
+  ["No", " North side first.", "No North side first."],
+])("sends every whole word when the service falls silent after End: '%s' then '%s'", async (shown, late, sent) => {
+  for (const finished of [undefined, false]) {
+    const { s, frame } = await spoken(shown, finished);
+    s.call.end();
+    if (late) frame({ inputTranscription: { text: late, finished } });
+    vi.advanceTimersByTime(3_000);
+    expect(s.sent).toEqual([sent]);
+  }
+});
+
+it("sends a single word that stood through a pause before End", async () => {
+  const { s, pause } = await spoken("Continue");
+  pause();
+  vi.advanceTimersByTime(800);
+  s.call.end();
+  vi.advanceTimersByTime(3_000);
+  expect(s.sent).toEqual(["Continue"]);
+});
+
+const first = "light the garden";
+const rest = " then close windows";
+const whole = first + rest;
+
+it.each([
+  [first + ".", 1_513, rest, 40],
+  [first, 1_513, rest, 40],
+  [first, 3_200, rest, 600],
+  [first, 3_200, whole, 600],
+  ["", 3_200, whole, 600],
+  [first + ".", 1_513, whole, 40],
+  [first, 1_513, whole, 40],
+] as const)("keeps the words once after End on '%s', %i ms quiet, final '%s' after %i ms", async (start, quiet, final, delay) => {
+  const { s, frame, pause } = await spoken(start);
+  pause();
+  s.audio.mic!(new Int16Array(quiet * 16).buffer);
+  vi.advanceTimersByTime(quiet);
+  const close = vi.spyOn(s.engine(), "close");
+  s.call.end();
+  expect(s.call.state().status).toBe("ended");
+  vi.advanceTimersByTime(delay);
+  frame({ inputTranscription: { text: final, finished: true } });
+  frame({ turnComplete: true });
+  expect(s.sent.join(" ").match(/[a-z]+/gi)).toEqual(whole.split(" "));
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("keeps a streamed sentence open after sending it during a pause", async () => {
+  const { s, frame, pause } = await spoken("light the ");
+  frame({ inputTranscription: { text: "garden." } });
+  pause();
+  vi.advanceTimersByTime(1_200);
+  expect(s.sent).toEqual([first + "."]);
+  s.call.end();
+  frame({ inputTranscription: { text: rest }, turnComplete: true });
+  expect(s.sent).toEqual([first + ".", rest.trim()]);
+  expect(s.engine().closed).toBe(true);
+});
+
+it("uses a whole final transcription even when End cut its first word", async () => {
+  const { s, frame } = await spoken("wat", false);
+  s.call.end();
+  frame({ inputTranscription: { text: "water plants", finished: true } });
+  expect(s.sent).toEqual(["water plants"]);
+});
+
+it("keeps a final line sent in pieces from repeating the words sent at the pause", async () => {
+  const { s, frame, pause } = await spoken(first, false);
+  pause();
+  vi.advanceTimersByTime(3_000);
+  s.call.end();
+  frame({ inputTranscription: { text: "light the " } });
+  frame({ inputTranscription: { text: "garden" + rest, finished: true } });
+  expect(s.sent).toEqual([first, rest.trim()]);
+});
+
+it("does not send a line again that comes back after End behind a space", async () => {
+  const { s, frame, pause } = await spoken("Water the plants.", false);
+  pause();
+  vi.advanceTimersByTime(3_000);
+  s.call.end();
+  frame({ inputTranscription: { text: " Water the plants.", finished: true } });
+  expect(s.sent).toEqual(["Water the plants."]);
+});
+
+it("closes on turn completion with no new words or second pause request", async () => {
+  const { s, frame, pause } = await spoken("light the ");
+  frame({ inputTranscription: { text: "garden." } });
+  pause();
+  s.audio.mic!(new Int16Array(640).buffer);
+  vi.advanceTimersByTime(1_200);
+  s.call.end();
+  frame({ turnComplete: true });
+  expect(s.sent).toEqual([first + "."]);
+  expect(s.engine().closed).toBe(true);
+  expect(s.engine().paused).toBe(1);
+});
+
+it("keeps an unpunctuated line open for its final words after the mic falls silent", async () => {
+  const { s, frame, pause } = await spoken(first);
+  pause();
+  vi.advanceTimersByTime(3_200);
+  s.call.end();
+  frame({ inputTranscription: { text: rest, finished: true } });
+  expect(s.sent).toEqual([first, rest.trim()]);
 });

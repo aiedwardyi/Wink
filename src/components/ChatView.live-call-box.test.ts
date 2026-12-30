@@ -177,6 +177,42 @@ describe("call button in the message box", () => {
     }
   });
 
+  it.each(["desktop", "reduced motion", "phone", "another field"])("returns typing to the box only when free after End on %s", async mode => {
+    if (mode === "phone" || mode === "reduced motion") reducedMotion(mode === "phone");
+    const { host, unmount } = await mount(true, true, "bot");
+    try {
+      const input = frame(host).querySelector("textarea")!;
+      await act(async () => input.focus());
+      await connect(host);
+      const end = frame(host).querySelector<HTMLButtonElement>("button[data-call-end]")!;
+      const other = host.appendChild(document.createElement("input"));
+      const keys: string[] = [];
+      input.addEventListener("keydown", event => keys.push(event.key));
+      await act(async () => {
+        end.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+        end.focus();
+        expect(document.activeElement === end).toBe(true);
+        end.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+        end.click();
+        if (mode === "another field") other.focus();
+      });
+      if (mode !== "phone" && mode !== "another field") {
+        expect(document.activeElement === input).toBe(true);
+        for (const key of "hi") {
+          const target = document.activeElement!;
+          if (target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })) && target === input) await type(host, input.value + key);
+          target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
+        }
+        expect({ keys, value: input.value }).toEqual({ keys: ["h", "i"], value: "hi" });
+      }
+      await vi.waitFor(() => expect(frame(host).querySelector("[data-call-box]")).toBeNull());
+      if (mode === "another field") expect(document.activeElement === other).toBe(true);
+      expect(document.activeElement === input).toBe(mode === "desktop" || mode === "reduced motion");
+    } finally {
+      await unmount();
+    }
+  });
+
   it("shows no Call button where the device has no mic", async () => {
     const { host, unmount } = await mount(false, false);
     try {

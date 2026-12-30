@@ -258,13 +258,13 @@ export class BotTrash {
   }
 
   /** `tellOthers` false is the timer: nothing is written for other PCs and a note of the ids stays. */
-  empty(botIds: string[], { tellOthers }: { tellOthers: boolean }): void {
-    if (this.list.unreadable) return;
+  empty(botIds: string[], { tellOthers }: { tellOthers: boolean }) {
+    if (this.list.unreadable) return [];
     const targets = botIds.flatMap((id) => {
       const entry = this.list.entry(id);
       return entry?.step === "trashed" ? [entry] : [];
     });
-    if (!targets.length) return;
+    if (!targets.length) return [];
     for (const entry of targets) Object.assign(entry, { step: "emptying", tellOthers });
     try {
       this.list.save();
@@ -275,7 +275,7 @@ export class BotTrash {
       }
       throw error;
     }
-    for (const entry of targets) this.finishEmpty(entry);
+    return targets.flatMap(entry => this.finishEmpty(entry) ?? []);
   }
 
   private finishTrash(entry: TrashEntry): void {
@@ -352,7 +352,7 @@ export class BotTrash {
     return bot;
   }
 
-  private finishEmpty(entry: TrashEntry): void {
+  protected finishEmpty(entry: TrashEntry) {
     const record = entry.record;
     const threadIds = threadsOf(record);
     for (const threadId of threadIds) {
@@ -375,5 +375,6 @@ export class BotTrash {
     }
     this.list.entries = this.list.entries.filter((candidate) => candidate !== entry);
     this.list.save();
+    return { botId: record.id, threadIds };
   }
 }

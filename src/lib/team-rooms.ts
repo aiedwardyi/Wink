@@ -81,6 +81,7 @@ export const ownerName = (author: RoomAuthor | undefined, people: readonly Joine
 const NO_IDS: string[] = [];
 /** The bots whose owner shares them with everyone in the group. */
 export const roomSharedBots = (group: Group) => (group.room && "people" in group.room ? group.room.shared ?? NO_IDS : NO_IDS);
+export const joinedSharedBots = ({ state }: Pick<JoinedView, "state">) => [...(state?.bots ?? []), ...(state?.teamBots ?? [])].flatMap((bot) => (bot.shared ? [bot.id] : []));
 const NO_ASKS: OwnerAsk[] = [];
 export const roomOwnerAsks = (group: Group) => (group.room && "people" in group.room ? group.room.ownerAsks ?? NO_ASKS : NO_ASKS);
 export const roomLessons = (group: Group) => (group.room && "people" in group.room ? group.room.lessons ?? NO_ASKS : NO_ASKS);

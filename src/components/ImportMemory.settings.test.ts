@@ -156,7 +156,7 @@ describe("a chat's private paste and Settings", () => {
   });
 
   it("a private paste left in one bot's chat follows neither to the next bot nor to Settings", async () => {
-    await render(chat("atlas"));
+    await render(chat("fern"));
     await openChat();
     await type("chat", PRIVATE);
     await click("chat", "Only this bot");

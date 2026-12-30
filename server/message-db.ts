@@ -47,6 +47,7 @@ class MessageDatabase extends DatabaseSync {
   readonly version = this.prepare("PRAGMA data_version");
   pageState?: StatementSync;
   workerPosition?: StatementSync;
+  emptyMedia?: Map<string, string>;
 
   /** An import can span several turns under the caller's own BEGIN. */
   written() {
@@ -88,6 +89,7 @@ const lastTimes = new Map<string, number | null>();
 let lastVersion: string | undefined;
 // never cleared: a thread deleted and re-created can reuse its rowids, so only this count tells the two apart
 const changes = new Map<string, number>();
+export const threadEdits = (threadId: string) => changes.get(threadId) ?? 0;
 let transactionKeys = 0;
 const changeListeners = new Set<(threadId: string, id: string, deleted: boolean) => void>();
 
@@ -929,6 +931,8 @@ function pageState(database: MessageDatabase, threadId: string) {
   return { cursor, leaf, rows, file: `${rows}:${other}` };
 }
 
+const rowVersion = (database: string, cursor: number, edits = 0) => `${database}:${cursor}:${edits}`;
+
 /** A key that moves with every committed change to a thread's rows, or undefined when it has no rows here; key cached reads of a thread on it. */
 export function threadVersion(threadId: string): string | undefined {
   // SAFETY: MAX(rowid) returns one integer row, NULL for no rows.
@@ -937,7 +941,33 @@ export function threadVersion(threadId: string): string | undefined {
   // other handles see none of an open transaction's writes, so a read keyed inside one must match no key after it ends
   const database = databaseVersion();
   if (!database) return `open:${++transactionKeys}`;
-  return `${database}:${row.cursor}:${changes.get(threadId) ?? 0}`;
+  return rowVersion(database, row.cursor, changes.get(threadId));
+}
+
+/** A read-only index: building a SQLite index here would lock out saves for the whole scan. */
+export async function indexEmptyMedia(read: () => Promise<ReturnType<typeof emptyMediaOn>>): Promise<void> {
+  const handle = db();
+  const version = databaseVersion(handle);
+  if (!version || handle.emptyMedia) return;
+  // The worker's cursor catches appends. Take edit counts before its snapshot so a racing edit can only cause a miss.
+  const before = new Map(changes);
+  handle.emptyMedia = new Map((await read()).map(({ id, cursor }) => [id, rowVersion(version, cursor, before.get(id))]));
+}
+
+export function mayHaveMedia(message: Message): boolean {
+  if (message.image || message.roomFiles || message.roomLinks || message.noteType === "visitor") return true;
+  return message.kind === "text" && (message.role === "user"
+    ? !!message.text?.includes("<attached-")
+    : !!message.pictures || !!message.text?.includes("]"));
+}
+
+export function emptyMediaOn(handle: DatabaseSync, cap: number) {
+  return handle.prepare(`SELECT t.thread_id AS id, MAX(t.rowid) AS cursor FROM messages t GROUP BY t.thread_id
+    HAVING COUNT(*) > ? AND NOT EXISTS (SELECT 1 FROM messages WHERE thread_id = t.thread_id AND (
+      json_type(json, '$.image') IS NOT NULL OR json_type(json, '$.roomFiles') IS NOT NULL OR
+      json_type(json, '$.roomLinks') IS NOT NULL OR json_extract(json, '$.noteType') = 'visitor' OR kind = 'text' AND
+      CASE role WHEN 'user' THEN instr(text, '<attached-') ELSE json_type(json, '$.pictures') IS NOT NULL OR instr(text, ']') END))`)
+    .all(cap).map(row => ({ id: String(row.id), cursor: Number(row.cursor) }));
 }
 
 /** Moves when the file is opened again or another connection commits; undefined inside a transaction. */
@@ -1100,7 +1130,18 @@ export function insertMessage(threadId: string, message: Message): void {
   const database = db();
   const insert = inserts.get(database) ?? database.prepare("INSERT OR REPLACE INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)");
   inserts.set(database, insert);
-  insert.run(threadId, message.id, message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message));
+  const empty = database.emptyMedia;
+  const before = empty?.has(threadId) && lastCursor(threadId);
+  const { lastInsertRowid } = insert.run(threadId, message.id, message.at, message.role, message.kind, message.text ?? null, JSON.stringify(message));
+  if (empty && before) {
+    if (mayHaveMedia(message)) empty.delete(threadId);
+    else afterMessageCommit(() => {
+      const version = databaseVersion(database);
+      const edits = changes.get(threadId);
+      // Never carry an empty result across an intervening import or edit.
+      if (version && empty.get(threadId) === rowVersion(version, before, edits)) empty.set(threadId, rowVersion(version, Number(lastInsertRowid), edits));
+    });
+  }
   lastTimes.delete(threadId);
 }
 
@@ -1436,9 +1477,12 @@ export function lastStoredCompaction(threadId: string, kept?: string | null): Me
 
 export type NoteMarkers = Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesSkippedId"> & { textOnly?: boolean };
 
+export function stepsPendingOn(handle: DatabaseSync, threadId: string): boolean {
+  return !!handle.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId);
+}
+
 function pathStretches(threadId: string, leaf: string) {
-  const missing = db().prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId);
-  return stretchesUp(threadId, leaf, 0, Boolean(missing));
+  return stretchesUp(threadId, leaf, 0, stepsPendingOn(db(), threadId));
 }
 
 /** A delivery or skip marker can be any row, even a step that could never wake the bot. */
@@ -1723,9 +1767,10 @@ export function notesBack(threadId: string): Iterable<Message> {
 }
 
 /** notesBack on another handle: boot-reads.ts reads the same rows on its worker's own connection. */
-export function notesBackOn(handle: DatabaseSync, threadId: string): Iterable<Message> {
+export function notesBackOn(handle: DatabaseSync, threadId: string, repos = false): Iterable<Message> {
+  const filter = repos ? " AND ((instr(text, '/') AND (instr(text, '#') OR instr(lower(text), '/pull/'))) OR instr(text, 'DONE ') OR instr(text, 'FAIL ') OR instr(text, 'BLOCKED '))" : "";
   // SAFETY: This projection selects the stored message JSON.
-  const rows = handle.prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'note' ORDER BY rowid DESC").iterate(threadId) as Iterable<{ json: string }>;
+  const rows = handle.prepare(`SELECT json FROM messages WHERE thread_id = ? AND kind = 'note'${filter} ORDER BY rowid DESC`).iterate(threadId) as Iterable<{ json: string }>;
   return (function* () {
     for (const row of rows) yield rowToMessage(row);
   })();
@@ -1872,7 +1917,7 @@ export function recallPathOn(handle: DatabaseSync, threadId: string, branch?: Re
   }
   for (const id of branch?.roots ?? []) parents.set(id, null);
   const path: Array<{ bottom: number; top: number }> = [];
-  if (head && (parents.size || handle.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId))) {
+  if (head && (parents.size || stepsPendingOn(handle, threadId))) {
     const rows = handle.prepare("SELECT id, rowid AS place FROM messages WHERE thread_id = ?").all(threadId);
     const positions = new Map(rows.map((row) => [String(row.id), Number(row.place)]));
     for (const id of indexedPath(handle, threadId, head, true, parents)) {

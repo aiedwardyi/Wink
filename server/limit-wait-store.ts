@@ -28,7 +28,7 @@ const rowSchema = z.object({
 });
 const fileSchema = z.object({ v: z.literal(1), rows: z.array(rowSchema) });
 export type LimitWait = z.infer<typeof rowSchema>;
-export type UsageWaitView = Pick<LimitWait, "id" | "ownerDeviceId" | "weekly"> & { state: LimitWait["state"] | "finished"; resumesAt: number | null; cancelable?: boolean; account?: string; scanning?: boolean; signedOut?: boolean };
+export type UsageWaitView = Pick<LimitWait, "id" | "ownerDeviceId" | "weekly"> & { state: LimitWait["state"] | "finished"; resumesAt: number | null; cancelable?: boolean; account?: string; scanning?: boolean; signedOut?: boolean; free?: boolean };
 
 export class LimitWaitStore {
   private rows: LimitWait[] = [];

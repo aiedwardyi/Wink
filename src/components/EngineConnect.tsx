@@ -7,6 +7,8 @@ import { cn } from "@/lib/cn";
 import { claudeNeedsNewerMac, firstLaunchConnectInstances, supportedForSetup } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
+import { engineBadgeText } from "@/lib/model-chip";
+import { needsPaidPlan } from "../../shared/model-selection";
 import { useClaudeInstall } from "@/lib/use-claude-install";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
@@ -74,7 +76,7 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
   const localInstall = useClaudeInstall(instances);
   const { begin: checkAfterInstall, check, needsCheck } = claudeInstall ?? localInstall;
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map(check).map((instance) => instance.pickerSnapshot
-    ? { ...instance, snapshot: { ...instance.snapshot, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
+    ? { ...instance, snapshot: { ...instance.snapshot, reason: instance.pickerSnapshot.reason, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
     : instance).sort((a, b) => ORDER.indexOf(a.driverKind) - ORDER.indexOf(b.driverKind));
   const olderMac = claudeNeedsNewerMac();
   const supported = engines.filter(supportedForSetup);
@@ -217,11 +219,12 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
       {mark}<span className="min-w-0 truncate">{instance.displayName}</span>
       <span className="ml-auto flex shrink-0 items-center gap-3 text-[12.5px] font-semibold text-accent">{end}</span>
     </div>;
-    const help = featured && installed && !state && t("chat.signInHelp", { name: instance.displayName });
+    const help = installed && needsPaidPlan(instance.snapshot) ? t("engineConnect.paid")
+      : featured && installed && !state && t("chat.signInHelp", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const lines = run && [...(run.download ? [t("engineConnect.downloading", { name: instance.displayName, ...run.download })] : []), ...run.lines];
     const button = run && (hidden || hiddenFailed) ? <InstallRow instance={instance} run={run} git={withGit} onTryAgain={() => void install(instance)} />
-      : checking || unavailable ? named(t(checking ? "engines.checking" : "engines.unavailable"))
+      : checking || unavailable ? named(engineBadgeText(instance.snapshot, badge, t))
       : signIn ? <EngineSignIn instance={signIn} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       requireFresh={needsCheck(instance, signIn.instanceId)}
       onStart={cue ? () => { setInstallStep(instance.instanceId, undefined); forgetFirstInstall(instance.driverKind); } : undefined}

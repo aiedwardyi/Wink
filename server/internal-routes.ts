@@ -28,7 +28,7 @@ import { newId, type ModelSelection } from "./contracts.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
 import { appendDecision } from "./decision-log.ts";
 import { orphans } from "./delegation-ledger.ts";
-import { acceptPeerTask, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, pollDelegation, resolveBotId, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
+import { acceptPeerTask, answeringAskFrom, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, pollDelegation, resolveBotId, resolveDelegationId, waitForAnswer, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
 import { queuePeer } from "./peer-inbox.ts";
 import { handMail, recentDelegations, toolMailResult } from "./mail.ts";
 import { teamAndJobs } from "./tool-access.ts";
@@ -477,6 +477,9 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const answer = turnLineId && store.groupAnswer(fromThreadId, turnLineId, toBotId);
       if (answer) return json(res, 200, { botName: target.name, text: answer.text, replied: true, shown: true });
+      if (answeringAskFrom(toBotId, snapshot)) {
+        return json(res, 200, { error: "They’re waiting for your reply here. 이 대화에서 답변을 기다리고 있어요." });
+      }
       const taskId = newId();
       let currentFrom = from;
       let currentTarget = target;
@@ -486,7 +489,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         const queued = queuePeer(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined, ownerChats, forumScope }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, webhook }, privatePeer, drainPeers);
         if (!queued.id) return json(res, 200, { error: "no such bot" });
         drainPeers();
-        return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
+        return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `Queued for @${currentTarget.name}. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
       };
       if (target.busy || commsBus.senderBusy?.(target.id, target.threadId)) return queueAsk();
 
@@ -527,7 +530,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const sourceChipId = mirrorExchange(commsBus, currentFrom, currentTarget, message, channel, fromThreadId);
       const prefixed = peerMessagePrompt(currentFrom, message, "ask");
       acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, { turnId: snapshot.turnId, turnLineId, webhook });
-      const reply = await askBotAndWait(toBotId, prefixed, depth, fromBotId, {
+      const reply = await waitForAnswer(taskId, askBotAndWait(toBotId, prefixed, depth, fromBotId, {
         sender: currentFrom,
         channel,
         sourceThreadId: fromThreadId,
@@ -538,7 +541,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         forumScope,
         webhook,
         ...(reader ? { reader: true } : {}),
-      });
+      }));
       // the peer's real reply reaches the channel and this thread when its turn ends
       if (reply.taskId) {
         const chip = sourceChipId ? store.row(fromThreadId, sourceChipId) : undefined;
@@ -596,7 +599,14 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!from) return json(res, 403, { error: "unknown sender" });
       if (typeof body.on !== "boolean") return json(res, 400, { error: "on must be true or false" });
       const fromThreadId = String(body.fromThreadId ?? "");
-      const result = keepGoing.fromTool(from.id, fromThreadId, body.on, body.on ? taskPacketForWrite(fromThreadId) : null, body.start_after);
+      const source = caller(req, from.id, fromThreadId);
+      const turn = callersTurn(source, fromThreadId, from.id);
+      const local = source && !deps.resolveCommsCaller && !turn;
+      const owner = (local || (turn?.owner === "user" && !turn.unshared && !turn.limited)) && (source?.scope?.role ?? "owner") === "owner"
+        && !(deps.guestTurn ?? deps.readOnlyTurn)?.(from.id, fromThreadId);
+      const ownWake = local || (turn?.asOwner ?? turn?.keepGoingWake);
+      const auto = owner ? from.autoApprove && !from.paneWakePaused && !!ownWake : null;
+      const result = keepGoing.fromTool(from.id, fromThreadId, body.on, body.on ? taskPacketForWrite(fromThreadId) : null, body.start_after, auto);
       if ("error" in result) return json(res, 403, result);
       broadcast({ kind: "bot", bot: wireBot(from) });
       return json(res, 200, result);
@@ -900,9 +910,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const name = String(body.name ?? "").trim();
       const role = String(body.role ?? "").trim();
       const instructions = String(body.instructions ?? "").trim();
-      if (!name || !role || !instructions) {
-        return json(res, 400, { error: "name, role, and instructions are required" });
-      }
+      if (!name) return json(res, 400, { error: "Name required. 이름이 필요해요." });
       const profile = parseBotProfilePatch({ name, title: role, description: instructions });
       if (!profile.ok) return json(res, 400, { error: profile.error });
       const duplicate = store.bots.find(
