@@ -2,6 +2,12 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.363] - 2026-12-31
+
+### Fixed
+- The chat you leave goes out of a closed section with your click, also while the mouse rests on the bot list.
+- A bot you bring back with Undo shows at once.
+
 ## [1.0.362] - 2026-12-31
 
 ### Added
