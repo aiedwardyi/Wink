@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
-import { api, sameFaces, sameFields, terminalAttentionForBot, useStoreDispatch, useStoreRead, useStoreSelect, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
+import { api, sameFaces, sameFields, terminalAttentionForBot, terminalPanesForBot, useStoreDispatch, useStoreRead, useStoreSelect, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
@@ -26,7 +26,6 @@ import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
 import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
-import { parseWorkerLabel, scriptPane } from "@/lib/worker-runs";
 import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { turnElsewhere } from "@/lib/turn-stage";
 import { terminalAttentionCopy } from "@/lib/notify";
@@ -259,7 +258,7 @@ const GroupListItem = memo(function GroupListItem({
         <div className={cn("@container/rowtext min-w-0 flex-1", density === "icons" && "hidden")}>
           <div className="flex min-w-0 items-baseline gap-2 overflow-hidden">
             {group.pinned && <Pin size={12} className="-mr-0.5 shrink-0 self-center text-ink-secondary" />}
-            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink">
+            <span className={cn("min-w-0 flex-1 truncate text-ink", density === "compact" ? "text-[13px] font-medium" : "text-[14px] font-semibold")}>
               {group.name}
               <span className="sr-only" aria-live="polite">{asking ? t(question ? "ask.hasQuestionSuffix" : "routine.rangSuffix") : ""}</span>
             </span>
@@ -332,9 +331,7 @@ const BotListItem = memo(function BotListItem({
       selected,
       mascotMotion: selected && store.mascotMotion?.botId === bot.id ? store.mascotMotion : null,
       terminalAttention: terminalAttentionForBot(store.terminalAttention, bot.id),
-      threads: Boolean(store.terminalThreads),
-      panes: store.terminalThreads?.[bot.threadId],
-      labels: store.terminalThreads ? undefined : store.terminalPanes[bot.id],
+      panes: terminalPanesForBot(store.terminalThreads, bot),
       whereKind: where?.kind,
       whereName: where?.name,
       ringing: routineRinging(store.routineRuns, bot.threadId, bot.tasks),
@@ -357,8 +354,8 @@ const BotListItem = memo(function BotListItem({
   const expandedModelLabel = model?.text ?? null;
   const { terminalAttention, unseenWake, whereKind, whereName = "" } = state;
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
-  const paneLabels = state.threads ? state.panes?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.labels;
-  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
+  const { panes } = state;
+  const workerStatus = useMemo(() => sidebarWorkerStatus(visible, panes, t, bot.workerPermissions), [visible, panes, t, bot.workerPermissions]);
   const elsewhere = useMemo(() => whereKind ? { kind: whereKind, name: whereName } : null, [whereKind, whereName]);
   const question = chatNeedsYou(bot);
   const asking = question || state.ringing;

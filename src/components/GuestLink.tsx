@@ -31,25 +31,22 @@ const ownsGroup = (room: JoinedView) => Boolean(room.state?.me?.guestLinks);
 function LinkName({ name, onName }: { name: string; onName: (name: string) => void }) {
   const { t } = useI18n();
   return (
-    <div className="w-full">
-      <label data-guest-link-name className="flex items-center rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] text-ink-secondary">
-        <span className="shrink-0">{GUEST_SITE.slice("https://".length)}/</span>
-        <input
-          value={name}
-          onChange={(event) => onName(event.target.value)}
-          onBlur={() => onName(linkName(name))}
-          maxLength={LINK_NAME_MAX}
-          autoCapitalize="none"
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={t("guestLink.name")}
-          style={{ width: `${Math.max(name.length, 3) + 1}ch` }}
-          className="min-w-0 border-b border-hairline bg-transparent text-ink focus:border-accent focus:outline-none max-md:text-[16px]"
-        />
-        <span aria-hidden className="shrink-0">#••••••••</span>
-      </label>
-      <p className={cn(HINT, "mt-1.5 px-3")}>{t("guestLink.nameHint")}</p>
-    </div>
+    <label data-guest-link-name className="flex w-full items-center rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] text-ink-secondary">
+      <span className="shrink-0">{GUEST_SITE.slice("https://".length)}/</span>
+      <input
+        value={name}
+        onChange={(event) => onName(event.target.value)}
+        onBlur={() => onName(linkName(name))}
+        maxLength={LINK_NAME_MAX}
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={t("guestLink.name")}
+        style={{ width: `${Math.max(name.length, 3) + 1}ch` }}
+        className="min-w-0 border-b border-hairline bg-transparent text-ink focus:border-accent focus:outline-none max-md:text-[16px]"
+      />
+      <span aria-hidden className="shrink-0">-••••••••</span>
+    </label>
   );
 }
 
@@ -86,9 +83,8 @@ function GuestLinkRow({ group }: { group: LinkGroup }) {
         onClick={() => show(!open)}
         className="flex min-h-[40px] w-full items-center gap-4 border-t border-(--member-line) px-[13px] py-2.5 text-left text-[13px] text-ink-secondary hover:bg-raised/50"
       >
-        <span className="min-w-0 flex-1">{t("guestLink.what")}</span>
         <Link size={14} aria-hidden className="-mr-2.5 shrink-0 text-ink" />
-        <span className="shrink-0 text-ink">{t("guestLink.title")}</span>
+        <span className="text-ink">{t("guestLink.title")}</span>
       </button>
       <Fold open={open}><div className="px-[13px] pb-3"><GuestLink group={group} /></div></Fold>
     </div>
@@ -179,7 +175,7 @@ function GuestLink({ group }: { group: LinkGroup }) {
     <div data-guest-link className="mt-2 flex flex-col items-start gap-2">
       {!on && (
         <>
-          <p className={HINT}>{t("guestLink.before")} {t("guestLink.readers")}</p>
+          <p className={HINT}>{t("guestLink.sees")}</p>
           {name !== undefined && <LinkName name={name} onName={setTyped} />}
           <button type="button" data-guest-create onClick={() => void create()} disabled={busy} className={CREATE}>{t("guestLink.create")}</button>
         </>
@@ -187,7 +183,7 @@ function GuestLink({ group }: { group: LinkGroup }) {
       {on && link && (
         <>
           {link.url ? (
-            <div className="w-full"><RoomCode key={link.short ?? link.url} code={link.short ?? link.url} label={t("guestLink.link")} hint={`${t("guestLink.hint")} ${t("guestLink.readers")}`} /></div>
+            <div className="w-full"><RoomCode key={link.shortUrl ?? link.url} link code={link.shortUrl ?? link.url} /></div>
           ) : (
             <>
               <p className={HINT}>{t(link.open ? "teamRoom.phoneOff" : "guestLink.closed")}</p>
@@ -195,7 +191,7 @@ function GuestLink({ group }: { group: LinkGroup }) {
               <button type="button" data-guest-create onClick={() => void create()} disabled={busy} className={CREATE}>{t(link.open ? "settings.devices.turnOn" : "guestLink.createNew")}</button>
             </>
           )}
-          {link.guests.length > 0 ? (
+          {link.guests.length > 0 && (
             <ul className="w-full">
               {link.guests.map((guest) => (
                 <li key={guest.id} data-guest className="flex min-h-[36px] items-center gap-2.5 text-[13.5px]">
@@ -213,8 +209,11 @@ function GuestLink({ group }: { group: LinkGroup }) {
                 </li>
               ))}
             </ul>
-          ) : <p className={HINT}>{t("guestLink.nobody")}</p>}
-          <button type="button" data-guest-end onClick={() => setAsking("end")} disabled={busy} className="text-[13px] font-medium text-danger hover:underline disabled:opacity-40 pointer-coarse:min-h-11">{t("guestLink.end")}</button>
+          )}
+          <div className="flex w-full items-baseline gap-4 px-3">
+            <p className={cn(HINT, "min-w-0 flex-1")}>{t("guestLink.sees")}</p>
+            <button type="button" data-guest-end onClick={() => setAsking("end")} disabled={busy} className="shrink-0 text-[12.5px] font-medium text-danger hover:underline disabled:opacity-40 pointer-coarse:min-h-11">{t("guestLink.end")}</button>
+          </div>
         </>
       )}
       {problem && <p role="alert" className="text-[12.5px] text-danger">{t(problem)}</p>}

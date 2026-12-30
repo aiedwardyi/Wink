@@ -125,6 +125,44 @@ describe("SearchResults", () => {
     }
   });
 
+  it.each([
+    { matches: 2, find: "needle here" },
+    { matches: 0, find: undefined },
+  ])("opens the find bar on a hit only when its line holds the whole search ($matches copies)", async ({ matches, find }) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const bot = { id: "scout", threadId: "scout-thread", name: "Scout", color: "blue", messages: [] };
+    let store!: ReturnType<typeof useStore>;
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [] });
+      if (path.startsWith("/api/search")) return Response.json({ hits: [{
+        threadId: bot.threadId, messageId: "m1", botId: bot.id, name: bot.name, role: "user", kind: "text", at: 1,
+        snippet: "here is the needle", matchStart: 12, matchLength: 6, matches, onActivePath: true,
+      }] });
+      return Response.json({ error: "not in this test" }, { status: 404 });
+    }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    function Search() {
+      store = useStore();
+      return createElement(SearchResults, { query: "needle here", onLanded: () => {} });
+    }
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(Search))));
+      await act(async () => FakeEventSource.current!.onmessage?.({
+        data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }), lastEventId: "",
+      }));
+      await vi.waitFor(() => expect(host.textContent).toContain("here is the needle"));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-search-results] button")!.click());
+      await vi.waitFor(() => expect(store.state.focusMessage).toMatchObject({ messageId: "m1" }));
+      expect(store.state.focusMessage!.query).toBe(find);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("ends the request of the words before when typing goes on", async () => {
     const asked: Array<{ path: string; signal?: AbortSignal | null }> = [];
     vi.stubGlobal("EventSource", FakeEventSource);

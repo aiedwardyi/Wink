@@ -174,7 +174,7 @@ describe("terminal resume route", () => {
     const runs = workerRuns(messages);
     expect(runs.some(run => run.messageIds.includes(close.id))).toBe(true);
     expect.soft(latestPaneRun(runs, PANE)).toMatchObject({ nick: "Delivery", state: "done" });
-    expect.soft(sidebarWorkerStatus(messages, [LABEL], () => "active")).toBe("");
+    expect.soft(sidebarWorkerStatus(messages, [{ sessionId: PANE, label: LABEL }], () => "active")).toBe("");
     expect(await f.post()).toMatchObject({ status: 201 });
     expect(f.stateNow()).toBe("working");
   });

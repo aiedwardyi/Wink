@@ -95,7 +95,7 @@ async function mount(
     host.remove();
   };
   await act(async () => {
-    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
+    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }), lastEventId: "" });
   });
   await vi.waitFor(() => expect(store.state.bots).toHaveLength(1));
   return fetch;
@@ -137,7 +137,7 @@ it("takes the completed page in place when a chat already has last week's lines"
 it("applies live chat and routine frames while the first routines request is pending", async () => {
   let release!: (response: Response) => void;
   const routines = vi.fn(() => new Promise<Response>((resolve) => { release = resolve; }));
-  await mount(() => Response.json({ messages: [] }), undefined, [bot], [], {}, undefined, routines);
+  await mount(() => Response.json({ messages: [] }), undefined, [bot], [], { cursor: "s:1" }, undefined, routines);
   const message: Message = { id: "reply", at: 1, role: "bot", kind: "text", text: "Here" };
   const routine = { id: "r1", name: "Current" };
   try {

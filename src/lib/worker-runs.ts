@@ -609,6 +609,7 @@ export function workerProjection(messages: readonly WorkerMessage[], older?: rea
 /** workerProjection, pausing at each row. */
 export function* projectionSteps(messages: readonly WorkerMessage[], older?: readonly WorkerMessage[], settledIds?: Set<string>): Generator<undefined, WorkerMessage[]> {
   const open: WorkerMessage[] = [];
+  const openPanes = new Set<string>();
   const latest = new Map<string, WorkerRow>();
   for (const row of yield* projectedTimeline(messages, older)) {
     yield;
@@ -620,14 +621,18 @@ export function* projectionSteps(messages: readonly WorkerMessage[], older?: rea
       }
       continue;
     }
-    if (message.workerActivity?.open) open.push(message);
+    if (message.workerActivity?.open) {
+      open.push(message);
+      openPanes.add(pane);
+    }
     if (launch?.resumedAt === undefined && !note?.status) continue;
     // A tied event later in the transcript wins, as it does in workerRuns.
     if ((latest.get(pane)?.at ?? -1) <= row.at) latest.set(pane, row);
   }
   const reports = [...latest.values()].filter(row => row.note?.status);
   if (reports.length > WORKER_STATUS_LIMIT) reports.sort((a, b) => a.at - b.at || a.index - b.index);
-  for (const row of reports.slice(-WORKER_STATUS_LIMIT)) {
+  const cut = reports.length - WORKER_STATUS_LIMIT;
+  for (const row of reports.filter((row, i) => i >= cut || openPanes.has(row.pane))) {
     const { id, at, text, from, queuedReport } = row.message;
     open.push({ id, at, role: "bot", kind: "note", text: text?.split("\n", 1)[0], ...projectedSession(row), from, roomWorker: row.message.roomWorker, queuedReport });
   }

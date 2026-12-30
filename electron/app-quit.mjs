@@ -1,21 +1,16 @@
+import { existsSync } from "node:fs";
+
 import { putWindowAway } from "./window-state.cjs";
 
 /** Finish Electron's deferred quit. `quitAndInstall` must not run until
  * `before-quit` cleanup has completed: NSIS otherwise races the still-running
  * exe, and `preventDefault` would drop the install if we called it first. */
-export function completeQuitAfterCleanup({ pendingUpdateInstall, quitAndInstall, quit }) {
+export function completeQuitAfterCleanup({ pendingUpdateInstall, quitAndInstall, relaunch, quit }) {
   if (pendingUpdateInstall) {
     try {
-      const started = quitAndInstall();
-      if (started === false) {
-        quit();
-        return "quit";
-      }
-      return "install";
-    } catch {
-      quit();
-      return "quit";
-    }
+      if (quitAndInstall() !== false) return "install";
+    } catch {}
+    relaunch?.();
   }
   quit();
   return "quit";
@@ -35,13 +30,15 @@ export function hideWindowsForQuit(windows, main, updatingPage) {
 export function callQuitAndInstall(updater) {
   // The Mac updater would wait for macOS to prepare an update, with no end when it already refused.
   if (updater.squirrelDownloadedUpdate === false) return false;
+  // The Windows updater reports nothing when its file is gone, as when an antivirus took it.
+  if (updater.installerPath && !existsSync(updater.installerPath)) return false;
   let failed = false;
   const onError = () => {
     failed = true;
   };
   updater.once("error", onError);
   try {
-    updater.quitAndInstall(false, true);
+    if (updater.quitAndInstall(false, true) === false) return false;
   } finally {
     updater.removeListener("error", onError);
   }

@@ -136,18 +136,24 @@ export class PaneDeliveries {
     }
   }
 
-  complete(threadId: string, turnId: string | undefined, accepted: boolean, settled?: () => void) {
+  /** True when the turn took at least one note. */
+  complete(threadId: string, turnId: string | undefined, accepted: boolean, settled?: () => void): boolean {
     const entry = this.current.get(threadId);
-    if (!entry || !turnId) return settled?.();
+    if (!entry || !turnId) {
+      settled?.();
+      return false;
+    }
+    const took = accepted && entry.ids.length > 0;
     if (!entry.turnId) {
       if (!entry.early.has(turnId)) entry.early.set(turnId, { accepted, settled });
-      return;
+      return took;
     }
-    if (entry.turnId !== turnId) return;
+    if (entry.turnId !== turnId) return false;
     this.current.delete(threadId);
     entry.settleMail?.(accepted);
     if (accepted) entry.answered?.();
     settled?.();
     if (accepted && entry.botId) this.store.markPaneNotesDelivered(entry.botId, threadId, entry.ids.at(-1), entry.ids);
+    return took;
   }
 }

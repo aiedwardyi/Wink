@@ -861,6 +861,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (!group) return { status: 404, body: { error: "no such group" } };
       const { threadId } = group;
       return cardAnswers.run(`${threadId}:${cardId}`, async () => {
+        if (!store.loaded(threadId)) await coldLoad(store, threadId);
         if (store.group(group.id)?.threadId !== threadId) return { status: 409, body: { error: "the channel switched tasks before it could receive the message" } };
         const rows = store.messagesFor(threadId);
         const existing = rows.find(row => row.id === cardId);
@@ -894,11 +895,13 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
     /** An answer to this question is on its way to its bot. */
     answering: cardAnswers.answering,
     /** The same answer and ✕ from another of the person's PCs. */
-    settleQuestion: (group: GroupRecord, cardId: string, reply: QuestionReply): Promise<Settled> => {
+    settleQuestion: async (group: GroupRecord, cardId: string, reply: QuestionReply): Promise<Settled> => {
       if ("dismissed" in reply) return routes.closeCard(group.id, cardId, reply);
-      const rows = store.messagesFor(group.threadId);
+      const { threadId } = group;
+      if (!store.loaded(threadId)) await coldLoad(store, threadId);
+      const rows = store.messagesFor(threadId);
       const card = rows.find((row) => row.id === cardId);
-      return routes.say(group.id, { threadId: group.threadId, cardId, answered: reply.choice, text: card ? answerText(rows, card, reply.choice) : reply.choice });
+      return routes.say(group.id, { threadId, cardId, answered: reply.choice, text: card ? answerText(rows, card, reply.choice) : reply.choice });
     },
   };
   return routes;

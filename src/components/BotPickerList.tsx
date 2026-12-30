@@ -48,7 +48,7 @@ export function BotPickerList({
         onChange={(event) => setQuery(event.target.value)}
         placeholder={t("groupWizard.filterBots")}
         aria-label={t("groupWizard.filterBots")}
-        className="mb-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] max-md:text-[16px] text-ink placeholder:text-ink-secondary focus:outline-none"
+        className="mb-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[13px] max-md:text-[16px] text-ink placeholder:text-ink-secondary focus:outline-none"
       />
     )}
     <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
@@ -68,9 +68,9 @@ export function BotPickerList({
           <BotAvatar bot={b} state="happy" size={28} />
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-baseline gap-1.5">
-              <span className="min-w-0 truncate text-[14px] text-ink">{b.name}</span>
+              <span className="min-w-0 truncate text-[13px] text-ink">{b.name}</span>
               {order.includes(b.id) && (
-                <span className="shrink-0 text-[12.5px] text-ink-secondary">
+                <span className="shrink-0 text-[12px] text-ink-secondary">
                   {t(answerOrderKey(order.indexOf(b.id) + 1), answerOrderVars(locale, order.indexOf(b.id) + 1))}
                 </span>
               )}

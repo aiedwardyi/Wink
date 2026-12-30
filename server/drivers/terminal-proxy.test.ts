@@ -86,6 +86,51 @@ describe("terminal proxy", () => {
     expect(await read()).toContain("Panes:");
   });
 
+  describe("refused shared jobs", () => {
+    const address = "192.0.2.17";
+    const config = { harness: `http://${address}:8799`, commsToken: "fixture-key-8a16c947" };
+
+    async function refusal(body?: object) {
+      const fetcher = vi.fn(async () => body === undefined
+        ? new Response(null, { status: 403 })
+        : Response.json(body, { status: 403 }));
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+      try {
+        return await callTool("terminal_read", fetcher, config, { groupJobs: true }).then(
+          (result) => result.content[0].text,
+          (error: Error) => error.message,
+        );
+      } finally {
+        timeout.mockRestore();
+      }
+    }
+
+    it("the bot reads the server's reason for refusing the group's jobs", async () => {
+      const reason = "no shared room for this turn";
+      const text = await refusal({ error: reason, token: config.commsToken, url: config.harness });
+      expect(text).toContain(reason);
+      expect(text).not.toContain(config.commsToken);
+      expect(text).not.toContain(address);
+    });
+
+    it("the bot gets the usual refusal when the server gives no reason", async () => {
+      for (const body of [undefined, {}, { error: "" }]) {
+        expect(await refusal(body)).toBe("Shared job unavailable (HTTP 403)");
+      }
+    });
+
+    it("a refusal never repeats a key or an address even when the server puts it in the reason", async () => {
+      const secret = "fixture-other-51d0";
+      for (const error of [`Denied for Bearer ${config.commsToken}`, `Denied by ${config.harness}/api/internal/helper-jobs`, ...["key", "api_key", "apiKey", "auth_token", "clientSecret"].map((name) => `Denied: ${name}=${secret}`)]) {
+        const text = await refusal({ error });
+        expect(text).toMatch(/\S/);
+        expect(text).not.toContain(secret);
+        expect(text).not.toContain(config.commsToken);
+        expect(text).not.toContain(address);
+      }
+    });
+  });
+
   it("only folds an identical job list within the same turn and never a direct lookup", async () => {
     const config = { harness: "http://fixture", commsToken: "test", history: {} };
     const jobs = { turnId: "first", helpers: [{ id: "a-long-job-id", state: "working", pc: "Home", at: 123456789, botId: "helper" }] };

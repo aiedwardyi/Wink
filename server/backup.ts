@@ -8,7 +8,7 @@ import {
   type Stats,
 } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
@@ -24,7 +24,6 @@ const FIRST_DELAY_MS = 5 * 60_000;
 const BUSY_RETRY_MS = 60_000;
 const CHECK_MS = 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
-const UPDATE_WAIT_MS = 2 * 60_000;
 const NAME = /^\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?$/;
 const SUMMARY = "summary.json";
 const CHAT_INDEX = "index.json";
@@ -53,7 +52,7 @@ export interface BackupSummary {
   memoryFiles: number;
   files: number;
   attachments: number;
-  /** Links and files of 10 MB or more, left out. */
+  /** Unreadable originals count even when the last saved copy survives. */
   skipped: number;
   bytes: number;
   addedBytes: number;
@@ -200,10 +199,11 @@ function readChatIndex(path: string): ChatIndex {
   }
 }
 
-const readJson = (file: string): unknown => {
+const readJson = (file: string, onError?: (error: unknown) => void): unknown => {
   try {
     return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
+  } catch (error) {
+    onError?.(error);
     return undefined;
   }
 };
@@ -309,12 +309,28 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
     utimesSync(to, stat.atime, stat.mtime);
     summary.addedBytes += stat.size;
   };
+  const carry = (error: unknown, to: string, before: string | null, onFile?: (rel: string) => void, rel = "") => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    summary.skipped++;
+    if (!before) return;
+    const stat = lstatSync(before, { throwIfNoEntry: false });
+    if (stat?.isDirectory() && onFile) copyTree(before, to, before, false, onFile, rel);
+    else if (stat?.isFile() && stat.size < BACKUP_FILE_LIMIT) {
+      mkdirSync(dirname(to), { recursive: true });
+      put(before, stat, to, null, true);
+      onFile?.(rel);
+    }
+  };
   const copyTree = (from: string, to: string, before: string | null, shared: boolean, onFile: (rel: string) => void, rel = "") => {
+    const skip = (error: unknown, name = "") => {
+      if (from === before) throw error; // The last saved copy must survive a failed carry.
+      carry(error, join(to, name), before && join(before, name), onFile, join(rel, name));
+    };
     let names: string[];
     try {
       names = readdirSync(from);
-    } catch {
-      return;
+    } catch (error) {
+      return skip(error);
     }
     for (const name of names) {
       const source = join(from, name);
@@ -322,14 +338,28 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
       try {
         // lstat: a junction or symlink is never followed.
         stat = lstatSync(source);
-      } catch {
-        continue; // removed since the listing
+      } catch (error) {
+        skip(error, name);
+        continue;
       }
       if (stat.isSymbolicLink() || (stat.isFile() && stat.size >= BACKUP_FILE_LIMIT)) summary.skipped++;
       else if (stat.isDirectory()) copyTree(source, join(to, name), before && join(before, name), shared, onFile, join(rel, name));
       else if (stat.isFile()) {
         mkdirSync(to, { recursive: true });
-        put(source, stat, join(to, name), before && join(before, name), shared);
+        const file = join(to, name);
+        try {
+          put(source, stat, file, before && join(before, name), shared);
+        } catch (error) {
+          if (existsSync(file)) throw error;
+          try {
+            readFileSync(source);
+          } catch (readError) {
+            summary.bytes -= stat.size;
+            skip(readError, name);
+            continue;
+          }
+          throw error;
+        }
         onFile(join(rel, name));
       }
     }
@@ -343,7 +373,8 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
   summary.bots = length(readJson(join(dataDir, "bots.json")));
   summary.rooms = length(readJson(join(dataDir, "groups.json")));
   for (const name of ["routines.json", "routines-github.json"]) summary.routines += length((readJson(join(dataDir, name)) as { routines?: unknown } | undefined)?.routines);
-  const config = readJson(join(dataDir, "config.json"));
+  const config = readJson(join(dataDir, "config.json"), (error) =>
+    carry(error, join(target, "settings.json"), previous && join(previous, "settings.json")));
   if (config && typeof config === "object") {
     const kept = Object.fromEntries(Object.entries(config).filter(([key]) => SETTINGS_KEPT.includes(key)));
     writeFileSync(join(target, "settings.json"), JSON.stringify(kept, null, 2));
@@ -454,7 +485,7 @@ export function startBackups(options: { dataDir: string; syncFolders: () => stri
   }
   later(FIRST_DELAY_MS);
   return {
-    beforeUpdate: () => Promise.race([run(0), sleep(UPDATE_WAIT_MS, undefined, { ref: false })]),
+    beforeUpdate: () => run(0),
     stop: () => clearTimeout(timer),
   };
 }

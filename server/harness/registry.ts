@@ -136,7 +136,7 @@ export class ProviderRegistry {
   private checkingAccounts = new Set<string>();
   private unverifiedAccounts = new Set<string>();
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
-  private userSignedOut?: (id: string) => boolean;
+  private userSignedOut?: (id: string, found?: ProviderSnapshot) => boolean;
   private environmentByInstance = new Map<InstanceId, Record<string, string>>();
   private loadedConfigs = new Map<InstanceId, InstanceConfigMap[string]>();
   private byId = new Map<InstanceId, RegistryEntry>();
@@ -345,10 +345,10 @@ export class ProviderRegistry {
   }
 
   onAccountIdentity(listener: (id: string, snapshot: ProviderSnapshot) => Promise<void>) { this.accountIdentity = listener; }
-  /** A base the user signed out stays blocked, but a refresh or rescan still reads its CLI home: a login found there ends the block. */
-  recheckSignedOut(check: (id: string) => boolean) { this.userSignedOut = check; }
-  private signedOutBase(id: string) {
-    return this.accountStopped(id) && !this.accounts.has(id) && !this.signingOut.has(id) && this.logins.state(id) !== "pending" && this.userSignedOut?.(id) === true;
+  /** A base the user signed out, or whose login expired, stays blocked, but a refresh or rescan still reads its CLI home: a login found there ends the block. */
+  recheckSignedOut(check: (id: string, found?: ProviderSnapshot) => boolean) { this.userSignedOut = check; }
+  private signedOutBase(id: string, found?: ProviderSnapshot) {
+    return this.accountStopped(id) && !this.accounts.has(id) && !this.signingOut.has(id) && this.logins.state(id) !== "pending" && this.userSignedOut?.(id, found) === true;
   }
   blockAccount(id: string, blocked: boolean) {
     this.checkingAccounts.delete(id);
@@ -929,7 +929,7 @@ export class ProviderRegistry {
         if (this.logins.verifying(id)) return this.probed.get(id) ?? CHECKING;
         this.probed.set(id, probe);
         this.probeVersion += 1;
-        if (recheck && probe.snapshot.authenticated === true && this.signedOutBase(id)) this.blockAccount(id, false);
+        if (recheck && probe.snapshot.authenticated === true && this.signedOutBase(id, probe.snapshot)) this.blockAccount(id, false);
         if (entry.live?.account) {
           try { await this.accountIdentity?.(id, probe.snapshot); }
           catch (error) {

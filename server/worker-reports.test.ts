@@ -394,7 +394,7 @@ it.each([
   const projection = workerPermissions(threadId, leaf);
   expect(state(rows)).toBe("done");
   expect.soft(state(page!.messages, projection)).toBe("done");
-  expect.soft(sidebarWorkerStatus(page!.messages, [label], () => "active", projection)).toBe("");
+  expect.soft(sidebarWorkerStatus(page!.messages, [{ sessionId, label }], () => "active", projection)).toBe("");
   expect(JSON.stringify(projection)).not.toContain("Private detail");
   const resume = { ...rows[0]!, id: "live", parentId: leaf, text: launch.replace("Launched", "Resumed") + "\nSubmitted: 310", at: 320 };
   expect(state([...page!.messages, resume], projection)).toBe("working");

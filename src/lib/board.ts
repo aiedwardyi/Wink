@@ -52,20 +52,6 @@ export const isForumSelection = (selectedId: string) => selectedId === FORUM_SEL
 /** Server frames say the Board changed; the open Forum reloads. */
 export const BOARD_CHANGED_EVENT = "orbit:board";
 
-export interface BoardReply {
-  post: BoardPost;
-  replies: BoardReply[];
-}
-
-/** A thread's replies as a tree; a reply whose parent is missing hangs off the post. */
-export function boardReplyTree(post: BoardPost, replies: readonly BoardPost[]): BoardReply[] {
-  const ids = new Set(replies.map((reply) => reply.id));
-  const under = (id: string): BoardReply[] => replies
-    .filter((reply) => (reply.parent_id && ids.has(reply.parent_id) ? reply.parent_id : post.id) === id)
-    .map((reply) => ({ post: reply, replies: under(reply.id) }));
-  return under(post.id);
-}
-
 /** clientId stays the same for a retry of the same reply, so a reply saved before its answer was lost is not posted twice. */
 export const replyToBoard = (parentId: string, body: string, clientId: string): Promise<{ post: BoardPost }> =>
   request("/api/board/reply", { method: "POST", body: JSON.stringify({ parent_id: parentId, body, client_id: clientId }) });

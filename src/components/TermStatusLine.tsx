@@ -7,7 +7,7 @@ import { shortcutLabel } from "@/lib/shortcuts";
 import { shortPath } from "@/lib/short-path";
 import { usageAccount } from "@/lib/accounts";
 import { museReading } from "@/lib/usage";
-import { percentLeft } from "../../shared/usage-limits.ts";
+import { modelWindows, percentLeft } from "../../shared/usage-limits.ts";
 import { chartSeries, pace, splitWindows } from "@/lib/usage-pace";
 import { termModelLabel } from "@/lib/terminal-skin";
 import { Presence } from "@/lib/use-presence";
@@ -41,7 +41,7 @@ export function TermStatusLine({ bot, engine, cwd = bot.cwd, hidden }: { bot: Bo
   const selectedEngine = engine?.instanceId === selection.instanceId ? engine : state.instances.find((instance) => instance.instanceId === selection.instanceId);
   const model = selectedEngine?.models.options.find((option) => option.id === selection.model)?.label ?? selection.model;
   const ticker = <TermTicker hidden={hidden} identity={`${bot.id}:${bot.threadId}:${selectedEngine?.accountOf ?? selection.instanceId}`} instance={usageAccount(state.instances, selection.instanceId) ?? selectedEngine}
-    instanceId={selection.instanceId} tightest={phone && skin === "multiplexer"} phone={phone} />;
+    instanceId={selection.instanceId} model={selection.model} tightest={phone && skin === "multiplexer"} phone={phone} />;
   const phoneModel = termModelLabel(model);
   if (phone) return (
     <div data-term-status data-term-window={bot.name} data-term-phone={skin} role="group" aria-label={t("term.status.aria")} className="term-status">
@@ -79,13 +79,13 @@ const HOUR = 3_600_000;
 const SHOW_SPARK = false;
 
 /** The quota half of the status line: tile, % left and the reset countdown; the words live in its description. */
-function TermTicker({ hidden, identity, instance, instanceId, tightest, phone }: { hidden?: boolean; identity: string; instance: InstanceInfo | undefined; instanceId: string; tightest: boolean; phone: boolean }) {
+function TermTicker({ hidden, identity, instance, instanceId, model, tightest, phone }: { hidden?: boolean; identity: string; instance: InstanceInfo | undefined; instanceId: string; model: string; tightest: boolean; phone: boolean }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore(["instances", "config"]);
   const board = useUsageBoard();
-  const target = meterTarget(board.board, state.instances, instanceId, board.status);
+  const target = meterTarget(board.board, state.instances, instanceId, board.status, identity);
   const minute = useVisibleClock();
-  const windows = meterWindows(target, instance?.rateLimits?.windows, minute);
+  const windows = meterWindows(target, modelWindows(instance?.rateLimits, model), minute, model);
   const facts = lineFacts(windows, target?.account.coverage ?? "unknown", t);
   const binding = facts.binding;
   const soon = binding?.resetsAt != null && binding.resetsAt > minute && binding.resetsAt - minute < HOUR;

@@ -199,7 +199,7 @@ function OwnerRoom({ group, room, phone }: { group: Group; phone: boolean; room?
         {room ? <TeamRoomPicture room={room} size={48} /> : !group.dm && <TeamRoomPicture group={group} size={48} />}
         {nameEdit === null ? (
           <>
-            <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{title}</span>
+            <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{title}</span>
             <button type="button" onClick={() => setNameEdit("open")} aria-label={t("rename.aria")} title={t("rename.aria")} className="flex size-8 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink">
               <Pencil size={15} />
             </button>
@@ -274,7 +274,7 @@ function JoinedRoom({ room }: { room: JoinedView }) {
     <>
       <div className="flex items-center gap-3 px-1">
         <RoomPicture src={picture} size={48} retry={link} />
-        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{state?.roomName}</span>
+        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{state?.roomName}</span>
       </div>
       {room.status === "joined" && (
         <div className={cn(DETAILS_BOX, "mt-4")}>

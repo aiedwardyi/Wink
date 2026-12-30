@@ -1,4 +1,4 @@
-// The short guest link, https://getwink.dev/<name>#<code>. The name part is made from the group's name.
+// The short guest link, https://getwink.dev/<name>-<code>. The name part is made from the group's name.
 
 import { TRUSTED_KOREAN, TRUSTED_WORDS } from "./trusted-words.ts";
 
@@ -8,12 +8,12 @@ const NAME_MIN = 3;
 export const LINK_NAME_MAX = 32;
 const SHAPE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-/** What follows the #: two characters the relay may know, six only the PC knows. */
+/** What follows the last hyphen: two characters the relay may know, six it never gets. */
 export const LINK_CODE_LENGTH = 8;
 export const LINK_CODE_ALPHABET = "23456789abcdefghjklmnpqrstuvwxyz";
 export const LINK_TAG_RE = /^[2-9a-hj-np-z]{2}$/;
 export const LINK_CODE_RE = /^[2-9a-hj-np-z]{8}$/;
-export const GUEST_SHORT_LINK_RE = /^https:\/\/getwink\.dev\/[a-z0-9-]{3,32}#[2-9a-hj-np-z]{8}$/;
+export const GUEST_SHORT_LINK_RE = /^https:\/\/getwink\.dev\/[a-z0-9-]{3,32}-[2-9a-hj-np-z]{8}$/;
 
 /** First parts of addresses on getwink.dev that are, or may become, pages of the site. A real page wins over a link there, so no link takes one. */
 export const SITE_PAGES: ReadonlySet<string> = new Set([
@@ -54,4 +54,12 @@ function cut(name: string): string {
 export function linkName(text: string): string {
   const name = cut(plain(text)) || "group";
   return [name, `${name}-group`].find(mayNameLink) ?? "group";
+}
+
+export const shortLink = (name: string, code: string) => `${GUEST_SITE}/${name}-${code}`;
+
+/** The name and the code in the path of a short link, typed by hand too. */
+export function readShortLink(path: string): { name: string; code: string } | null {
+  const [, name = "", code = ""] = /^\/(.+)-([^-/]+)\/?$/.exec(path.toLowerCase()) ?? [];
+  return isLinkName(name) && LINK_CODE_RE.test(code) ? { name, code } : null;
 }

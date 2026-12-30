@@ -20,7 +20,7 @@ import {
   SIDEBAR_WIDTH_KEY,
   saveSidebarSide,
 } from "@/lib/sidebar-preferences";
-import { LONG_PRESS_MS, LONG_PRESS_SLOP } from "@/lib/use-touch-drag";
+import { LONG_PRESS_MS, LONG_PRESS_SLOP, MENU_SLOP } from "@/lib/use-touch-drag";
 import { usePhoneSwipe } from "@/lib/use-phone-swipe";
 import { formatTime, StoreProvider, useStore, type Bot } from "@/state/store";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
@@ -72,7 +72,11 @@ function SeedTerminalPanes() {
     if (state.bots.length < 3) return;
     dispatch({
       type: "setTerminalPanes",
-      panes: { busy: ["AUDIT | Astra | high", "BADGE | Opus 5.5 | max", ""], solo: ["SOLO | Luna | max"], attention: ["A1", "A2"] },
+      panes: {},
+      threads: {
+        busy: [{ sessionId: "pane-busy", label: "AUDIT | Astra | high" }, { sessionId: "badge", label: "BADGE | Opus 5.5 | max" }, { sessionId: "blank", label: "" }],
+        solo: [{ sessionId: "pane-solo", label: "SOLO | Luna | max" }], attention: [{ sessionId: "a1", label: "A1" }, { sessionId: "a2", label: "A2" }],
+      },
     });
     dispatch({ type: "markTerminalAttention", botId: "attention", sessionId: "session-1", reason: "bell", receivedAt: 10 });
   }, [dispatch, state.bots.length]);
@@ -2475,16 +2479,33 @@ describe("Sidebar hold menu", () => {
       try {
         await view.hold();
         expect(view.menu()).not.toBeNull();
-        await act(async () => void touch(view.row(), "touchmove", 100 + LONG_PRESS_SLOP, 100));
+        await act(async () => void touch(view.row(), "touchmove", 100, 100 + MENU_SLOP));
         expect(view.menu()).not.toBeNull();
         expect(view.host.querySelector("[data-touch-lifted]")).toBeNull();
-        await act(async () => void touch(view.row(), "touchmove", 100 + LONG_PRESS_SLOP + 1, 100));
+        await act(async () => void touch(view.row(), "touchmove", 100, 100 + MENU_SLOP + 1));
         expect(view.menu()).toBeNull();
         expect(view.host.querySelector("[data-touch-lifted]")?.getAttribute("data-sidebar-row-kind")).toBe(kind);
         expect(hapticTick).toHaveBeenCalledTimes(1);
         await act(async () => void touch(view.row(), "touchcancel"));
         expect(view.host.querySelector("[data-touch-lifted]")).toBeNull();
         expect(view.menu()).toBeNull();
+      } finally {
+        await view.unmount();
+      }
+    });
+
+    it.each([[16, 0], [0, 21], [-11, 14], [40, 0]])("keeps the menu when the finger rolls %i by %i px as it lets go", async (dx, dy) => {
+      const view = await mount(kind);
+      const selected = view.selected();
+      try {
+        await view.hold();
+        await act(async () => void touch(view.row(), "touchmove", 100 + dx, 100 + dy));
+        await act(async () => void touch(view.row(), "touchend", 100 + dx, 100 + dy));
+        expect(view.menu()).not.toBeNull();
+        expect(view.host.querySelector("[data-touch-lifted]")).toBeNull();
+        await act(async () => view.row().click());
+        expect(view.selected()).toBe(selected);
+        expect(view.menu()).not.toBeNull();
       } finally {
         await view.unmount();
       }
@@ -2673,11 +2694,16 @@ describe("Sidebar touch drag", () => {
     const row = (id: string) => host.querySelector(`[data-sidebar-row-id="${id}"] [role="button"]`)!;
     const order = () => [...host.querySelectorAll("[data-sidebar-row]")].map((el) => el.getAttribute("data-sidebar-row-id"));
     const lifted = () => host.querySelector("[data-touch-lifted]")?.getAttribute("data-sidebar-row-id") ?? null;
-    const hold = async (id: string) => {
-      await act(async () => void touch(row(id), "touchstart"));
+    const press = async (id: string, y: number) => {
+      await act(async () => void touch(row(id), "touchstart", 100, y));
       await act(async () => void vi.advanceTimersByTime(LONG_PRESS_MS));
-      await act(async () => void touch(row(id), "touchmove", 100 + LONG_PRESS_SLOP + 1, 100));
     };
+    const hold = async (id: string) => {
+      const { top, bottom } = row(id).getBoundingClientRect();
+      await press(id, (top + bottom) / 2);
+      await act(async () => void touch(row(id), "touchmove", 100, bottom + 1));
+    };
+    const frame = () => act(async () => void (await new Promise((resolve) => requestAnimationFrame(resolve))));
     const middle = (target: Element | null) => {
       const rect = target?.getBoundingClientRect();
       return rect ? (rect.top + rect.bottom) / 2 : 160;
@@ -2698,25 +2724,71 @@ describe("Sidebar touch drag", () => {
       await act(async () => root.unmount());
       host.remove();
     };
-    return { host, patches, commits, row, order, lifted, marked, hold, moveOver, unmount };
+    return { host, patches, commits, row, order, lifted, marked, press, hold, moveOver, frame, unmount };
   }
 
   it("opens on hold, then closes the menu and lifts only after movement past the slop", async () => {
     const view = await mount(["a", "b", "c"].map(bot));
     try {
-      await act(async () => void touch(view.row("b"), "touchstart"));
+      const { top, bottom } = view.row("b").getBoundingClientRect();
+      await act(async () => void touch(view.row("b"), "touchstart", 100, (top + bottom) / 2));
       await act(async () => void vi.advanceTimersByTime(LONG_PRESS_MS - 50));
       expect(view.lifted()).toBeNull();
       await act(async () => void vi.advanceTimersByTime(50));
       expect(document.querySelector("[data-bot-menu]:not([data-closing])")).not.toBeNull();
       expect(view.lifted()).toBeNull();
-      await act(async () => void touch(view.row("b"), "touchmove", 100 + LONG_PRESS_SLOP, 100));
+      await act(async () => void touch(view.row("b"), "touchmove", 100, bottom));
       expect(view.lifted()).toBeNull();
-      await act(async () => void touch(view.row("b"), "touchmove", 100 + LONG_PRESS_SLOP + 1, 100));
+      await act(async () => void touch(view.row("b"), "touchmove", 100, bottom + 1));
       expect(view.lifted()).toBe("b");
       expect(document.querySelector("[data-bot-menu]:not([data-closing])")).toBeNull();
       expect(hapticTick).toHaveBeenCalledTimes(1);
       expect(view.host.querySelector<HTMLElement>("[data-touch-lifted]")?.style.getPropertyValue("pointer-events")).toBe("none");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each([["d", 45, "d:bottom", ["a", "b", "d", "c"]], ["b", 5, "b:top", ["a", "c", "b", "d"]]] as const)("moves a row held near its edge as soon as the finger is on the middle of %s", async (next, held, mark, order) => {
+    const view = await mount(["a", "b", "c", "d"].map(bot));
+    try {
+      const { top } = view.row("c").getBoundingClientRect();
+      await view.press("c", top + held);
+      await view.moveOver(view.row(next), view.row("c"));
+      await view.frame();
+      expect(view.marked()).toBe(mark);
+      await act(async () => void touch(view.row("c"), "touchend"));
+      expect(view.order()).toEqual(order);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("shows where a row lands when the move that lifts it is the last one", async () => {
+    const view = await mount(["a", "b", "c"].map(bot));
+    try {
+      const { top } = view.row("b").getBoundingClientRect();
+      await view.press("b", top + 25);
+      await view.moveOver(view.row("c"), view.row("b"));
+      expect(view.lifted()).toBe("b");
+      await view.frame();
+      expect(view.marked()).toBe("c:bottom");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each([[5, 45], [45, -40], [45, 21], [5, -21]])("keeps the menu when a finger %i px down its row rolls by %i px", async (held, roll) => {
+    const view = await mount(["a", "b", "c"].map(bot));
+    try {
+      const { top } = view.row("b").getBoundingClientRect();
+      await view.press("b", top + held);
+      await act(async () => void touch(view.row("b"), "touchmove", 100, top + held + roll));
+      await view.frame();
+      expect(view.lifted()).toBeNull();
+      await act(async () => void touch(view.row("b"), "touchend"));
+      expect(document.querySelector("[data-bot-menu]:not([data-closing])")).not.toBeNull();
+      expect(view.order()).toEqual(["a", "b", "c"]);
     } finally {
       await view.unmount();
     }

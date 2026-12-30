@@ -283,6 +283,46 @@ for (const rerere of [true, false]) {
   });
 }
 
+// A helper's start names its hooks a second time, so clean up knows them from somebody's own.
+for (const [label, settings] of [
+  ["a helper's start", [["core.hooksPath", "/tools/hooks"], ["wink.hooks", "/tools/hooks"], ["wink.beside", "/cards/one.md"]]],
+  ["Git's own sparse checkout", [["core.sparseCheckout", "true"], ["core.sparseCheckoutCone", "true"], ["index.sparse", "false"]]],
+]) {
+  test(`a finished worktree with ${label} is cleaned up`, async (t) => {
+    const f = fixture(t);
+    const { target } = await eligibleWorktree(f, "worker");
+    git(target, "config", "extensions.worktreeConfig", "true");
+    for (const [name, value] of settings) git(target, "config", "--worktree", name, value);
+    f.advance(2 * DAY_MS);
+    await f.cleanup.measure();
+    assert.deepEqual((await f.cleanup.clean()).cleaned.kept, []);
+    assert.equal(fs.existsSync(target), false);
+  });
+}
+
+for (const [name, value, hooks] of [
+  ["alias.preview", "log --oneline -7"],
+  ["core.editor", "my-editor"],
+  ["core.hooksPath", "../my-hooks"],
+  ["core.hooksPath", "~/my-hooks"],
+  ["core.hooksPath", "/my/hooks", "/tools/hooks"],
+  ["core.hooksPath", ".my-hooks"],
+  ["core.hooksPath", "my-hooks", "/tools/hooks"],
+]) for (const mode of ["clean", "sweep"]) {
+  test(`${mode} keeps a finished worktree where somebody set ${name} to ${value}`, async (t) => {
+    const f = fixture(t);
+    const { target } = await eligibleWorktree(f, "worker");
+    git(target, "config", "extensions.worktreeConfig", "true");
+    git(target, "config", "--worktree", "index.sparse", "false");
+    if (hooks) git(target, "config", "--worktree", "wink.hooks", hooks);
+    git(target, "config", "--worktree", name, value);
+    f.advance(2 * DAY_MS);
+    await f.cleanup.measure();
+    await f.cleanup[mode]();
+    assert.equal(git(target, "config", "--worktree", name), value);
+  });
+}
+
 for (const name of ["MERGE_RR", "MERGE_HEAD", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "index.lock", "AUTO_MERGE.lock", "unheard-of", "rebase-merge/", "rebase-apply/", "sequencer/", "AUTO_MERGE/"]) {
   test(`an open git operation keeps a clean worktree: ${name}`, async (t) => {
     const f = fixture(t);

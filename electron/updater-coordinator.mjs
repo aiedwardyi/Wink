@@ -3,6 +3,7 @@ import { isTransientUpdateError } from "../shared/update-error.mjs";
 // Quiet retries after a transient background failure, then the normal schedule resumes.
 const RETRY_MS = [1, 5, 15].map((minutes) => minutes * 60_000);
 const SURFACE_AFTER_MS = 24 * 60 * 60_000;
+const UPDATE_WAIT_MS = 2 * 60_000;
 
 function versionParts(version) {
   const [core, pre = ""] = String(version ?? "").split(/-(.*)/s);
@@ -25,6 +26,7 @@ export function isNewerVersion(candidate, current) {
 
 export function createUpdaterCoordinator(updater, report, {
   quitForInstall,
+  beforeUpdate,
   onFailure = () => {},
   schedule = (run, ms) => setTimeout(run, ms).unref?.(),
   now = Date.now,
@@ -46,6 +48,7 @@ export function createUpdaterCoordinator(updater, report, {
   let transientFailures = 0;
   let failingSince = null;
   const routedErrors = new WeakSet();
+  const manualOnly = new Set();
 
   const downloadedState = () => ({ status: "downloaded", version: downloadedVersion, ...quiet(downloadedQuietly) });
 
@@ -70,6 +73,7 @@ export function createUpdaterCoordinator(updater, report, {
     // macOS refused this download after its ZIP had landed.
     if (downloadOperation?.downloadedInfo) downloadedVersion = null;
     if (!surface) {
+      if (!transient && downloadOperation?.quiet && offered) manualOnly.add(offered);
       // Keep the offer in Settings while a transient failure retries quietly.
       const fallback = downloadOperation?.quiet && offered ? { status: "available", version: offered, ...quiet(transient) } : { status: "idle" };
       setState(downloadedVersion ? downloadedState() : fallback);
@@ -79,7 +83,7 @@ export function createUpdaterCoordinator(updater, report, {
   };
 
   function handleRejectedOperation(manual, error) {
-    if (error instanceof Error && routedErrors.has(error)) return;
+    if (installOperation?.saving || (error instanceof Error && routedErrors.has(error))) return;
     routeError(manual, error);
   }
 
@@ -96,7 +100,7 @@ export function createUpdaterCoordinator(updater, report, {
       offered = info?.version;
       // A newer release fetched in the background replaces the ready one without hiding it.
       if (background && downloadedVersion) return;
-      setState({ status: "available", version: info?.version, message: undefined, ...quiet(true) });
+      setState({ status: "available", version: offered, message: undefined, ...quiet(!manualOnly.has(offered)) });
     }
   });
   updater.on("update-not-available", () => {
@@ -107,8 +111,9 @@ export function createUpdaterCoordinator(updater, report, {
   // this listener a Squirrel.Mac failure leaves the renderer on "Restarting"
   // forever because quitAndInstall itself returns void.
   updater.on("error", (error) => {
-    // A failed re-check falls back to the known release instead of failing the click.
-    if (rechecks) return;
+    // A failed re-check falls back to the known release instead of failing the click,
+    // and until the backup is saved only a check can fail.
+    if (rechecks || installOperation?.saving) return;
     const manual = Boolean(installOperation || (downloadOperation && !downloadOperation.quiet) || checkOperation?.manual);
     routeError(manual, error);
   });
@@ -153,12 +158,12 @@ export function createUpdaterCoordinator(updater, report, {
           if (
             operation.manual && !operation.failed && !operation.supersededByDownload
             && !downloadOperation && !installOperation && downloadedVersion
-            && !(latest && isNewerVersion(latest, downloadedVersion))
           ) {
-            setState(downloadedState());
+            if (!latest || !isNewerVersion(latest, downloadedVersion)) setState(downloadedState());
+            else if (background && manualOnly.has(latest)) setState({ status: "available", version: latest, message: undefined });
           }
           if (
-            background && latest && !operation.failed && !downloadOperation && !installOperation
+            background && latest && !manualOnly.has(latest) && !operation.failed && !downloadOperation && !installOperation
             && (!downloadedVersion || isNewerVersion(latest, downloadedVersion))
           ) {
             void download(true);
@@ -236,8 +241,9 @@ export function createUpdaterCoordinator(updater, report, {
           return undefined;
         }
         const latest = check?.updateInfo?.version;
-        if (downloadedVersion && latest && !isNewerVersion(latest, downloadedVersion)) {
-          setState(downloadedState());
+        if (latest) offered = latest;
+        if (latest && (!isNewerVersion(latest, downloadedVersion) || (operation.quiet && manualOnly.has(latest)))) {
+          setState(downloadedVersion ? downloadedState() : { status: "available", version: latest });
           return undefined;
         }
         return updater.downloadUpdate();
@@ -279,7 +285,17 @@ export function createUpdaterCoordinator(updater, report, {
     return operation.promise;
   }
 
-  function quit(operation) {
+  async function quit(operation) {
+    if (beforeUpdate) {
+      let timer;
+      const deadline = new Promise((resolve) => { timer = schedule(resolve, UPDATE_WAIT_MS); });
+      operation.saving = true;
+      try {
+        await Promise.race([beforeUpdate(), deadline]);
+      } catch {}
+      operation.saving = false;
+      clearTimeout(timer);
+    }
     try {
       // Windows NSIS (and any before-quit preventDefault cleanup) must run
       // *before* quitAndInstall spawns the installer. The app quit path
@@ -297,7 +313,7 @@ export function createUpdaterCoordinator(updater, report, {
         if (installOperation !== operation) return;
         installOperation = null;
         routeError(true, new Error("The update could not be staged. Quit the app and try again."));
-      }, 2 * 60 * 1000);
+      }, UPDATE_WAIT_MS);
       operation.timer.unref?.();
     }
   }

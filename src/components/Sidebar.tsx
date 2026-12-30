@@ -1125,16 +1125,12 @@ export const Sidebar = memo(function Sidebar({
     if (state.hydrated) refreshTrash();
   }, [refreshTrash, state.hydrated, state.bots.length, plusOpen]);
 
-  const undoTrash = async (botId: string) => {
+  const undoTrash = (botId: string) => {
     setTeamFeedback(null);
-    try {
-      const response = await api(`/api/bot-trash/${botId}/restore`, { method: "POST" });
-      dispatch({ type: "botPatched", bot: response.bot });
-      dispatch({ type: "select", id: botId });
-      refreshTrash();
-    } catch (cause) {
-      setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) });
-    }
+    dispatch({
+      type: "restoreBot", botId, onRestored: refreshTrash,
+      onError: (cause) => setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) }),
+    });
   };
 
   useEffect(() => {
@@ -2321,7 +2317,7 @@ export const Sidebar = memo(function Sidebar({
               )}
               {pendingRestore && (
                 <button
-                  onClick={() => void undoTrash(pendingRestore)}
+                  onClick={() => undoTrash(pendingRestore)}
                   className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-raised"
                 >
                   {t("chrome.undo")}

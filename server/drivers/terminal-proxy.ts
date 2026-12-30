@@ -356,7 +356,15 @@ async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, arg
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify(args ?? {}), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`Shared job unavailable (HTTP ${response.status})`);
+  if (!response.ok) {
+    let reason = "";
+    try {
+      const error = (await response.json() as { error?: unknown } | null)?.error;
+      // Wink's own reasons are plain lower-case words, which no key, path or address is.
+      if (typeof error === "string" && /^[a-z][a-z -]*$/.test(error)) reason = error;
+    } catch {}
+    throw new Error(`Shared job unavailable (HTTP ${response.status})${reason ? `: ${reason}` : ""}`);
+  }
   const data = await response.json() as { run?: unknown; helpers?: unknown; ok?: unknown; turnId?: string } | null;
   if (args && "release" in args) {
     if (data?.ok !== true) throw new Error("Missing release confirmation");

@@ -4,7 +4,10 @@ import { sendClock } from "../../shared/send-clock";
 import { isTurnStep, writesAnswer, type LiveStep } from "../../shared/turn-step";
 
 type StepEvent = { itemType?: string; streamKind?: string; threadId: string; eventId?: string; createdAt?: string };
-type Step = { since: number; eventId?: string };
+type Step = { at: number; receivedAt: number; since: number; eventId?: string };
+
+// Convert server time to this window's clock, even for frames held behind hydration.
+const stepSince = ({ at, receivedAt }: Pick<Step, "at" | "receivedAt">) => Number.isFinite(at) ? Math.min(receivedAt, Date.now() - (sendClock() - at)) : receivedAt;
 
 const stepListeners = new Set<() => void>();
 
@@ -55,8 +58,10 @@ export class TurnSteps {
   /** `live` is the server's own step. Rows stand in when it has none: they carry no end time and no start of the answer. */
   hydrate(threadId: string, messages: readonly Message[], prompt?: Message, live?: LiveStep) {
     if (live) {
-      this.setWriting(threadId, live.writing);
-      this.record(threadId, live.at, Date.now());
+      const receivedAt = Date.now(), held = this.steps.get(threadId);
+      // the chat on screen may have moved on since the list was read
+      if (!held || stepSince({ at: live.at, receivedAt }) >= held.since) this.setWriting(threadId, live.writing);
+      this.record(threadId, live.at, receivedAt);
       return;
     }
     const step = messages.findLast(row => row === prompt || (row.role === "bot" && (row.kind === "activity" || row.kind === "text")));
@@ -66,10 +71,15 @@ export class TurnSteps {
   private record(threadId: string, at: number, receivedAt: number, eventId?: string) {
     const previous = this.steps.get(threadId);
     if (eventId && previous?.eventId === eventId) return;
-    // Convert server time to this window's clock, even for frames held behind hydration.
-    const since = Number.isFinite(at) ? Math.min(receivedAt, Date.now() - (sendClock() - at)) : receivedAt;
+    const since = stepSince({ at, receivedAt });
     if (previous && since <= previous.since) return;
-    this.steps.set(threadId, { since, eventId });
+    this.steps.set(threadId, { at, receivedAt, since, eventId });
+    for (const listener of stepListeners) listener();
+  }
+
+  /** The first hello brings the server's clock; steps drawn before it went by this device's. */
+  retime() {
+    for (const step of this.steps.values()) step.since = stepSince(step);
     for (const listener of stepListeners) listener();
   }
 }

@@ -13,7 +13,7 @@ type Kind = "card" | "row" | "old";
 function StepRow({ step, kind, state, pictures }: { step: Step; kind: Kind; state: VisitorState; pictures: Room["pictures"] }) {
   const { owner, title, doneAt } = step;
   const live = step.state === "run";
-  const face = <Face who={owner} state={state} pictures={pictures} size={kind === "card" ? 32 : 16} />;
+  const face = <Face who={owner} state={state} pictures={pictures} size={kind === "card" ? 28 : 14} />;
   const said = say(live ? "planNow" : step.state === "done" ? "planDone" : "planNext");
   const time = doneAt !== undefined && step.state === "done" && <time dateTime={new Date(doneAt).toISOString()}>{clock.format(doneAt)}</time>;
   return (
@@ -26,7 +26,7 @@ function StepRow({ step, kind, state, pictures }: { step: Step; kind: Kind; stat
           <small>{kind !== "card" && face}{owner.name}</small>
         </div>
         {time}
-        {kind === "card" ? <p>{live ? <Ellipsis size={15} aria-hidden /> : <CircleCheck size={15} aria-hidden />}{said}</p> : <span className="sr">{said}</span>}
+        {kind === "card" ? <p>{live ? <Ellipsis size={14} aria-hidden /> : <CircleCheck size={14} aria-hidden />}{said}</p> : <span className="sr">{said}</span>}
       </div>
     </li>
   );

@@ -9,11 +9,14 @@ import {
   buildTurnContext,
   countLastTurnToolRounds,
   countSessionToolRounds,
+  ENGINE_NAMES,
   engineIsFresh,
   MAX_MEMORY_RECORDED_BYTES,
   NATIVE_PROMPT_BUDGET_CAP,
   nativePromptBudget,
   nativeSessionTokenBudget,
+  replayItemText,
+  replayLine,
   replayMessageText,
   PRE_COMPACT_SESSION_TOOL_ROUND_LIMIT,
   PRE_COMPACT_TOOL_ROUND_LIMIT,
@@ -44,6 +47,17 @@ const transcript = [
   { role: "user" as const, text: "my dog is named Biscuit" },
   { role: "assistant" as const, text: "Noted — Biscuit." },
 ];
+
+it("takes the speaker's label off a line that is sent as an item of its own", () => {
+  for (const role of ["user", "assistant"] as const) for (const engine of [undefined, ...ENGINE_NAMES.keys()]) for (const day of ["", "-- Mon, Dec 28, 2026 --\n"]) {
+    const message = { role, engine, day, text: `${day}User: quoted\nAssistant: quoted` };
+    const item = replayMessageText(message, "codex");
+    expect(replayItemText(replayLine(message, "codex"))).toBe(item);
+    const gap = "[Wink omitted 12 history items]\n";
+    expect(replayItemText(gap + replayLine(message, "codex"))).toBe(gap + item);
+  }
+  expect(replayItemText("[Wink omitted 12 history items]")).toBe("[Wink omitted 12 history items]");
+});
 
 describe("buildTurnContext", () => {
   it("replaces a repeated list only in the session that holds the earlier one", () => {

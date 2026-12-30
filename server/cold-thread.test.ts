@@ -461,6 +461,20 @@ describe("chat list page from a thread's tail", () => {
     expect((await earlierReplies(group.threadId, rows.slice(3), 10, group)).count).toBe(1);
   });
 
+  it("counts each earlier turn that wrote only working notes once, and none the page already counts", async () => {
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows: Message[] = ["one", "one", "two", "split", "split", "answered"].map((replyTurnId, i) => ({
+      id: "m" + i, parentId: i ? "m" + (i - 1) : null, role: "bot", kind: "text", text: "ok", at: 20 + i, replyTurnId, replySource: i === 5 ? "final_answer" : "commentary",
+    }));
+    applySyncedRows(threadId, rows, "m5");
+    const page = rows.slice(4);
+    expect(await earlierReplies(threadId, page, 10, undefined, { readThrough: null })).toEqual({ before: "m4", readAt: 10, count: 2 });
+    expect(await earlierReplies(threadId, page, 19, undefined, { unreadFromId: "m0" })).toEqual({ before: "m4", readAt: 19, count: 2, unreadFromId: "m0" });
+    const group = fresh().createGroup("Notes", []);
+    applySyncedRows(group.threadId, rows, "m5");
+    expect((await earlierReplies(group.threadId, page, 10, group)).count).toBe(2);
+  });
+
   it("stops the earlier count at a manually marked reply even when the clock goes back", async () => {
     const { threadId } = fresh().createBot({}, { seedMessages: false });
     const rows: Message[] = [40, 20, 25, 9].map((at, i) => ({

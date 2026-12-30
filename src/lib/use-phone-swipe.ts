@@ -56,6 +56,17 @@ function settle(stages: (HTMLElement | null | undefined)[], from: number, to: nu
 
 export type PhoneSwipePeek = { from: string; id: string; step: SwipeStep };
 
+/** A row that goes away under the finger still gets the rest of its touch, but no longer bubbles it to `el`. */
+function hearRemoved(el: HTMLElement, row: GlobalEventHandlers & Node, heard: Record<"touchmove" | "touchend" | "touchcancel", (e: TouchEvent) => void>): void {
+  const over = new AbortController();
+  for (const type of ["touchmove", "touchend", "touchcancel"] as const) {
+    row.addEventListener(type, (event) => {
+      if (type !== "touchmove") over.abort();
+      if (!el.contains(row)) heard[type](event);
+    }, { passive: false, signal: over.signal });
+  }
+}
+
 /** Phone-only paging between the chats `order` lists. `rider` moves with the stage; `onPeek` retains the neighbor through the spring. */
 export function usePhoneSwipe(
   botId: string | undefined,
@@ -195,6 +206,8 @@ export function usePhoneSwipe(
       const canMove = neighborId(ids, latest.current.botId ?? "", caught < 0 ? 1 : -1) !== null;
       startX = touch.clientX;
       drag = { x: touch.clientX - caught * (canMove ? 1 : 3), y: touch.clientY, lastX: touch.clientX, lastT: e.timeStamp, velocity: 0, axis: null, ids };
+      const row = e.target;
+      if (row instanceof HTMLElement || row instanceof SVGElement) hearRemoved(el, row, { touchmove: onMove, touchend: onEnd, touchcancel: onCancel });
     };
     const onMove = (e: TouchEvent) => {
       const touch = e.touches[0];

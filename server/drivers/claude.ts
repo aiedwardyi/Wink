@@ -711,7 +711,7 @@ const NARRATION_NOTICE_MAX = 600;
 
 function narrationNotice(summary: string): string {
   const quoted = summary.slice(0, NARRATION_NOTICE_MAX);
-  return `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${quoted}". If it left out anything they need (an answer, links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
+  return `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${quoted}". If it left out anything they need (an answer, links, numbers, commands, steps), say that once, in your final reply. Send nothing about it now, and don't mention this note.`;
 }
 
 const SHOWN_STEER_NOTE = "[Wink note: the user sent this while you were replying and saw what you showed so far; don't repeat it.]";

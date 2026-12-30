@@ -302,7 +302,7 @@ describe("provider switch replay", () => {
     const session = calls.slice(0, index).findLast(({ method }) => method === "thread/start" || method === "thread/resume");
     return {
       prompt: params.input![0]!.text!,
-      history: previous?.method === "thread/inject_items" ? previous.params.items?.filter((item) => item.role !== "developer").map((item) => item.content?.[0]?.text).join("\n") ?? "" : "",
+      history: previous?.method === "thread/inject_items" ? previous.params.items?.filter((item) => item.role !== "developer").map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.content?.[0]?.text}`).join("\n") ?? "" : "",
       system: session?.params.developerInstructions ?? "", images: params.input!.filter((item) => /image/i.test(item.type)).length,
       fresh: session?.method === "thread/start" && !calls.slice(0, index).some(({ method }) => ["thread/resume", "turn/start"].includes(method)),
     };

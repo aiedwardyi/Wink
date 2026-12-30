@@ -39,6 +39,8 @@ export function holdFollowForTouch(el: HTMLElement, event: TouchEvent, lifted: (
 /** Less than this in one turn of the wheel is a brush of the hand, or the up in a sideways swipe. */
 const WHEEL_SLACK = 8;
 const WHEEL_PAUSE_MS = 200;
+/** A turn has glided out by then, on a busy PC too. */
+const WHEEL_GLIDE_MS = 3000;
 const wheelTurns = new WeakMap<HTMLElement, { at: number; up: number; turn: number; top: number; off: number }>();
 
 /** Whether a wheel turned up takes the chat itself off its end, in one go or by small turns that add up. A box in a row scrolls first; the chat moves once that box is at its top. */
@@ -47,23 +49,58 @@ export function wheelLeavesBottom(el: HTMLElement, event: WheelEvent): boolean {
   const { target } = event;
   if (!(target instanceof Element) || !el.contains(target)) return false;
   keyScrollTops.delete(el);
+  const turn = -event.deltaY * (event.deltaMode ? 16 : 1);
   // a sideways swipe is no turn up, and the turns before it no longer add up
   if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
     wheelTurns.delete(el);
+    stayFor(el, event.timeStamp, turn);
     return false;
   }
   for (let box = target; box !== el; box = box.parentElement!) {
     if (box.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(box).overflowY)) return false;
   }
   const last = wheelTurns.get(el);
-  const turn = -event.deltaY * (event.deltaMode ? 16 : 1);
   const up = (last && event.timeStamp - last.at < WHEEL_PAUSE_MS ? last.up : 0) + turn;
   const top = el.scrollTop;
   // How far earlier turns left the chat off its end: never more than they turned, so text that comes or goes is not taken for scrolling.
   const off = last ? Math.max(0, Math.min(last.off + Math.min(last.top - top, last.turn), el.scrollHeight - el.clientHeight - top)) : 0;
   const leaves = up >= WHEEL_SLACK || off + turn >= BOTTOM_FOLLOW_THRESHOLD;
   wheelTurns.set(el, { at: event.timeStamp, up, turn: leaves ? 0 : turn, top, off: leaves ? 0 : off });
+  if (!leaves) stayFor(el, event.timeStamp, turn);
   return leaves;
+}
+
+const lastScrolls = new WeakMap<HTMLElement, { top: number; height: number; viewport: number }>();
+const wheelStays = new WeakMap<HTMLElement, { at: number; by: number }>();
+const endStay = ({ currentTarget: el }: Event) => { if (el instanceof HTMLElement) wheelStays.delete(el); };
+
+/** A turn that keeps the chat at its end still moves it that far, and a swipe the browser keeps level moves it not at all. */
+function stayFor(el: HTMLElement, at: number, turn: number): void {
+  const last = wheelStays.get(el);
+  wheelStays.set(el, { at, by: Math.max(0, (last && at - last.at < WHEEL_PAUSE_MS ? last.by : 0) + turn) });
+  // the scrollbar or the text is held now, and what moves is the reader's
+  el.addEventListener("pointerdown", endStay, { capture: true, once: true });
+}
+
+function noteScroll(el: HTMLElement): void {
+  lastScrolls.set(el, { top: el.scrollTop, height: el.scrollHeight, viewport: el.clientHeight });
+}
+
+/** The scrollbar and text being marked only scroll. A way up from the end is the reader's unless it is ours, the wheel or the finger was judged, or the chat got shorter. */
+export function readerLeavesBottom(event: React.UIEvent<HTMLElement>): boolean {
+  const el = event.currentTarget;
+  const last = lastScrolls.get(el);
+  noteScroll(el);
+  if (!last || touchHeld.has(el) || isBottomFollowScroll(event.nativeEvent)) return false;
+  const up = last.top - el.scrollTop;
+  const turn = wheelStays.get(el);
+  // zoomed out, a turn moves the chat further than it says
+  if (turn && event.timeStamp - turn.at < WHEEL_GLIDE_MS && up <= 2 * turn.by + 1) {
+    turn.by = Math.max(0, turn.by - Math.max(0, up));
+    return false;
+  }
+  return up > 0 && el.scrollHeight >= last.height && el.clientHeight === last.viewport
+    && el.scrollHeight - el.clientHeight - el.scrollTop >= BOTTOM_FOLLOW_THRESHOLD;
 }
 
 /** A control inside a row can take the key itself or pass it to the chat. Only the chat's scroll tells which. */
@@ -85,6 +122,7 @@ export function scrollToFollowBottom(el: HTMLElement): number {
   el.scrollTo({ top: el.scrollHeight });
   const top = el.scrollTop;
   if (top !== previousTop) followScrollTops.set(el, top);
+  noteScroll(el);
   return top;
 }
 

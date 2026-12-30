@@ -1344,8 +1344,9 @@ describe("automatic bot sync", () => {
   });
 
   it.each([
-    [false, "icon-36"], [true, "icon-36"], [false, "icon-49"], [true, "icon-49"],
-  ])("isolates extended avatars from older readers (new bot: %s, style: %s)", (fresh, mascotStyle) => {
+    [false, "icon-36", "style"], [true, "icon-36", "style"], [false, "icon-49", "style"], [true, "icon-49", "style"],
+    [false, "icon-59", "look"], [true, "icon-68", "look"],
+  ])("isolates extended avatars from older readers (new bot: %s, style: %s)", (fresh, mascotStyle, ending) => {
     const folder = mkdtempSync(join(tmpdir(), "orbit-profile-sync-style-"));
     roots.push(folder);
     const a = device("a");
@@ -1358,7 +1359,8 @@ describe("automatic bot sync", () => {
     expect(syncOperationsSignature(folder)).not.toBe(signature);
     const names = readdirSync(join(folder, "changes"));
     const invalidFiles: string[] = [];
-    const base = names.filter((name) => /\.(?:json|notes|paths|pin)$/.test(name)).flatMap((name) => {
+    const older = ending === "style" ? /\.(?:json|notes|paths|pin)$/ : /\.(?:json|notes|paths|pin|style|trash|archive|room|photo)$/;
+    const base = names.filter((name) => older.test(name)).flatMap((name) => {
       try {
         const op = parseSyncOperationText(readFileSync(join(folder, "changes", name), "utf8"));
         if (op.changes?.mascotStyle === mascotStyle) throw new Error("Unknown avatar id");
@@ -1370,7 +1372,7 @@ describe("automatic bot sync", () => {
     });
     expect(invalidFiles).toEqual([]);
     expect(applySyncOperations(emptyProfileSyncState(), base).bots["g-a-tutor"]).toMatchObject({ name: "Coach", color: "blue" });
-    expect(names.filter((name) => name.endsWith(".style"))).toHaveLength(1);
+    expect(names.filter((name) => name.endsWith(`.${ending}`))).toHaveLength(1);
     const read = readSyncOperations(folder);
     expect(read.invalidFiles).toEqual([]);
     expect(read.operations.filter((op) => op.changes?.mascotStyle === mascotStyle).map((op) => op.changes)).toEqual([{ mascotStyle }]);

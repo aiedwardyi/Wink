@@ -1,18 +1,15 @@
 import { execFile, fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { availableParallelism, freemem } from "node:os";
 import { promisify } from "node:util";
+import { macAvailable } from "../../../electron/available-memory.mjs";
 import { ensureVoice } from "./files.ts";
 import type { Produce } from "./route.ts";
 
 export const idleLimit = 60_000;
 export const hasRoom = (bytes: number) => bytes >= 1800 * 1024 ** 2;
 
-export function macAvailable(stats: string) {
-  const size = Number(stats.match(/page size of (\d+) bytes/)?.[1]);
-  let pages = 0;
-  for (const [,count] of stats.matchAll(/^Pages (?:free|inactive|speculative|purgeable):\s*(\d+)/gm)) pages += Number(count);
-  return pages * size;
-}
+export { macAvailable };
+
 async function memory() {
   if (process.platform !== "darwin") return freemem();
   try {

@@ -50,9 +50,13 @@ export function isUpdateInstallPending() {
 
 export function applyPendingUpdateInstall() {
   if (!autoUpdater) throw new Error("updater unavailable");
-  // macOS reports an install it cannot finish after quitAndInstall has returned.
-  if (process.platform === "darwin") autoUpdater.once("error", () => app.quit());
-  return callQuitAndInstall(autoUpdater);
+  const started = callQuitAndInstall(autoUpdater);
+  // An installer the system refuses is reported only after quitAndInstall has returned.
+  if (started) autoUpdater.once("error", () => {
+    app.relaunch();
+    app.quit();
+  });
+  return started;
 }
 
 function updaterLogger() {
@@ -211,7 +215,7 @@ async function downloadForMac(updater, download) {
   }
 }
 
-export function startUpdater(mainWindow, text, stoppedWorkers) {
+export function startUpdater(mainWindow, text, stoppedWorkers, beforeUpdate) {
   win = mainWindow;
   nativeText = text;
   workersStopped = stoppedWorkers;
@@ -255,6 +259,7 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
   }
   updaterCoordinator = createUpdaterCoordinator(updater, setState, {
     background: true,
+    beforeUpdate,
     onFailure: () => errorReport({ process: "main", code: "UPDATE_FAILED", site: ERROR_SITES.updaterFailure }),
     quitForInstall: () => {
       pendingUpdateInstall = true;

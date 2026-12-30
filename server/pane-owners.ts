@@ -102,10 +102,12 @@ export function chatPanes(body: PaneCounts | { error: string }, current: (botId:
     const ids = body.sessions[bot];
     if (ids?.length !== labels.length) continue;
     ids.forEach((sessionId, index) => {
-      const thread = paneRoom(bot, sessionId, inRoom) ?? personal;
-      if (thread && thread === personal) counts[bot] = (panes[bot] ??= []).push(labels[index]);
-      if (thread) (threads[thread] ??= []).push({ sessionId, label: labels[index], ...(thread !== personal && { botId: bot }), script: body.scripts?.[sessionId] });
+      const room = paneRoom(bot, sessionId, inRoom);
+      if (!room) counts[bot] = (panes[bot] ??= []).push(labels[index]);
+      (threads[room ?? bot] ??= []).push({ sessionId, label: labels[index], ...(room && { botId: bot }), script: body.scripts?.[sessionId] });
     });
+    // A page opened before the update still asks by chat.
+    if (personal && threads[bot]) threads[personal] = threads[bot];
   }
   return { counts, panes, threads };
 }

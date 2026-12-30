@@ -211,6 +211,8 @@ export interface RateLimitWindow {
   windowMinutes?: number;
   /** Spent in its most used pool while another pool of the same window still has room (Antigravity). */
   otherPoolLeft?: boolean;
+  /** When it was read, for a window kept from an earlier report. */
+  observedAt?: string;
 }
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void;

@@ -345,10 +345,10 @@ export function unmarkedLaunches() {
 }
 
 /** A queued report can arrive after the pane has already accepted a follow-up. `own`: its row, when it was taken in before. */
-export function supersededReport(threadId: string, leaf: string | null, sessionId: string, sentAt: number, own?: string) {
+export function supersededReport(threadId: string, leaf: string | null, sessionId: string, sentAt: number, owner?: string, own?: string) {
   if (!leaf) return false;
   for (const message of workerHistory(threadId, leaf, "queued", sessionId)) {
-    if (!message || message.from || message.id === own) continue;
+    if (!message || (message.from && message.from.botId !== owner) || message.id === own) continue;
     if (message.kind === "launch") {
       const launch = parseWorkerLaunch(message);
       if (launch.sessionId === sessionId && launch.resumedAt !== undefined && launch.resumedAt > sentAt) return true;
@@ -416,6 +416,13 @@ function* permissionSteps(threadId: string, leaf: string | null, most?: number, 
     }
   }
   const snapshot = [...(yield* projectionSteps(events.reverse(), undefined, settled)).filter((row) => row.kind !== "launch"), ...open];
+  const reported = new Set(snapshot.filter((row) => row.kind === "note" && !row.workerPermission).map((row) => row.workerSessionId));
+  // The walk ends at the newest reports, and an open pane's own can be older.
+  if (reported.size >= WORKER_STATUS_LIMIT) for (const row of open) {
+    const { sessionId } = parseWorkerLaunch(row);
+    if (!sessionId || reported.has(sessionId)) continue;
+    snapshot.push(...(yield* projectionSteps(paneRows(threadId, leaf, sessionId))).filter((note) => note.kind === "note" && !note.workerPermission));
+  }
   if (held && cursor !== undefined) held.last = { leaf, cursor, snapshot, settled, missing };
   return { snapshot, settled };
 }

@@ -103,6 +103,14 @@ describe("KeepGoing gate", () => {
     ["workers-running", (h) => { h.state.panes = 1; }],
   ];
 
+  it("goes on while only another model's week is full", async () => {
+    const h = harness();
+    h.deps.model = () => "claude-sonnet-5-6";
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    h.state.usage = { ...h.state.usage!, windows: [...h.state.usage!.windows, { id: "seven_day_opus", usedPercent: 100, resetsAt: null }] };
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+  });
+
   it.each(cases)("skips with %s and starts nothing", async (reason, arrange) => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);

@@ -122,6 +122,36 @@ describe("send after this turn", () => {
     expect(ui.bodies).toHaveLength(1);
   });
 
+  it("picks the mention on an Enter whose Ctrl is left over from a paste", async () => {
+    const ui = await mount(bot("steers"));
+    await act(async () => {
+      ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true, bubbles: true }));
+      ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true }));
+    });
+    await ui.type("@P");
+    await act(async () => {
+      ui.box.setSelectionRange(2, 2);
+      ui.box.dispatchEvent(new KeyboardEvent("keyup", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true }));
+    });
+    await ui.press({ ctrlKey: true });
+    expect(ui.box.value).toBe("@Peer ");
+    expect(ui.bodies).toHaveLength(0);
+  });
+
+  it("still sends after the turn when Ctrl+Enter ends a Korean word", async () => {
+    const ui = await mount(bot("steers"));
+    await act(async () => {
+      ui.box.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true, isComposing: true, bubbles: true }));
+      ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", code: "Enter", keyCode: 229, ctrlKey: true, isComposing: true, bubbles: true }));
+      const end = new Event("compositionend", { bubbles: true });
+      Object.defineProperty(end, "data", { value: "요" });
+      ui.box.dispatchEvent(end);
+    });
+    await ui.press({ ctrlKey: true });
+    await vi.waitFor(() => expect(ui.bodies).toEqual([expect.objectContaining({ text: "hello", deliver: "after" })]));
+  });
+
   it("keeps a failed after-turn send retryable without a newer draft", async () => {
     const ui = await mount(bot("steers"));
     const served = globalThis.fetch;

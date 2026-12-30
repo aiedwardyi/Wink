@@ -6,7 +6,7 @@ import { usageIdentity, usageLogin, usageLoginChanged } from "../shared/usage-id
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngineId, UsageBoardEvent, UsageBoardFrame, UsageBoardRun, UsageBoardWindow } from "../src/lib/usage-board.ts";
 import { isInstanceId, type AccountDrain } from "./accounts.ts";
 import { CODEX_CREDIT_NAME } from "./codex-credit.ts";
-import { observedRateLimits, type RateLimitsReport } from "./rate-limits-store.ts";
+import { observedRateLimits, reportOwner, type RateLimitsReport } from "./rate-limits-store.ts";
 import type { createUsageHistory } from "./usage-history.ts";
 
 type AccountRow = {
@@ -23,7 +23,7 @@ type Runs = { known: true; runs: WorkerRun[] } | { known: false; reason: "no-hos
 type MainChange = {
   base: string; engine: "claude" | "codex" | "grok" | "gemini"; from: { id: string; generation: number }; to: { id: string; generation: number }; seq: number;
 };
-type Turn = { turnId: string; botId: string; accountId: string; generation: number };
+type Turn = { turnId: string; botId: string; threadId?: string; accountId: string; generation: number };
 type History = Pick<ReturnType<typeof createUsageHistory>, "record" | "event" | "purge" | "since" | "snapshot">;
 type Deps = {
   accounts: { list(): readonly AccountRow[]; defaultFor(base: string): string | undefined; readonly drains: Readonly<Record<string, AccountDrain>> };
@@ -123,7 +123,10 @@ export function createUsageBoard(deps: Deps) {
       if (identity === undefined) continue;
       // Stored before accountChanged runs: its callbacks read the board again.
       identities.set(row.id, identity);
-      if (usageLoginChanged(before, identity)) {
+      const named = usageIdentity(row.status ?? {});
+      const owner = deps.rateLimits.get(row.id)?.owner;
+      // After a restart nothing saw the old sign-in, but its saved report still names it.
+      if (usageLoginChanged(before, identity) || (named && owner && owner !== reportOwner(named))) {
         logins.set(row.id, (logins.get(row.id) ?? 0) + 1);
         deps.rateLimits.delete(row.id);
         unpaid.delete(row.id);
@@ -180,6 +183,8 @@ export function createUsageBoard(deps: Deps) {
     if (!observedRateLimits(report)) return;
     const row = accounts().find((row) => row.id === accountId);
     if (turnId && turns.get(turnId)?.accountId !== accountId) return false;
+    const named = usageIdentity(row?.status ?? {});
+    if (named) report.owner = reportOwner(named);
     const at = Date.parse(report.observedAt);
     if (!row || !Number.isSafeInteger(at) || at < 0) return;
     const last = reports.get(accountId);
@@ -324,7 +329,10 @@ export function createUsageBoard(deps: Deps) {
       }));
       const points = history.accounts[row.id];
       const busy = new Set(active.filter((turn) => turn.accountId === row.id).map((turn) => turn.botId));
-      const accountBots = [...busy].map((botId) => ({ botId: text(botId, "bot"), bot: bots.find((bot) => bot.id === botId)?.name ?? "Bot", busy: true }));
+      const accountBots: UsageBoardAccount["bots"] = [...busy].map((botId) => {
+        const threads = active.filter((turn) => turn.accountId === row.id && turn.botId === botId).flatMap((turn) => turn.threadId ? [text(turn.threadId, "")] : []);
+        return { botId: text(botId, "bot"), bot: bots.find((bot) => bot.id === botId)?.name ?? "Bot", busy: true, ...(threads.length && { threads }) };
+      });
       if (row.id === group.mainId) for (const bot of bots) {
         if (bot.base === row.of && !active.some((turn) => turn.botId === bot.id)) accountBots.push({ botId: text(bot.id, "bot"), bot: bot.name, busy: false });
       }

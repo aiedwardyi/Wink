@@ -39,6 +39,7 @@ import {
   formatTime,
   openNotificationTarget,
   shownModelSelection,
+  terminalPanesForBot,
   visibleMessages,
   type Action,
   type AppState,
@@ -129,8 +130,9 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { holdUnderStrip } from "@/lib/hold-under-strip";
 import { subscribeUsageBoard } from "@/lib/usage-board-client";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -472,6 +474,11 @@ const lastLabels = new Map<string, Map<string, PaneLabel>>();
 const rememberLabels = (botId: string, panes: { sessionId: string; label?: string | null }[]) =>
   lastLabels.set(botId, rosterLabels(panes));
 
+const listedPanes = (botId: string, ids: Iterable<string>) => [...ids].map((sessionId) => {
+  const pane = lastLabels.get(botId)?.get(sessionId);
+  return { sessionId, label: pane?.label ?? "", script: pane?.script };
+});
+
 const lastActivities = new Map<string, Map<string, WorkerActivity>>();
 
 /** Drops every cached live set. Tests only. */
@@ -481,7 +488,7 @@ export function clearLivePaneCache() {
   lastActivities.clear();
 }
 
-/** Bot-spawned pane ids still open, null until the bridge or the host first answers. A device read also refreshes this bot's badge. Exported for tests. */
+/** Bot-spawned pane ids still open, null until the bridge or the host first answers. Each answer also refreshes this bot's badge. Exported for tests. */
 export function useLivePanes(botId: string, enabled: boolean, paneKey: string, sessionKey: string, dispatch?: Dispatch<Action>, runs: readonly WorkerRun[] = []): Set<string> | null {
   const [live, setLive] = useState<{ botId: string; ids: Set<string> } | null>(null);
   const phoneRead = useRef<{ busy: boolean; next: (() => void) | null }>({ busy: false, next: null });
@@ -503,6 +510,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
     const save = (ids: Set<string>) => {
       lastLive.set(botId, new Set(ids));
       setLive({ botId, ids: new Set(ids) });
+      dispatch?.({ type: "setBotTerminalPanes", botId, panes: listedPanes(botId, ids), launched: sessionKey.split("\n") });
     };
     const read = () => void Promise.resolve().then(() => bridge.readBot?.(botId, { panesOnly: true })).then((snapshot) => {
       if (!alive || !snapshot?.panes) return;
@@ -541,7 +549,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
       save(next);
     });
     return () => { alive = false; clearInterval(poll); offOpened?.(); offClosed?.(); offExit?.(); };
-  }, [botId, enabled, watch]);
+  }, [botId, enabled, sessionKey, dispatch, watch]);
   useEffect(() => {
     if (window.ogb || !enabled) return;
     let alive = true;
@@ -552,6 +560,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
     const save = (ids: Set<string>) => {
       lastLive.set(botId, new Set(ids));
       setLive({ botId, ids: new Set(ids) });
+      dispatch?.({ type: "setBotTerminalPanes", botId, panes: listedPanes(botId, ids), launched: sessionKey.split("\n") });
     };
     const read = () => {
       if (document.visibilityState === "hidden") return;
@@ -572,15 +581,13 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
             rememberLabels(botId, body.panes);
             lastActivities.set(botId, paneActivities(body.panes));
             const open = body.panes.filter((p: { main?: boolean; exited?: boolean }) => !p.main && !p.exited);
-            const labels = open.filter((p: { script?: boolean }) => !p.script).map((p: { label?: string | null }) => p.label ?? "");
-            wrote.current = paneLabelsKey(labels);
-            dispatch?.({ type: "setBotTerminalPanes", botId, labels });
+            wrote.current = paneLabelsKey(open.map((p: { label?: string | null }) => p.label ?? ""));
             save(new Set(open.map((p: { sessionId: string }) => p.sessionId)));
             delay = 1000;
           },
           (cause) => {
             if (!alive || call !== latest) return;
-            if (/unknown terminal/i.test(serverWords(cause))) { wrote.current = paneLabelsKey([]); dispatch?.({ type: "setBotTerminalPanes", botId, labels: [] }); save(new Set()); delay = 1000; }
+            if (/unknown terminal/i.test(serverWords(cause))) { wrote.current = paneLabelsKey([]); save(new Set()); delay = 1000; }
             else retry();
           },
         ).finally(() => {
@@ -1080,7 +1087,7 @@ export function PinnedBanner({
 }
 
 const sameRooms = sameRows(["id", "threadId", "memberIds", "tasks"]);
-const CHAT_FIELDS = ["provisioning", "instances", "routineRuns", "acceptedSends", "pendingQueued", "config", "olderPatches", "snapshots", "focusMessage", "selectedId", "hydrated", "connected"] as const satisfies readonly (keyof AppState)[];
+const CHAT_FIELDS = ["provisioning", "instances", "routineRuns", "acceptedSends", "pendingQueued", "config", "olderPatches", "snapshots", "pagesAhead", "focusMessage", "selectedId", "hydrated", "connected"] as const satisfies readonly (keyof AppState)[];
 
 export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovered = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; chatCovered?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
@@ -1094,8 +1101,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     covered: !routineChatOnScreen(store),
     mascotMotion: store.mascotMotion?.botId === bot.id ? store.mascotMotion : null,
     turnHere: hydrationTurnThread(bot, store.groups) === bot.threadId,
-    terminals: Boolean(store.terminalThreads),
-    panes: store.terminalThreads?.[bot.threadId],
+    terminals: Boolean(store.terminalThreads && !store.terminalThreadsPartial || terminalPanesForBot(store.terminalThreads, bot)),
+    panes: terminalPanesForBot(store.terminalThreads, bot),
     titles: store.terminalPanes[bot.id],
   }), sameFields);
   const sidebarOnRight = useSidebarSide() === "right";
@@ -1199,12 +1206,12 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   // lastUserMessage, working dots) stays computed from the FULL list.
   const transcriptKey = `${bot.id}:${bot.threadId}`;
   // an old jump shows its own window; the live pages below keep taking arrivals
-  const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
+  const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots + state.pagesAhead, state.focusMessage);
   const shown = useMemo(() => (jump.messages ? chatSendOrder(jump.messages).messages : messages), [jump.messages, messages]);
   const runs = useMemo(() => paneWorkerRuns(messages, bot), [messages, bot.messages, bot.pageHead, bot.pageLines, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const labels = terminals ? panes?.map(pane => pane.label) : titles;
-  const observed = useLivePanes(bot.id, !preview && (runs.length > 0 || !!labels?.length), paneLabelsKey(labels), sessionKey, terminals ? undefined : dispatch, runs);
+  const observed = useLivePanes(bot.id, !preview && (runs.length > 0 || !!labels?.length), paneLabelsKey(labels), sessionKey, dispatch, runs);
   const livePanes = useMemo(() => terminals ? new Set(panes?.map(pane => pane.sessionId)) : observed, [terminals, panes, observed]);
   const activities = lastActivities.get(bot.id);
   const workers = useMemo(() => shownWorkers(runs, livePanes, activities), [runs, livePanes, activities]);
@@ -1360,7 +1367,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const editTakenLatest = useRef((_botId: string, _edited: Message | undefined) => {});
   editTakenLatest.current = (botId: string, edited: Message | undefined) => {
     if (botId !== bot.id || !edited) return;
-    closeJump();
+    jump.cancel();
     setBottomFollow(true);
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
     if (edited.parentId) {
@@ -1658,6 +1665,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     if (!content) return;
     const observer = new ResizeObserver(() => {
       pinBottom();
+      if (scrollRef.current) holdUnderStrip(scrollRef.current, !followRef.current);
       // rows settling above the reader move the scroll too; only the reader's own move can reach the end
       if (scrollRef.current) previousScrollTop.current = scrollRef.current.scrollTop;
       measure();
@@ -1755,7 +1763,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     if (el && el.scrollHeight > el.clientHeight) setBottomFollow(false);
   };
   const jumpToLatest = () => {
-    closeJump();
+    jump.cancel();
     setBottomFollow(true);
     cancelEarlier();
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
@@ -1984,17 +1992,21 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
         }}
         onTouchMove={(e) => {
           const y = e.touches[0]?.clientY ?? 0;
-          if (y > touchY.current + 4) reaching.current = true;
-          else {
-            advanceLater(y < touchY.current - 4);
+          const turn = y - touchY.current;
+          if (turn > 4) reaching.current = true;
+          else if (turn <= 0) {
+            advanceLater(turn < -4);
             resumeFollow(atEnd());
           }
+          // a slow finger's small steps add up before the mark moves along
+          if (Math.abs(turn) > 4) touchY.current = y;
         }}
         onTouchEnd={() => (reaching.current = false)}
         onTouchCancel={() => (reaching.current = false)}
         onScroll={(e) => {
           isBottomFollowScroll(e.nativeEvent);
-          if (!preview && keyLeavesBottom(e)) breakFollow();
+          const left = readerLeavesBottom(e);
+          if (!preview && (keyLeavesBottom(e) || left)) breakFollow();
           const el = scrollRef.current;
           if (!el) return;
           const scrollTop = el.scrollTop;
@@ -2095,7 +2107,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             </div>
           )}
           {queued.map((m, index) => (
-            <div key={m.id} className="contents" data-mid={m.id}>
+            <div key={m.sendId ?? m.id} className="contents" data-mid={m.id}>
               <Bubble
                 {...bubbleBot(bot)}
                 {...versionProps(bot.messages, m)}
@@ -2193,6 +2205,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
               hidden={hidden || preview}
               instanceId={shownEngine?.instanceId}
               windows={shownEngine?.rateLimits?.windows}
+              poolWindows={shownEngine?.rateLimits?.poolWindows}
+              model={shownModelSelection(bot).model}
               driverKind={shownEngine?.driverKind}
               observedAt={shownEngine?.rateLimits?.observedAt}
               onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}

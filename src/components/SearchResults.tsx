@@ -50,7 +50,8 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
     const store = readStore();
     if (store.selectedId === (hit.botId ?? hit.groupId)) onReselect?.();
     try {
-      if (await landOnSearchHit(hit, store, dispatch, q)) onLanded();
+      // the find bar looks for the whole search, which a line found by its words apart does not hold
+      if (await landOnSearchHit(hit, store, dispatch, hit.matches === 0 ? undefined : q)) onLanded();
     } catch (e) {
       dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }
@@ -93,7 +94,7 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
               </span>
               <span className={cn("mt-0.5 line-clamp-2 text-[12.5px] leading-snug", hit.role === "user" ? "text-ink" : "text-ink-secondary")}>
                 {hit.kind === "activity" && <Wrench size={11} className="mr-1 inline text-ink-secondary" />}
-                <Highlighted text={hit.snippet} query={q} />
+                <Highlighted text={hit.snippet} query={hit.snippet.toLowerCase().slice(hit.matchStart, hit.matchStart + hit.matchLength) || q} />
               </span>
               {!hit.onActivePath && (
                 <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-secondary">

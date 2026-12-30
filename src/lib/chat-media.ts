@@ -39,6 +39,12 @@ export function linkedFileSrc(threadId: string, filePath: string, row?: string):
   return `/api/threads/${encodeURIComponent(threadId)}/linked-file?path=${encodeURIComponent(filePath)}${row ? `&row=${encodeURIComponent(row)}` : ""}`;
 }
 
+/** The file the server opened for `path`: a link's text alone cannot tell a line number or a section from the end of a name. */
+export function openedPath(res: Response, path: string): string {
+  const opened = res.headers.get("x-file-path");
+  return opened ? decodeHref(opened) : path;
+}
+
 /** The same file from the owner's PC whose bot linked it. Only a tap may lead here, since every read asks that PC. */
 export const elsewhereSrc = (threadId: string, filePath: string, deviceId: string, row?: string): string => `${linkedFileSrc(threadId, filePath, row)}&elsewhere=${encodeURIComponent(deviceId)}`;
 
@@ -54,14 +60,8 @@ const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 export function localLinks(text: string): string[] {
   const paths: string[] = [];
   for (const match of spacedLinks(text).replace(CODE, "").matchAll(LINK)) {
-    let path = match[1] ?? match[2]!;
-    if (/^file:\/\//i.test(path)) {
-      try { path = decodeURIComponent(new URL(path).pathname).replace(/^\/([a-zA-Z]:)/, "$1"); } catch { continue; }
-    } else {
-      path = path.replace(/[#?].*$/, "");
-      try { path = decodeURIComponent(path); } catch { /* keep the raw target */ }
-    }
-    if (path.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(path)) paths.push(path);
+    const path = localFilePath(match[1] ?? match[2]);
+    if (path) paths.push(path);
   }
   return paths;
 }

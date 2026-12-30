@@ -15,6 +15,8 @@ let pcKey = "";
 let reading = 0;
 // The browser can restore a grant while the PC still has the old subscription muted.
 let samsungSync: "needed" | "saving" | undefined;
+/** The PC missed the newest choice. */
+let unsaved = false;
 /** Whether the subscription held here rings: "no" while it waits for the PC, so it goes once nobody wishes it; "unsure" when the PC's answer was lost, so it stays. */
 let rings: "yes" | "no" | "unsure" = "yes";
 
@@ -78,9 +80,12 @@ function fits(subscription: PushSubscription): boolean {
 
 /** For as long as Wink is open: the site's or the phone's own settings can change the permission too. */
 export function watchWebPush(): (() => void) | undefined {
+  // The worker also keeps the page and the offline page, for a phone without alerts and for a Safari tab, which has no push.
+  if (!window.ogb && window.isSecureContext && "serviceWorker" in navigator) void pushWorker().catch(() => {});
   if (!webPushSupported()) return;
   const off = new AbortController();
   document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && checkWebPush(), { signal: off.signal });
+  window.addEventListener("online", checkWebPush, { signal: off.signal });
   void navigator.permissions?.query({ name: "notifications" }).then((status) => status.addEventListener("change", checkWebPush, { signal: off.signal }), () => {});
   if (samsungApp()) {
     setPhoneAlerts({ permission: Notification.permission });
@@ -104,7 +109,7 @@ export async function checkWebPush(): Promise<void> {
     return;
   }
   setPhoneAlerts({ permission });
-  if (permission === "granted" && (samsungSync === "needed" || phoneAlerts().wishes.length) && telling !== roomAlertsOn()) void save().catch(() => {});
+  if (permission === "granted" && (samsungSync === "needed" || unsaved || phoneAlerts().wishes.length) && telling !== roomAlertsOn()) void save().catch(() => {});
   const state = await readWebPushState().catch(() => "off" as const);
   if (read === reading && permission === globalThis.Notification?.permission) setPhoneAlerts({ state });
 }
@@ -155,6 +160,7 @@ async function tellPc(off: boolean): Promise<void> {
     }
     signal.throwIfAborted();
     samsungSync = undefined;
+    unsaved = false;
     rings = "yes";
     if (!wished || Notification.permission !== "granted") return checkWebPush();
     setPhoneAlerts({ state: "on", wishes: [] });
@@ -166,7 +172,10 @@ async function tellPc(off: boolean): Promise<void> {
     if (wished && !wishes.length && state === "off" && rings !== "unsure") return save(true);
     if (signal.aborted) return newest;
     if (samsungSync) samsungSync = "needed";
-    if (!wished) throw cause;
+    if (!wished) {
+      unsaved = true;
+      throw cause;
+    }
     if (rings === "no") rings = "unsure";
     for (const who of wishes) if (who) setRoomAlerts(who, false);
     setPhoneAlerts({ wishes: [], failed: { cause, wishes } });

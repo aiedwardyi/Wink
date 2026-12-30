@@ -40,8 +40,8 @@ export function withAcceptedMessages(
 ): Message[] {
   if (!accepted.length && !pending.length) return messages;
   const seen = new Set(messages.flatMap((message) => [message.id, message.sendId, message.queueId]));
-  const waiting: (Omit<AcceptedSend, "kind"> & Pick<Message, "turnModel" | "pasted">)[] = [
-    ...pending.filter((entry) => !entry.sendId || !seen.has(entry.sendId)).map((entry) => ({ sendId: entry.queueId, text: entry.text, pasted: entry.pasted, turnModel: entry.turnModel, at: entry.at, replyToId: entry.replyToId, sendSeq: entry.sendSeq, sentAfterId: entry.sentAfterId })),
+  const waiting: (Omit<AcceptedSend, "kind"> & Pick<Message, "turnModel" | "pasted"> & { sentAs?: string })[] = [
+    ...pending.filter((entry) => !entry.sendId || !seen.has(entry.sendId)).map((entry) => ({ sendId: entry.queueId, sentAs: entry.sendId, text: entry.text, pasted: entry.pasted, turnModel: entry.turnModel, at: entry.at, replyToId: entry.replyToId, sendSeq: entry.sendSeq, sentAfterId: entry.sentAfterId })),
     ...accepted.filter((entry) => !pending.some((held) => held.sendId === entry.sendId)),
   ];
   const added: Message[] = [];
@@ -50,7 +50,8 @@ export function withAcceptedMessages(
     seen.add(entry.sendId);
     added.push({
       id: entry.sendId,
-      sendId: entry.sendId,
+      // the queue renames a line; the screen keeps the row it drew at send
+      sendId: entry.sentAs ?? entry.sendId,
       role: "user",
       kind: "text",
       text: entry.text,

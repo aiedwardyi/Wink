@@ -19,6 +19,8 @@ export type ComposerEnterEvent = {
 };
 
 export type ComposerImeState = {
+  /** The Ctrl or Cmd now down is left over from a paste. */
+  modUsed?: boolean;
   composing: boolean;
   justEnded: boolean;
   /** The composition that just ended committed Hangul. */
@@ -39,6 +41,15 @@ export function isImeKey(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
 }
 
+/** Whether the Ctrl or Cmd now down is left over from a paste: it must not turn the next Enter into Ctrl+Enter. After any other shortcut it still does. */
+export function modUsedAfter(event: Pick<ComposerEnterEvent, "key" | "code" | "ctrlKey" | "metaKey"> & { repeat?: boolean }, used: boolean): boolean {
+  // an IME names every key "Process", so the code counts too
+  const keys = `${event.key} ${event.code}`;
+  if (/\b(Control|Meta)/.test(keys)) return used && Boolean(event.repeat);
+  if (/\b(Shift|Alt|Enter|NumpadEnter)/.test(keys)) return used;
+  return Boolean(event.ctrlKey || event.metaKey) && /\b(v|KeyV)\b/i.test(keys);
+}
+
 export function composerEnterIntent(event: ComposerEnterEvent, ime: ComposerImeState): ComposerEnterIntent {
   if (!isComposerEnterKey(event)) return "none";
   if (event.shiftKey || (ime.touch && !event.ctrlKey && !event.metaKey)) return "newline";
@@ -52,7 +63,7 @@ export function composerEnterIntent(event: ComposerEnterEvent, ime: ComposerImeS
   if (ime.justEnded && !(ime.hangul && keyCode === 13)) return "none";
   // Stuck isComposing after commit: only a real Enter (keyCode 13) sends.
   // A missing keyCode is not 13, so do not take the send-through.
-  const send = event.ctrlKey || event.metaKey ? "send-after" : "send";
+  const send = (event.ctrlKey || event.metaKey) && !ime.modUsed ? "send-after" : "send";
   if (nativeComposing) return keyCode === 13 ? send : "none";
   return send;
 }

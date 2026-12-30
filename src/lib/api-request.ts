@@ -20,23 +20,24 @@ export function clientId(): string {
   return client;
 }
 
-const reads = new Set<AbortController>();
+const reads = new Map<AbortController, string>();
 
-/** A read from before the page slept may never answer, and a phone page has only six connections. Asking again frees the one it holds. */
-export function askReadsAgain(): void {
-  for (const press of presses.values()) press.lost = true; // nor may a press: made again, it goes out
-  for (const read of reads) read.abort();
+/** A read from before the page slept may never answer, and a phone page has only six connections. Asking again frees the one it holds.
+ * With a `path`, only the reads that start with it. */
+export function askReadsAgain(path = ""): void {
+  if (!path) for (const press of presses.values()) press.lost = true; // nor may a press: made again, it goes out
+  for (const [read, asked] of reads) if (asked.startsWith(path)) read.abort();
 }
 
 /** `ask` with a signal that askReadsAgain cuts; the caller only sees the answer of the last try. Writes go out once. */
-export async function repeatRead<T>(init: RequestInit | undefined, ask: (init?: RequestInit) => Promise<T>): Promise<T> {
+export async function repeatRead<T>(init: RequestInit | undefined, ask: (init?: RequestInit) => Promise<T>, path = ""): Promise<T> {
   if ((init?.method ?? "GET") !== "GET") return ask(init);
   const read = new AbortController();
   const stopped = init?.signal;
   const stop = () => read.abort(stopped?.reason);
   if (stopped?.aborted) stop();
   stopped?.addEventListener("abort", stop);
-  reads.add(read);
+  reads.set(read, path);
   const cut = () => read.signal.aborted && !stopped?.aborted;
   try {
     const answer = await ask({ ...init, signal: read.signal });
@@ -47,7 +48,7 @@ export async function repeatRead<T>(init: RequestInit | undefined, ask: (init?: 
     reads.delete(read);
     stopped?.removeEventListener("abort", stop);
   }
-  return repeatRead(init, ask);
+  return repeatRead(init, ask, path);
 }
 
 export async function fetchResponse(path: string, init?: RequestInit): Promise<Response> {
@@ -70,7 +71,7 @@ export async function responseBody(res: Response): Promise<any> {
 
 /** onResponse runs once the headers are in, while the body may still be arriving. */
 export function request(path: string, init?: RequestInit, onResponse?: () => void): Promise<any> {
-  return repeatRead(init, (each) => requestOnce(path, each, onResponse));
+  return repeatRead(init, (each) => requestOnce(path, each, onResponse), path);
 }
 
 interface Press { going: Promise<any>; lost?: true; again?: Promise<any>; body?: string; cancelled?: true }

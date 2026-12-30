@@ -1,4 +1,4 @@
-import { isLateNote, isNewReply, isReply, isShownMessage, readBoundary, type CountedMessage } from "./shown-message";
+import { isReply, isShownMessage, newReplies, readBoundary, type CountedMessage } from "./shown-message";
 import { isWakeCard } from "../../shared/routine-run";
 import { listedGroups } from "./sidebar-order";
 import type { Bot, Group, Message } from "../state/store-types";
@@ -31,15 +31,6 @@ export function collapsedUnreadCount(
     groups.filter((group) => group.id !== currentId),
     joined.filter((room) => `joined:${room.roomId}` !== currentId),
   );
-}
-
-/** New replies among these rows: each answer, and one for a turn that wrote only working notes. */
-function newReplies(rows: ReadonlyArray<CountedMessage & { replyTurnId?: string }>, places: number[]): number {
-  const replies = places.filter((at) => isReply(rows[at]!));
-  const answers = replies.filter((at) => isNewReply(rows[at]!));
-  const answered = new Set(answers.map((at) => rows[at]!.replyTurnId));
-  const noted = replies.filter((at) => !isNewReply(rows[at]!) && !answered.has(rows[at]!.replyTurnId) && !isLateNote(rows, at));
-  return answers.length + new Set(noted.map((at) => rows[at]!.replyTurnId)).size;
 }
 
 /** Older snapshots can claim an unread solely for a hidden wake. Keep other unread reasons intact. */

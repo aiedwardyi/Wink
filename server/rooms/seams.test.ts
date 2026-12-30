@@ -20,6 +20,7 @@ import { removeTestData } from "../testing/test-home.ts";
 import { turnCompletionDisposition } from "../task-recovery-flush.ts";
 import { viewTaskState } from "../task-view.ts";
 import { ownLineDeps } from "../testing/own-lines.ts";
+import { unreadWorkerPage } from "../worker-permissions.ts";
 
 const SERVER = join(import.meta.dirname, "..");
 const parse = (file: string) => {
@@ -97,8 +98,8 @@ describe("team rooms on the phone", () => {
     const listing = vi.fn((work: Promise<unknown>) => work);
     const deps = (relay: boolean) => ({
       relay, store, json, traceOpenBots: () => {}, startupTiming: { listing }, desktopRequest: (_req: unknown, relayed: boolean) => !relayed, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
-      MESSAGE_PAGE_MAX: 200, lateWorkerStatus: async () => {}, chatListPage: async () => null, usesRoomOrder,
-      publicBotRecord: (bot: unknown) => bot, messagePage: () => ({}), publicGroupState: (group: GroupRecord) => group,
+      MESSAGE_PAGE_MAX: 200, lateWorkerStatus: async () => {}, chatListPage: async () => null, unreadWorkerPage, usesRoomOrder,
+      publicBotRecord: (bot: unknown) => bot, messagePage: () => ({ messages: [] }), publicGroupState: (group: GroupRecord) => group,
       computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
       createdSections: [], liveTurnSteps: new Map(),
     });

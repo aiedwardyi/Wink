@@ -102,6 +102,17 @@ function unboundedPages(file, text) {
   return hits;
 }
 
+/** The named function around a read, or "top level". */
+function callerOf(read) {
+  for (let node = read.parent; node; node = node.parent) {
+    if (!ts.isFunctionLike(node)) continue;
+    if (ts.isConstructorDeclaration(node)) return "constructor";
+    const { name } = node.name ? node : ts.isPropertyAssignment(node.parent) || ts.isVariableDeclaration(node.parent) || ts.isPropertyDeclaration(node.parent) ? node.parent : node;
+    if (name) return name.getText();
+  }
+  return "top level";
+}
+
 export function wholeChatFinds(file, text) {
   if (!text.includes("messagesFor(") && !text.includes("activePath(")) return [];
   const source = parseSource(file, text);
@@ -112,7 +123,7 @@ export function wholeChatFinds(file, text) {
     let one = findsOne(node);
     // a variable's scope is the block its declaration stands in
     if (held) walk(held.parent.parent.parent, (use) => { one ||= ts.isIdentifier(use) && use !== held.name && use.text === held.name.text && findsOne(use); });
-    if (one) hits.push({ file, line: location(source, node.expression.name) });
+    if (one) hits.push({ file, line: location(source, node.expression.name), caller: callerOf(node) });
   });
   return hits;
 }
@@ -125,12 +136,15 @@ export function checkWholeChat(files = productFiles(), read = readSource, allowe
   for (const file of files) {
     const text = read(file);
     out.push(...unboundedPages(file, text));
-    const hits = wholeChatFinds(file, text);
-    const limit = allowed[file] ?? 0;
-    if (hits.length > limit) for (const hit of hits) {
-      out.push(`${hit.file}:${hit.line}: loads a whole chat to find one line (this file may hold ${limit}). By id: store.row(threadId, id). A card: store.optionRows(threadId).find(...). A routine run: store.routineRunRow. A handoff: store.mailRow. The newest that fits: store.findLast or store.findLastOnPath. Another key: give it to row_keys in server/message-db.ts`);
+    const finds = Object.groupBy(wholeChatFinds(file, text), ({ caller }) => caller);
+    for (const caller of new Set([...Object.keys(finds), ...Object.keys(allowed[file] ?? {})])) {
+      const hits = finds[caller] ?? [];
+      const limit = allowed[file]?.[caller] ?? 0;
+      if (hits.length > limit) for (const hit of hits) {
+        out.push(`${hit.file}:${hit.line}: loads a whole chat to find one line (${caller} may hold ${limit}). By id: store.row(threadId, id). A card: store.optionRows(threadId).find(...). A routine run: store.routineRunRow. A handoff: store.mailRow. The newest that fits: store.findLast or store.findLastOnPath. Another key: give it to row_keys in server/message-db.ts`);
+      }
+      if (hits.length < limit) out.push(`${file}: whole-chat-finds.json allows ${caller} ${limit} but it has ${hits.length}; run node scripts/check-whole-chat.mjs --lower`);
     }
-    if (hits.length < limit) out.push(`${file}: whole-chat-finds.json allows ${limit} but the file has ${hits.length}; run node scripts/check-whole-chat.mjs --lower`);
   }
   return out;
 }
@@ -140,8 +154,9 @@ function lower() {
   const allowed = readAllowed();
   const next = {};
   for (const file of productFiles()) {
-    const count = Math.min(allowed[file] ?? 0, wholeChatFinds(file, readSource(file)).length);
-    if (count) next[file] = count;
+    const finds = Object.groupBy(wholeChatFinds(file, readSource(file)), ({ caller }) => caller);
+    const callers = Object.entries(allowed[file] ?? {}).flatMap(([caller, limit]) => (finds[caller] ? [[caller, Math.min(limit, finds[caller].length)]] : []));
+    if (callers.length) next[file] = Object.fromEntries(callers);
   }
   writeFileSync(allowedUrl, `${JSON.stringify(next, null, 2)}\n`);
 }

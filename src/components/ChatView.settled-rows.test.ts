@@ -8,9 +8,10 @@ const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(([, selector, body])
 const declaring = (property: string) => rules.filter((rule) => new RegExp(`(^|;|\\s)${property}:`).test(rule.body));
 
 describe("settled transcript rows", () => {
-  it("skips settled rows outside compact tails and landing", () => {
+  it("skips settled rows outside Safari, compact tails and landing", () => {
     expect(declaring("content-visibility").map((rule) => rule.selector)).toEqual([
       "[data-orbit-transcript] [data-settled] > *",
+      "@supports (hanging-punctuation: first)",
       "[data-orbit-transcript][data-compact-transcript] [data-settled] > *",
       "[data-orbit-transcript] [data-settled][data-landing] > *",
     ]);

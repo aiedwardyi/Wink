@@ -4,7 +4,7 @@ import { useI18n, type Translate } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/shortcuts";
 import { usageAccount } from "@/lib/accounts";
 import { planMeterWindows, windowKind } from "@/lib/usage";
-import { windowExpired } from "../../shared/usage-limits.ts";
+import { modelWindows, windowExpired } from "../../shared/usage-limits.ts";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine, UsageBoardWindow } from "@/lib/usage-board";
 import { Presence } from "@/lib/use-presence";
 import { useUsageBoard } from "@/lib/use-usage-board";
@@ -18,6 +18,10 @@ import { trackButton, trackScreen } from "@/lib/usage-stats";
 
 type ChatPlanMetersProps = {
   windows: RateLimitWindow[] | undefined;
+  /** A split plan's pools; the chat's model says which one the line shows. */
+  poolWindows?: RateLimitWindow[];
+  /** The chat's model; without it the engine's default. */
+  model?: string;
   driverKind?: string;
   observedAt?: string;
   /** The chat's shown engine instance; without it the line shows today's values and opens Usage directly. */
@@ -32,15 +36,17 @@ type ChatPlanMetersProps = {
 
 export type MeterTarget = { engine: UsageBoardEngine; account: UsageBoardAccount };
 
-/** The board row a chat's quota belongs to: its engine's Main, or where a draining Main is moving. Joined by id only. */
-export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[], instanceId: string | undefined, status: ReturnType<typeof useUsageBoard>["status"]): MeterTarget | null {
+/** The board row a chat's quota belongs to: the account answering it now (`identity` starts with its bot and task), else its engine's Main, or where a draining Main is moving. Joined by id only. */
+export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[], instanceId: string | undefined, status: ReturnType<typeof useUsageBoard>["status"], identity = ""): MeterTarget | null {
   if (!board || !instanceId) return null;
   const shown = usageAccount(instances, instanceId) ?? instances.find((instance) => instance.instanceId === instanceId);
   const base = shown?.accountOf ?? shown?.instanceId ?? instanceId;
   const engine = board.engines.find((each) => each.base === base || each.accounts.some((account) => account.id === base));
   if (!engine) return null;
   const draining = instances.find((instance) => instance.instanceId === engine.mainId)?.drain;
-  const id = draining && draining.phase !== "failed" ? usageAccount(instances, engine.mainId)?.instanceId ?? engine.mainId : engine.mainId;
+  const answering = engine.accounts.find((account) => account.bots.some(({ botId, busy, threads }) => busy
+    && threads?.some((threadId) => identity.startsWith(`${botId}:${threadId}:`))));
+  const id = answering ? answering.id : draining && draining.phase !== "failed" ? usageAccount(instances, engine.mainId)?.instanceId ?? engine.mainId : engine.mainId;
   if (status !== "ready" && id !== shown?.instanceId) return null;
   const account = engine.accounts.find((each) => each.id === id);
   return account ? { engine, account } : null;
@@ -53,9 +59,9 @@ const offKey = (target: MeterTarget | null | undefined, keyMode = false) => targ
 
 const liveWindows = (windows: UsageBoardWindow[], now: number) => windows.filter((window) => !windowExpired(window.resetsAt, now));
 
-/** The windows a usage line shows: the board row's live ones, else today's instance report. */
-export function meterWindows(target: MeterTarget | null, windows: RateLimitWindow[] | undefined, now: number) {
-  return target ? liveWindows(target.account.windows, now) : todayWindows(windows, now);
+/** The windows a usage line shows: the board row's live ones for the model, else today's instance report. */
+export function meterWindows(target: MeterTarget | null, windows: RateLimitWindow[] | undefined, now: number, model: string) {
+  return target ? liveWindows(modelWindows(target.account, model) ?? [], now) : todayWindows(windows, now);
 }
 
 function todayWindows(windows: RateLimitWindow[] | undefined, now: number): UsageBoardWindow[] {
@@ -108,18 +114,20 @@ function TodayMeter({ windows, now, onOpenUsage }: ChatPlanMetersProps) {
   return <MeterLine windows={windows} now={now} onOpen={onOpenUsage} />;
 }
 
-function BoardMeter({ windows, instanceId, identity = instanceId, hidden, now, onOpenUsage }: ChatPlanMetersProps & { instanceId: string }) {
+function BoardMeter({ windows: reported, poolWindows, model: chosen, instanceId, identity = instanceId, hidden, now, onOpenUsage }: ChatPlanMetersProps & { instanceId: string }) {
   const { state } = useStore(["instances", "config"]);
+  const model = chosen ?? state.instances.find((instance) => instance.instanceId === instanceId)?.models?.default ?? "";
+  const windows = reported && modelWindows({ windows: reported, poolWindows }, model);
   const board = useUsageBoard();
-  const target = meterTarget(board.board, state.instances, instanceId, board.status);
+  const target = meterTarget(board.board, state.instances, instanceId, board.status, identity);
   const at = now ?? Date.now();
   const keyMode = target?.engine.engine === "gemini" && state.config?.gemini?.chatAuth === "key";
-  if (meterWindows(target, windows, at).length === 0 && !offKey(target)) return null;
-  return <MeterLine windows={windows} now={now} onOpen={onOpenUsage} identity={identity} hidden={hidden} target={target} board={board} keyMode={keyMode} />;
+  if (meterWindows(target, windows, at, model).length === 0 && !offKey(target)) return null;
+  return <MeterLine windows={windows} model={model} now={now} onOpen={onOpenUsage} identity={identity} hidden={hidden} target={target} board={board} keyMode={keyMode} />;
 }
 
-function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board, keyMode }: {
-  windows: RateLimitWindow[] | undefined; now?: number; onOpen: () => void; identity?: string; hidden?: boolean;
+function MeterLine({ windows, model = "", now, onOpen, identity = "", hidden, target, board, keyMode }: {
+  windows: RateLimitWindow[] | undefined; model?: string; now?: number; onOpen: () => void; identity?: string; hidden?: boolean;
   target?: MeterTarget | null; board?: ReturnType<typeof useUsageBoard>; keyMode?: boolean;
 }) {
   const { t } = useI18n();
@@ -127,7 +135,7 @@ function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board,
   const clock = now ?? tick;
   const button = useRef<HTMLButtonElement>(null);
   const off = offKey(target, keyMode);
-  const shown = meterWindows(target ?? null, windows, clock);
+  const shown = meterWindows(target ?? null, windows, clock, model);
   const quick = Boolean(!hidden && target && board?.board && (shown.length > 0 || off));
   const [open, setOpen] = useQuickToggle(quick, identity);
   if (shown.length === 0 && !off) return null;

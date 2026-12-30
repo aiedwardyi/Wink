@@ -117,7 +117,7 @@ import {
   roomLineTaker,
 } from "@/lib/composer-busy";
 import { composerIsBusy, waitingAccepted, withAcceptedMessages } from "@/lib/send-accept";
-import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
+import { composerEnterIntent, isComposerEnterKey, isHangul, modUsedAfter } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight, followCaret } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerIfAllowed, focusComposerOnActivation, focusComposerOnSend } from "@/lib/focus-composer";
@@ -686,6 +686,7 @@ export function Composer({
 
   // An Enter or Escape still down from a correction must not send this box's draft too, or drop its reply.
   const keyedHere = useRef(new Set<string>());
+  const modUsed = useRef(false);
   const compositionEndedAtRef = useRef(0);
   const compositionHangulRef = useRef(false);
   // what was typed before the mic went on — partials append after it
@@ -1946,6 +1947,7 @@ export function Composer({
           }}
           onBlur={() => {
             keyedHere.current.clear();
+            modUsed.current = false;
             prepared.current = null;
             composingRef.current = false;
             compositionEndedAtRef.current = 0;
@@ -1953,6 +1955,7 @@ export function Composer({
           onFocus={requestBotPrewarm}
           onKeyDown={(e) => {
             const key = isComposerEnterKey(e) ? "Enter" : e.key;
+            modUsed.current = modUsedAfter(e, modUsed.current);
             if (!e.repeat) keyedHere.current.add(key);
             else if ((key === "Enter" || key === "Escape") && !keyedHere.current.has(key)) return e.preventDefault();
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey && !e.altKey && undoPasteDisplay()) {
@@ -1967,7 +1970,7 @@ export function Composer({
                 return;
               }
               const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50, hangul: compositionHangulRef.current };
-              if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
+              if ((isComposerEnterKey(e) && (modUsed.current || (!e.ctrlKey && !e.metaKey)) && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
                 e.preventDefault();
                 pickMention(candidates[highlight]);
                 return;
@@ -1990,6 +1993,7 @@ export function Composer({
               justEnded: Date.now() - compositionEndedAtRef.current < 50,
               hangul: compositionHangulRef.current,
               touch: window.matchMedia?.("(pointer: coarse)").matches,
+              modUsed: modUsed.current,
             });
             if (enter === "send" || enter === "send-after") {
               e.preventDefault();

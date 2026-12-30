@@ -560,10 +560,13 @@ function finishedNoteText(screenText) {
 
 function exitNoteText(screenText, exitCode) {
   const tail = maskMailboxGrants(screenText).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-STALL_TAIL_LINES).join("\n");
-  const text = `EXITED: pane shell ended with code ${exitCode} (0x${(exitCode >>> 0).toString(16).toUpperCase()}) before a report. terminal_read the pane list, then respawn or tell the user.`;
+  const text = exitCode === null
+    ? "EXITED: pane was closed by hand before a report."
+    : `EXITED: pane shell ended with code ${exitCode} (0x${(exitCode >>> 0).toString(16).toUpperCase()}) before a report. terminal_read the pane list, then respawn or tell the user.`;
   return tail ? `${text} Last lines:\n${tail}` : text;
 }
 
+import { memoryReader } from "./available-memory.mjs";
 import { helperLine } from "./helper-runner.mjs";
 
 function commandHash(command) {
@@ -790,7 +793,8 @@ function paneLabel(value) {
   return value.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, LABEL_LIMIT) || undefined;
 }
 
-export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = () => null, mailbox = async () => null, loadPty = () => ({ spawn: (shell, args, options) => spawnTerminalPty(require.resolve("node-pty"), shell, args, options) }), env = process.env, platform = process.platform, readyTimeoutMs = terminalReadyTimeoutMs(platform), activityCoalesceMs = TERMINAL_ACTIVITY_COALESCE_MS, attentionCooldownMs = TERMINAL_ACTIVITY_ACK_COOLDOWN_MS, stallMs = TERMINAL_STALL_MS, stallCheckMs = STALL_CHECK_MS, prestartIdleMs = PRESTART_IDLE_MS, notePane = postPaneNote, now = () => Date.now(), freeMemory = () => os.freemem(), setPriority = os.setPriority, priorityHelper = null, log = () => {}, paneRuns = null, paneCleanup = null, scratchRoot = null, processes = null, botNames = async () => ({}), snag = () => {}, workerLaunch = null, workerAccountsEnabled = true, sessionBridge = () => null, remote = null, hostPty = null, closesFinished = false }) {
+export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = () => null, mailbox = async () => null, loadPty = () => ({ spawn: (shell, args, options) => spawnTerminalPty(require.resolve("node-pty"), shell, args, options) }), env = process.env, platform = process.platform, readyTimeoutMs = terminalReadyTimeoutMs(platform), activityCoalesceMs = TERMINAL_ACTIVITY_COALESCE_MS, attentionCooldownMs = TERMINAL_ACTIVITY_ACK_COOLDOWN_MS, stallMs = TERMINAL_STALL_MS, stallCheckMs = STALL_CHECK_MS, prestartIdleMs = PRESTART_IDLE_MS, notePane = postPaneNote, now = () => Date.now(), freeMemory: rawFree, vmStat, setPriority = os.setPriority, priorityHelper = null, log = () => {}, paneRuns = null, paneCleanup = null, scratchRoot = null, processes = null, botNames = async () => ({}), snag = () => {}, workerLaunch = null, workerAccountsEnabled = true, sessionBridge = () => null, remote = null, hostPty = null, closesFinished = false }) {
+  const freeMemory = memoryReader(rawFree, { platform, vmStat });
   const sessions = new Map();
   const mapEvents = createMapEvents();
   const watchedOwners = new WeakSet();
@@ -827,8 +831,18 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (left) left.viewedAt = now();
     watched = id;
   };
-  // Panes that exited on their own with notes still to post; reclaiming them keeps the notes, a close drops them.
+  // A late report can still cancel an exit note after the pane is gone.
   const exitNotes = new Set();
+  const queueExit = (session, code) => {
+    const failed = code && session.shellExecuting;
+    // An earlier line of the same paste can still be waiting to report success.
+    if (failed) session.finished = session.finished.filter((note) => note.paste !== session.runningCommand?.paste);
+    if (!session.botPane || !session.mail || session.autoNote || (session.finished.length && !failed)
+      || (session.reportAt && session.reportAt >= session.stallArmedAt)) return;
+    const text = code === 0 ? finishedNoteText(session.screen.text()) : exitNoteText(session.screen.text(), code);
+    session.exitNote = { text, tries: 0, retryAt: 0 };
+    exitNotes.add(session);
+  };
   const rememberClosedPane = (botId, sessionId) => {
     const list = closedBotPanes.get(botId) ?? [];
     list.push(sessionId);
@@ -1374,6 +1388,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     return folder.source === "project" ? cwd : undefined;
   };
   const retire = async (session, forceKill = false, keepNotes = false) => {
+    if (session.byHand && session.exitCode === null && !disposed && !deletedBots.has(session.botId)) {
+      if (!session.retired && session.worker) queueExit(session, null);
+      if (session.autoNote || session.finished.length) exitNotes.add(session);
+      keepNotes ||= exitNotes.has(session);
+    }
     if (!keepNotes) exitNotes.delete(session);
     if (session.retired && session.stopPromise) return session.stopPromise;
     const wasRetired = session.retired;
@@ -1473,17 +1492,22 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     session.leftovers = snapshot;
     return snapshot;
   };
-  const closePane = (session) => {
+  const closePane = (session, keepNotes = false) => {
     session.closing = true;
-    return retire(session, true);
+    return retire(session, true, keepNotes);
   };
   const recordClose = (session) => {
-    if (session.pty.hosted?.() && session.pty.exited && paneRuns?.requestClose) {
-      if (!paneRuns.requestClose(session.id)) throw new Error("Could not save the worker pane closure");
-      void session.pty.exited.then(() => {
-        if (!session.pty.released?.()) paneRuns.closed(session.id);
-      });
-    } else if (paneRuns?.closed(session.id) === false) throw new Error("Could not save the worker pane closure");
+    try {
+      if (session.pty.hosted?.() && session.pty.exited && paneRuns?.requestClose) {
+        if (!paneRuns.requestClose(session.id)) throw new Error("Could not save the worker pane closure");
+        void session.pty.exited.then(() => {
+          if (!session.pty.released?.()) paneRuns.closed(session.id);
+        });
+      } else if (paneRuns?.closed(session.id) === false) throw new Error("Could not save the worker pane closure");
+    } catch (error) {
+      session.byHand = false;
+      throw error;
+    }
   };
   const retireQuietly = (session, forceKill = false, keepNotes = false) => {
     void retire(session, forceKill, keepNotes).catch(() => {});
@@ -1568,13 +1592,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.exitedAt = now();
       session.shareActivity?.({ state: "ended", at: session.exitedAt, open: false });
       paneCleanup?.exited?.(session);
-      if (session.botPane && session.mail && (exitCode !== 0 || session.worker) && !session.autoNote && !session.finished.length
-        && !(session.reportAt && session.reportAt >= session.stallArmedAt)) {
-        const text = exitCode === 0 ? finishedNoteText(session.screen.text()) : exitNoteText(session.screen.text(), exitCode);
-        session.exitNote = { text, tries: 0, retryAt: 0 };
-      }
+      if (exitCode !== 0 || session.worker || session.runningCommand?.resumed) queueExit(session, exitCode);
     }
-    if (session.autoNote || session.finished.length || session.exitNote) exitNotes.add(session);
+    if (session.autoNote || session.finished.length) exitNotes.add(session);
     clearActivityTimer(session);
     session.activityArmed = false;
     reportAttention(session, exitCode === 0 ? "exit" : "error");
@@ -1891,10 +1911,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         if (value === "False") log("worker priority job unavailable");
         return;
       }
-      // A Unix shell's start mark carries no hash: it matches no command Wink typed.
+      // A Unix shell's start mark carries no hash: at the prompt it stands for the line Wink just typed.
       if (kind === "C" && (value === "" || /^[A-Za-z0-9+/]{43}=$/.test(value))) {
         session.marked = true;
         session.everStarted = true;
+        const typed = session.awaitingStart;
         session.awaitingStart = false;
         session.shellExecuting = true;
         if (!session.adopting) {
@@ -1904,18 +1925,20 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.shellAt = now();
         session.shareActivity?.({ state: "working", at: session.shellAt });
         // Input consumed by a program never reaches the shell's reader.
-        const index = session.commandInputs.findIndex((command) => command.hash === value);
+        const index = value ? session.commandInputs.findIndex((command) => command.hash === value) : typed ? session.commandInputs.length - 1 : -1;
         session.runningCommand = index !== -1 ? session.commandInputs.splice(0, index + 1).at(-1) : null;
+        // The next line of a paste starts with no Enter of its own, so the end before it was not the end of the paste.
+        if (!value && !typed && session.finished.at(-1)?.paste?.lines > 1) session.runningCommand = { paste: session.finished.pop().paste, resumed: true };
         if (session.commandUserInput) session.runningCommand = null;
         session.commandUserInput = false;
         // Typed ahead, or before the shell was up: only its mark tells what it started.
-        if (value !== session.promptHash) session.runningCommand?.start();
+        if (value && value !== session.promptHash) session.runningCommand?.start();
         return;
       }
       if (kind !== "D" || !/^\d+$/.test(value)) return;
       session.marked = true;
-      // A shell without PSReadLine gives a first prompt and a returning prompt, but no start mark.
-      if (session.hostStart && (session.shellExecuting || session.historyId !== null)) session.hostStart = null;
+      // A shell without PSReadLine gives a first prompt and a returning prompt, but no start mark. With it, a line longer than the screen brings the same prompt again.
+      if (session.hostStart && (session.shellExecuting || (session.historyId !== null && value !== session.historyId))) session.hostStart = null;
       if (session.shellExecuting) {
         session.program = {};
         session.worker = false;
@@ -1929,7 +1952,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       }
       session.shellExecuting = false;
       const command = session.runningCommand;
-      if (session.historyId !== null && value !== session.historyId && command && !command.reported) session.finished.push({ text: null, tries: 0, retryAt: 0 });
+      if (session.historyId !== null && value !== session.historyId && command && !command.reported) session.finished.push({ paste: command.paste, text: null, tries: 0, retryAt: 0 });
       session.historyId = value;
       session.runningCommand = null;
       session.commandInput = "";
@@ -1939,11 +1962,15 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     session.generation = moved?.generation ?? (generations.get(key) ?? 0) + 1;
     if (botPane && workerLaunch) {
       let shared = { state: "working", at: 0 };
+      const share = () => {
+        const sent = shared;
+        void workerLaunch({ mode: "pane", paneId: id, botId: session.botId, activity: sent }).then(() => { if (sent === shared) session.shareAgain = null; }, () => { session.shareAgain = share; });
+      };
       session.shareActivity = (activity) => {
         // The end of a turn was already shared, so its pane's close has to pass as the same state.
         if (shared.open === false || activity.at < shared.at || (activity.open !== false && shared.state === activity.state && (shared.recorded || !activity.recorded)) || session.adopting) return;
         shared = activity;
-        void workerLaunch({ mode: "pane", paneId: id, botId: session.botId, activity }).catch(() => {});
+        share();
       };
     }
     if (workerSession) workerSession.run.generation = session.generation;
@@ -2040,8 +2067,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     session.commandInput = commands.pop().slice(-INPUT_ECHO_LIMIT);
     // An Enter sent apart from its line still launches what the line typed.
     const submitted = commands.join("\r");
+    const paste = { lines: commands.filter((command) => command.trim()).length };
     for (const command of commands) {
-      if (command.trim()) session.commandInputs.push({ hash: commandHash(command), reported: false, start: () => { promptStarts(session, launch ?? command, command, worker); recordRun(session); } });
+      if (command.trim()) session.commandInputs.push({ paste, hash: commandHash(command), reported: false, start: () => { promptStarts(session, launch ?? command, command, worker); recordRun(session); } });
     }
     // only a command the user typed arms their alert
     if (submit) {
@@ -2508,6 +2536,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     },
     /** Names the panes that may still run, so the server can end the rows of every other one. */
     async shareOpen() {
+      for (const session of sessions.values()) session.shareAgain?.();
       const open = [...sessions.values()].filter(livePane).map((session) => session.id);
       await workerLaunch?.({ mode: "panes", at: now(), open: [...open, ...(paneRuns?.unsettled() ?? [])] }).catch(() => {});
     },
@@ -2659,6 +2688,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const session = botSessions(botId).find((candidate) => candidate.id === sessionId);
       const started = session?.workerSession?.activity?.started;
       if (kind === "auto" && (session?.waits || session?.cardAt && (started < session.cardAt || identity?.sentAt < started))) return true;
+      // A pane can already be closed when its report arrives.
+      if (kind === "report") for (const left of exitNotes) if (left.id === sessionId && left.botId === botId) Object.assign(left, { finished: [], exitNote: null, autoNote: null });
       if (session && kind === "report") {
         session.reportAt = now();
         session.doneReported = /^\s*(?:DONE|FAIL)\b/.test(text ?? "");
@@ -2938,10 +2969,16 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       return { sessionId: result.id, generation: result.generation };
     },
     close(event, id, keep = false) {
+      const closingTab = sessions.get(id);
+      if (closingTab?.botPane && !closingTab.retired && event.sender === paneOwner()) {
+        authorize(event);
+        closingTab.byHand = !keep;
+      }
       const session = owned(event, id);
       if (!session.botPane) throw new Error("Only bot terminals can be closed");
       recordClose(session);
-      return closePane(session).then(() => { void paneCleanup?.closed(session, keep); });
+      // The person closed it, so its bot still has to hear how it ended.
+      return closePane(session, true).then(() => { void paneCleanup?.closed(session, keep); });
     },
     /** Takes back a pane the worker host kept through a quit, under its old id. `pty` must not have handed on any output yet. */
     adoptPane(run, pane, { pty, replayed }, mail = null) {

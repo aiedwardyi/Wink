@@ -22,6 +22,8 @@ export class EarlySpeech {
   private quiet = PAUSE_FRAMES;
   private peaks: number[] = [];
   private playedUntil = 0;
+  private loudFrames = 0;
+  private finishing = false;
   private done = false;
 
   static hold(ctx: AudioContext, stream: MediaStream, sender: RTCRtpSender | undefined) {
@@ -64,6 +66,7 @@ export class EarlySpeech {
     const peak = frame.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
     this.peaks = [...this.peaks.slice(1 - STEADY_FRAMES), peak];
     if (peak > LOUD) {
+      this.loudFrames++;
       this.frames.push(...this.lead, frame);
       this.lead = [];
       this.quiet = 0;
@@ -74,8 +77,11 @@ export class EarlySpeech {
       this.lead.push(frame);
       if (this.lead.length > LEAD_FRAMES) this.lead.shift();
     }
-    if (this.line) this.play();
+    if (this.line) this.play(this.finishing);
   }
+
+  /** Words are held, not a click: one loud frame is the tap on End. */
+  get talked() { return !this.done && this.loudFrames > 1; }
 
   /** The session started. */
   open() {
@@ -125,8 +131,13 @@ export class EarlySpeech {
     return Math.max(0, this.playedUntil - this.ctx.currentTime) * 1000;
   }
 
+  /** How long it has been out, in ms. */
+  get since() { return this.line ? Math.max(0, this.ctx.currentTime - this.playedUntil) * 1000 : Infinity; }
+
   /** The caller pressed End. What was said is still on its way. */
   finish() {
+    // Its last frames can land after this, and no more come to fill a batch.
+    this.finishing = true;
     if (this.line) this.play(true);
     this.source.disconnect();
   }

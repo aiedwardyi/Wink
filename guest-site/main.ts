@@ -1,5 +1,5 @@
-// getwink.dev/<name>#<code>: asks the relay which PC the link leads to and hands over to that PC's own guest page.
-import { isLinkName, LINK_CODE_RE } from "../shared/link-name";
+// getwink.dev/<name>-<code>: asks the relay which PC the link leads to and hands over to that PC's own guest page.
+import { readShortLink } from "../shared/link-name";
 import { VISITOR_PAGE } from "../shared/visitors";
 import { BUSY_MS, pause, type Wait } from "../src/guest/door";
 import { followTheme } from "../src/guest/seat";
@@ -88,10 +88,10 @@ async function run(name: string, code: string) {
 document.documentElement.lang = locale;
 followTheme();
 window.addEventListener("hashchange", () => location.reload());
-const name = location.pathname.replace(/^\/|\/$/g, "");
-const code = location.hash.slice(1);
+// A PC on 1.0.360 writes a # before the code.
+const link = readShortLink(location.pathname.replace(/\/$/, "") + location.hash.replace("#", "-")) ?? readShortLink(location.pathname);
 // No foreign page may put ours in a frame of its own.
 if (window.top === window) {
-  if (isLinkName(name) && LINK_CODE_RE.test(code)) void run(name, code);
+  if (link) void run(link.name, link.code);
   else finish(say("halfLink"));
 }

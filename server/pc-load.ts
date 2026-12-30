@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
+import { memoryReader, type MemorySource } from "../electron/available-memory.mjs";
 import { fullEntry, hostRefusal, remoteHost, remoteSshArgs } from "../electron/terminal-remote.mjs";
 import { PC_LOAD_MS, PC_LOAD_STALE_MS } from "../shared/pc-load.ts";
 import { writeFileAtomic } from "./atomic.ts";
@@ -102,7 +103,7 @@ export function createPcLoadReceipts(dataDir: string) {
   };
 }
 
-type OsCounters = { cpus: typeof cpus; freemem: typeof freemem; totalmem: typeof totalmem };
+type OsCounters = { cpus: typeof cpus; freemem?: typeof freemem; totalmem: typeof totalmem; memory?: MemorySource };
 
 function cpuDelta(previous: ReturnType<typeof cpus>, current: ReturnType<typeof cpus>) {
   if (previous.length !== current.length) return undefined;
@@ -123,7 +124,8 @@ function cpuDelta(previous: ReturnType<typeof cpus>, current: ReturnType<typeof 
 }
 
 /** CPU is the share of busy time across all cores since the last sample. */
-export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }, now: () => number = Date.now, monotonicNow = () => performance.now()) {
+export function createPcLoadSampler(os: OsCounters = { cpus, totalmem }, now: () => number = Date.now, monotonicNow = () => performance.now()) {
+  const free = memoryReader(os.freemem, os.memory);
   let last = os.cpus();
   let lastAt = now();
   let latest: PcLoadSample | undefined;
@@ -150,7 +152,7 @@ export function createPcLoadSampler(os: OsCounters = { cpus, freemem, totalmem }
       const total = Math.max(1, Math.round(os.totalmem()));
       latest = {
         cpu: Math.round((100 * delta.busy) / spent),
-        memUsed: Math.min(total, Math.max(0, Math.round(total - os.freemem()))),
+        memUsed: Math.min(total, Math.max(0, Math.round(total - free()))),
         memTotal: total,
         at, session, seq: ++seq,
       };

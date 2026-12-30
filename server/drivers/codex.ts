@@ -22,6 +22,7 @@ import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput, wholeAsk } from "../auto-approve.ts";
 import { inputDigest } from "../repeat-detector.ts";
 import { ANSWER_NOW } from "../send-deliver.ts";
+import { replayItemText } from "../turn-context.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
@@ -1503,14 +1504,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const history = lines.map((line) => line.text).join("\n");
           const prefix = before ? before + "\n\n" + history : history;
           if (!prompt.startsWith(prefix)) throw new Error("The conversation changed during handoff");
+          const said = lines.map(({ role, text }) => ({ role, text: replayItemText(text) }));
           try {
             await request("thread/inject_items", {
               threadId: codexThreadId,
-              items: lines.map(({ role, text }) => ({
+              items: said.map(({ role, text }) => ({
                 type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }],
               })),
             });
-            trace?.delivered("native-history", () => ({ history: lines.map((line) => line.text).join("") }));
+            trace?.delivered("native-history", () => ({ history: said.map((line) => line.text).join("") }));
             const tail = prompt.slice(prefix.length);
             prompt = before + (before ? tail : tail.replace(/^\n\n/, ""));
           } catch (error) {

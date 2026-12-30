@@ -1241,6 +1241,333 @@ describe("OpenAI End", () => {
   });
 });
 
+describe("End before the call is connected", () => {
+  /** Calls on one page, each with its own line and microphone. The sound clock follows the test's. */
+  function page(fallBack?: () => boolean, ring?: { line: string; spoken: boolean }) {
+    const r = rig(undefined, true);
+    const ports: { onmessage?: (event: { data: ArrayBuffer }) => void }[] = [];
+    vi.stubGlobal("AudioWorkletNode", class { port = {}; constructor() { ports.push(this.port); } disconnect() {} });
+    const made: ReturnType<typeof line>[] = [];
+    const line = () => {
+      const sent: string[] = [];
+      const channel = { ...r.channel, sent, onmessage: vi.fn<(e: { data: string }) => void>(), onclose: vi.fn(), close: vi.fn() };
+      channel.send = (data: string) => sent.push(JSON.parse(data).type);
+      const sender = { replaceTrack: vi.fn(async (_track: MediaStreamTrack | string | null) => {}) };
+      return { channel, sender, rtc: { ...r.rtc, addTrack: () => sender, createDataChannel: () => channel, setRemoteDescription: vi.fn(), close: vi.fn(), onconnectionstatechange: vi.fn(), connectionState: "new" } };
+    };
+    vi.stubGlobal("RTCPeerConnection", class { constructor() { const next = line(); made.push(next); return next.rtc; } });
+    const place = async () => {
+      let played = 0, lag = 0, stoppedAt: number | undefined;
+      const track = { ...r.track, stop: vi.fn() };
+      r.getUserMedia.mockResolvedValueOnce({ getTracks: () => [track], getAudioTracks: () => [track] });
+      const ctx = {
+        ...r.ctx, close: vi.fn(async () => {}), get currentTime() { return ((stoppedAt ?? performance.now()) - lag) / 1000; },
+        audioWorklet: { addModule: async () => {} },
+        createMediaStreamSource: () => ({ connect: vi.fn(), disconnect: vi.fn() }),
+        createMediaStreamDestination: () => ({ stream: { getAudioTracks: () => ["held words"] } }),
+        createBuffer: (_: number, length: number, rate: number) => ({ duration: length / rate, length, getChannelData: () => new Float32Array(length) }),
+        createBufferSource: () => {
+          const player = { buffer: { length: 0 }, playbackRate: { value: 1 }, connect: vi.fn(), start: () => { played += player.buffer.length / 640; } };
+          return player;
+        },
+      };
+      const voice = Object.assign(new EventTarget(), { play: vi.fn(async () => {}), pause: vi.fn(), muted: false, paused: true, srcObject: null });
+      const hangUp = vi.fn(), record = vi.fn();
+      // SAFETY: the fakes have every member a call touches.
+      const call = new OpenAICall({ botId: "bot-1", threadId: "original", sound: { voice, ctx } as never, post: r.post, fallBack, hangUp, record, ring });
+      const at = made.length;
+      void call.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const { channel, rtc, sender } = made[at]!;
+      const event = (type: string, data = {}) => channel.onmessage?.({ data: JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }) });
+      return {
+        call, channel, rtc, sender, track, ctx, voice, hangUp, record, event, played: () => played,
+        /** The phone holds the sound back, and its clock with it. */
+        stall: () => { stoppedAt = performance.now(); ctx.state = "suspended"; },
+        flow: () => { lag += performance.now() - stoppedAt!; stoppedAt = undefined; ctx.state = "running"; },
+        /** Sound from the microphone, 40 ms a frame. */
+        hear: (frames: number, loud = true) => { for (let i = 0; i < frames; i++) ports[at]!.onmessage!({ data: new Int16Array(640).fill(loud ? 6_000 : 0).buffer }); },
+        words: (delta: string, start_ms = 10, end_ms = 900) => event("session.input_transcript.delta", { delta, start_ms, end_ms }),
+      };
+    };
+    return { ...r, place, wait: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
+  }
+  const saved = (r: ReturnType<typeof page>) => {
+    const lines = r.post.mock.calls.flatMap(([, body]) => "lines" in body ? body.lines : "said" in body ? body.said.lines : []);
+    return [...new Map(lines.map(line => [line.id, line.text])).values()];
+  };
+  const NOT_SENT = "Not sent (call ended)";
+
+  it.each(["OpenAI's answer", "the session"])("sends the words once and whole when it comes before %s", async before => {
+    const r = page();
+    let answer: (reply: Posted) => void = () => {};
+    if (before === "OpenAI's answer") r.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    expect(c.track.stop).toHaveBeenCalled();
+    expect(c.call.state().status).toBe("ended");
+    expect(c.record.mock.calls).toEqual([[c.call.callId, expect.anything(), true]]);
+    await r.wait(3_000);
+    answer({ status: 200, data: { sdp: "answer" } });
+    await r.wait(0);
+    expect(c.rtc.setRemoteDescription).toHaveBeenCalledOnce();
+    expect(c.rtc.close).not.toHaveBeenCalled();
+    c.event("session.started");
+    expect(c.sender.replaceTrack).toHaveBeenLastCalledWith("held words");
+    expect(c.played()).toBe(50);
+    const source = remoteStream();
+    c.rtc.ontrack({ streams: [source], track: source.track });
+    await r.wait(1_700);
+    c.words("Check the agenda");
+    c.event("session.output_transcript.delta", { delta: "On it.", start_ms: 1_800, end_ms: 2_100 });
+    await r.wait(1_800);
+    // The last word can still be on its way.
+    expect(c.channel.sent).toEqual([]);
+    c.words(" for Friday.", 910, 1_600);
+    await r.wait(300);
+    expect(c.channel.sent).toEqual(["session.close"]);
+    c.event("session.closed");
+    await r.wait(60_000);
+    expect(messages(r)).toEqual(["Check the agenda for Friday."]);
+    expect(saved(r)).toEqual(["Check the agenda for Friday."]);
+    expect([c.voice.srcObject, c.voice.play.mock.calls.length]).toEqual([null, 0]);
+    for (const over of [c.hangUp, c.ctx.close, c.rtc.close, c.record]) expect(over).toHaveBeenCalledOnce();
+  });
+
+  it("sends one message although OpenAI hears two requests, and no goodbye comes", async () => {
+    const r = page();
+    const c = await r.place();
+    c.hear(80);
+    c.call.end();
+    c.event("session.started");
+    c.words("Check the agenda.");
+    c.event("session.delegation.created", { delegation: { id: "d1" }, offset_ms: 950 });
+    c.words(" Tell Mina about it.", 1_400, 2_300);
+    c.event("session.delegation.created", { delegation: { id: "d2" }, offset_ms: 2_400 });
+    await r.wait(60_000);
+    expect(messages(r)).toEqual(["Check the agenda. Tell Mina about it."]);
+    expect(c.hangUp).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Yes.", "Never mind.", "Check the agenda. Never mind."])("sends nothing for %s", async words => {
+    const r = page();
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    c.event("session.started");
+    c.words(words);
+    await r.wait(60_000);
+    expect(messages(r)).toEqual([]);
+    expect(saved(r)).toEqual([words]);
+  });
+
+  it.each(["nothing", "a click", "words before a mute"])("ends at once after %s", async said => {
+    const r = page();
+    const c = await r.place();
+    c.hear(50, false);
+    if (said !== "nothing") c.hear(said === "a click" ? 1 : 50);
+    if (said === "words before a mute") c.call.mute(true);
+    c.call.end();
+    for (const over of [c.rtc.close, c.hangUp, c.ctx.close]) expect(over).toHaveBeenCalledOnce();
+    await r.wait(60_000);
+    expect(r.post).toHaveBeenCalledOnce();
+  });
+
+  it.each(["refused", "offline", "lost", "error", "late", "cut", "unheard", "gone with its page"])("says once that the words were not sent when the call is %s", async why => {
+    const tab = new EventTarget();
+    vi.stubGlobal("addEventListener", tab.addEventListener.bind(tab));
+    vi.stubGlobal("removeEventListener", tab.removeEventListener.bind(tab));
+    const fallBack = vi.fn(() => true);
+    const r = page(fallBack);
+    let answer: (reply: Posted) => void = () => {}, fail: (error: Error) => void = () => {};
+    r.post.mockImplementationOnce(() => new Promise((resolve, reject) => { answer = resolve; fail = reject; }));
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    if (why === "refused") answer({ status: 502, data: { why: "key" } });
+    else if (why === "offline") fail(new Error("offline"));
+    else if (why !== "late") answer({ status: 200, data: { sdp: "answer" } });
+    await r.wait(0);
+    if (why === "lost") c.channel.onclose?.();
+    if (why === "error") c.event("session.error");
+    if (why === "gone with its page") tab.dispatchEvent(new Event("pagehide"));
+    if (why === "cut" || why === "unheard") c.event("session.started");
+    if (why === "cut") {
+      c.words("Check the");
+      c.event("session.closed");
+    }
+    if (why === "late") {
+      await r.wait(29_900);
+      expect(c.rtc.close).not.toHaveBeenCalled();
+    }
+    await r.wait(10_000);
+    expect(c.rtc.close).toHaveBeenCalledOnce();
+    expect(saved(r)).toEqual(why === "cut" ? ["Check the", "Not sent: Check the (call ended)"] : [NOT_SENT]);
+    c.event("session.started");
+    c.words("Check the agenda");
+    answer({ status: 200, data: { sdp: "answer" } });
+    await r.wait(60_000);
+    expect(messages(r)).toEqual([]);
+    expect(saved(r)).toHaveLength(why === "cut" ? 2 : 1);
+    expect(fallBack).not.toHaveBeenCalled();
+    expect(c.ctx.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([[850, "before"], [1_750, "before"], [12_000, "before"], [850, "after"]])("takes nothing for whole while the phone holds the sound back for %i ms, End %s the session starts", async (ms, end) => {
+    for (const [last, sent] of [[" for six thirty.", ["Check the agenda for six thirty."]], [". Never mind.", []]] as const) {
+      const r = page();
+      const c = await r.place();
+      c.hear(50);
+      if (end === "before") c.call.end();
+      c.event("session.started");
+      if (end === "after") c.call.end();
+      await r.wait(1_000);
+      c.words("Check the agenda");
+      c.stall();
+      await r.wait(ms);
+      c.flow();
+      // 50 frames take 1.7 s to play, and a word 1.8 s to arrive.
+      await r.wait(700 + 1_800);
+      expect(c.channel.sent).toEqual([]);
+      c.words(last, 910, 1_600);
+      await r.wait(60_000);
+      expect(messages(r)).toEqual(sent);
+      expect(c.rtc.close).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("says the words were not sent when the sound never comes back", async () => {
+    const r = page();
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    c.event("session.started");
+    await r.wait(1_000);
+    c.words("Check the agenda");
+    c.stall();
+    await r.wait(60_000);
+    expect(messages(r)).toEqual([]);
+    expect(saved(r)).toEqual(["Check the agenda", "Not sent: Check the agenda (call ended)"]);
+    expect(c.rtc.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([100, 1_500])("waits for the last words of an open call when End comes %i ms after they went into the line", async ms => {
+    const r = page();
+    const c = await r.place();
+    c.hear(50);
+    c.event("session.started");
+    c.hear(10, false);
+    await r.wait(1_700 + 400);
+    c.words("Check the agenda");
+    // The microphone itself is on the line again.
+    c.hear(1, false);
+    expect(c.sender.replaceTrack).toHaveBeenLastCalledWith(c.track);
+    await r.wait(ms - 100);
+    c.call.end();
+    await r.wait(1_700 - ms);
+    expect(c.channel.sent).toEqual([]);
+    c.words(" for Friday.", 910, 1_600);
+    await r.wait(60_000);
+    expect(messages(r)).toEqual(["Check the agenda for Friday."]);
+  });
+
+  it("plays the last sound before End also when it lands after the session started", async () => {
+    const r = page();
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    c.event("session.started");
+    c.hear(2);
+    expect(c.played()).toBe(52);
+  });
+
+  it.each(["the page closes", "access is lost", "another device takes over", "access is lost after End", "access is lost after the words came back", "the answer is no access"])("sends and says nothing when %s", async how => {
+    const r = page();
+    let answer: (reply: Posted) => void = () => {};
+    if (how === "the answer is no access") r.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const c = await r.place();
+    c.hear(50);
+    if (how === "the answer is no access") {
+      c.call.end();
+      answer({ status: 403, data: {} });
+      await r.wait(0);
+    }
+    if (how.endsWith("came back")) {
+      c.call.end();
+      c.event("session.started");
+      c.words("Check the agenda");
+    }
+    if (how === "the page closes") c.call.end(false);
+    if (how === "another device takes over") c.call.takenOver();
+    if (how === "access is lost after End") c.call.end();
+    if (how.startsWith("access")) c.call.revoke();
+    expect(c.rtc.close).toHaveBeenCalledOnce();
+    c.event("session.started");
+    c.words("Check the agenda");
+    await r.wait(60_000);
+    expect(r.post).toHaveBeenCalledOnce();
+  });
+
+  it("sends the answer to a bot that rang, past the ring's own four seconds", async () => {
+    const r = page(undefined, { line: "Can you sign in for me?", spoken: false });
+    r.clip.mockResolvedValue({ ok: false, arrayBuffer: async () => new ArrayBuffer(0) });
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    await r.wait(5_000);
+    c.event("session.started");
+    c.words("Ask me again after lunch.");
+    await r.wait(60_000);
+    expect(messages(r)).toEqual(["Ask me again after lunch."]);
+  });
+
+  it("keeps the words of the call placed next apart", async () => {
+    const r = page();
+    const first = await r.place();
+    first.hear(50);
+    first.call.end();
+    const second = await r.place();
+    second.event("session.started");
+    first.event("session.started");
+    first.words("Check the agenda.");
+    await r.wait(10_000);
+    second.words("Water the plants.");
+    expect(messages(r)).toEqual(["Check the agenda."]);
+    expect([second.call.state().status, second.track.stop.mock.calls.length, second.ctx.close.mock.calls.length]).toEqual(["listening", 0, 0]);
+    second.call.end();
+    await r.wait(10_000);
+    expect(messages(r)).toEqual(["Check the agenda.", "Water the plants."]);
+  });
+
+  it("leaves no timer behind", async () => {
+    const r = page();
+    let answer: (reply: Posted) => void = () => {};
+    r.rtc.iceGatheringState = "gathering";
+    const gather = new EventTarget();
+    Object.assign(r.rtc, { addEventListener: gather.addEventListener.bind(gather), removeEventListener: gather.removeEventListener.bind(gather) });
+    r.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const c = await r.place();
+    c.hear(50);
+    c.call.end();
+    await r.wait(0);
+    // The offer waits for its network addresses, also after End.
+    expect(r.post).not.toHaveBeenCalled();
+    c.rtc.iceGatheringState = "complete";
+    gather.dispatchEvent(new Event("icegatheringstatechange"));
+    await r.wait(0);
+    expect(r.post).toHaveBeenCalledOnce();
+    answer({ status: 200, data: { sdp: "answer" } });
+    await r.wait(0);
+    c.event("session.started");
+    c.words("Check the agenda.");
+    await r.wait(10_000);
+    expect(messages(r)).toEqual(["Check the agenda."]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("OpenAI team voice trial", () => {
   it("negotiates audio once and waits for session.started", async () => {
     const r = rig();

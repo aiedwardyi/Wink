@@ -276,6 +276,25 @@ for (const { name, threadId, extra } of chats) {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it(`${name}: a line on its way when the phone moves from Wi-Fi to mobile data goes again over the new link`, async () => {
+    const network = Object.assign(new EventTarget(), { type: "wifi" });
+    vi.stubGlobal("location", new URL("https://phone.example/"));
+    Object.defineProperty(navigator, "connection", { configurable: true, value: network });
+    closers.push(async () => void Reflect.deleteProperty(navigator, "connection"));
+    const live = await page((post) => new Promise((_, reject) => {
+      post.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    }));
+    const onError = await live.send("one", extra);
+    network.type = "cellular";
+    await live.act(async () => void network.dispatchEvent(new Event("change")));
+    const server = pc();
+    await live.back(server.answer);
+    expect(new Set(live.ids())).toEqual(new Set(["one"]));
+    expect([...server.kept.keys()]).toEqual(["one"]);
+    expect(live.rows(threadId)).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it(`${name}: a waiting line taken back is never sent`, async () => {
     const live = await page(pc().answer);
     await live.drop();

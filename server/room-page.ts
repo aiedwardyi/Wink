@@ -2,24 +2,27 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { linkOldLines, roomOrder, type RoomLine } from "../shared/room-order.ts";
 import { isConflictNotice } from "../shared/sync-notice.ts";
-import { isNewReply, isReply, readBoundary } from "../src/lib/shown-message.ts";
+import { isReply, newReplies, readBoundary } from "../src/lib/shown-message.ts";
 import { canWait, listPage, type Tail } from "./chat-tail.ts";
 import type { TailRead } from "./cold-thread-worker.ts";
 import { activePathBackOn, linesUpOn, rowToMessage, startsRoomOn, threadPageBeforeOn, threadTailOn } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 export type RoomPlace = { before?: string | null; around?: string | null; leaf?: string | null };
-export type EarlierReplies = { before: string; readAt?: number; seen: number; pageSize: number; leaf?: string | null; page?: { ids: string[]; readThrough?: string | null; unreadFromId?: string } };
+export type EarlierReplies = { before: string; readAt?: number; seen: number; turns: (string | undefined)[]; pageSize: number; leaf?: string | null; page?: { ids: string[]; readThrough?: string | null; unreadFromId?: string } };
 
-export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, readAt, seen, pageSize, leaf, page: direct }: EarlierReplies) {
+export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, readAt, seen, turns, pageSize, leaf, page: direct }: EarlierReplies) {
   const result = { before, readAt, count: 0 };
+  // Rows come newest first.
+  const counted = (rows: Message[]) => newReplies(rows.reverse(), [...rows.keys()], turns);
+  const unread: Message[] = [];
   // Stop once every candidate is accounted for, even in a room with no line of our own.
   let left = readAt === undefined ? Infinity : Number(db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND at > ? AND kind = 'text'").get(threadId, readAt)!.n) - seen;
   if (direct) {
     if (left <= 0) return result;
     const shown = new Set(direct.ids);
     if (direct.unreadFromId && shown.has(direct.unreadFromId)) return result;
-    let sinceMark = 0;
+    const sinceMark: Message[] = [];
     result.before = direct.ids.at(-1) ?? before;
     let above = false;
     for (const row of activePathBackOn(db, threadId) ?? []) {
@@ -29,32 +32,32 @@ export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, r
         continue;
       }
       above = true;
-      if (direct.unreadFromId && isReply(row)) {
-        if (isNewReply(row)) sinceMark++;
-        if (row.id === direct.unreadFromId) return { ...result, count: sinceMark, unreadFromId: row.id };
+      if (direct.unreadFromId && row.kind === "text") {
+        sinceMark.push(row);
+        if (row.id === direct.unreadFromId && isReply(row)) return { ...result, count: counted(sinceMark), unreadFromId: row.id };
       }
       if (row.kind === "text" && !readBoundary(row, readAt)) {
-        if (isNewReply(row)) result.count++;
+        unread.push(row);
         if (--left === 0) break;
       }
     }
-    return result;
+    return { ...result, count: counted(unread) };
   }
   while (left > 0) {
     const page = roomPageOn(db, threadId, pageSize, { before, leaf });
     for (let i = page.messages.length - 1; i >= 0; i--) {
       const row = page.messages[i]!;
       if (readBoundary(row, readAt)) {
-        if (readBoundary(row)) return result;
+        if (readBoundary(row)) return { ...result, count: counted(unread) };
       } else if (row.kind === "text") {
         left--;
-        if (isNewReply(row)) result.count++;
+        unread.push(row);
       }
     }
     if (!page.hasMore || !page.messages.length) break;
     before = page.messages[0]!.id;
   }
-  return result;
+  return { ...result, count: counted(unread) };
 }
 
 export function pageOn(db: DatabaseSync, { threadId, count, room, before, lines, list }: Extract<TailRead, { count: number }>): Tail {

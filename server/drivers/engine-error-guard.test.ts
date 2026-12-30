@@ -65,6 +65,7 @@ it("keeps word searches out of engine errors", () => {
     "glimmer.ts /\\bECONN",
     "retry.ts RESUME_CURSOR_REJECTION_PATTERN.test(stderr)",
     'terminal-proxy.ts error.message.includes("question opened")',
+    "terminal-proxy.ts /^[a-z][a-z -]*$/.test(error)",
     "msp/runtime.ts /(already resolved|is stale)/.test(err.message)",
     "msp/runtime.ts /approval decide settlement failed/.test(err.message)",
     "msp/runtime.ts INCOMPATIBLE_HISTORY.test(message)",

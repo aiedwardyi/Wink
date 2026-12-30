@@ -731,6 +731,8 @@ export interface AppState {
   olderPatches: Record<string, Record<string, Message>>;
   /** Snapshots applied so far; a jump window fetched before one is stale. */
   snapshots: number;
+  /** Pages of an open chat that came ahead of the list. They are no list, but make a jump window stale just the same. */
+  pagesAhead: number;
   /** Session dismissals for the Continuity strip, keyed by thread. A later
    * crash/stop/shutdown packet with a new updatedAt may show again. */
   dismissedTaskRecovery: Record<string, { updatedAt: number; flushReason: TaskResumePacket["flushReason"] }>;
@@ -745,7 +747,10 @@ export interface AppState {
   terminalAttention: TerminalAttentionMap;
   /** Labels of each bot's open worker panes, from the desktop terminal host. */
   terminalPanes: Record<string, string[]>;
+  /** Open panes by group chat, or by bot for its own chats. */
   terminalThreads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]>;
+  /** Only some bots' own panes are known: no full read has landed yet. */
+  terminalThreadsPartial?: boolean;
   preSwitchMessageIds: Partial<Record<string, ReadonlySet<string>>>;
   /** Latest task switch request per bot; an older response is dropped. */
   taskSwitches: Record<string, { generation: number; threadId: string }>;
@@ -787,6 +792,8 @@ export type Action =
   | {
       type: "hydrate";
       keepThread?: string;
+      /** Whether this chat is live already: its rows here are newer than the list's. */
+      live?: (threadId: string) => boolean;
       bots: Bot[];
       groups: Group[];
       botsUnreadable?: boolean;
@@ -805,7 +812,7 @@ export type Action =
   | { type: "routineRunPatched"; run: RoutineRun }
   | { type: "markRoutineRunSeen"; runId: string }
   | { type: "routineRunSeen"; runId: string; seenAt: number }
-  | { type: "groupPatched"; group: Partial<Group> & { id: string }; taskResponse?: true }
+  | { type: "groupPatched"; group: Partial<Group> & { id: string }; taskResponse?: true; opening?: boolean; keepThread?: string }
   | { type: "groupDeleted"; groupId: string }
   | {
       type: "createGroup";
@@ -967,6 +974,7 @@ export type Action =
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }
   | { type: "deleteBot"; botId: string; onDeleted?: () => void }
+  | { type: "restoreBot"; botId: string; onRestored: () => void; onError: (cause: unknown) => void }
   | { type: "reorderBots"; botIds: string[] }
   | { type: "reorderGroups"; groupIds: string[] }
   | { type: "duplicateBot"; botId: string }
@@ -980,8 +988,8 @@ export type Action =
     }
   | { type: "ackTerminalAttention"; botId: string; sessionId: string }
   | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> }
-  | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
-  | { type: "botPatched"; bot: BotAnnouncement; history?: boolean }
+  | { type: "setBotTerminalPanes"; botId: string; panes: { sessionId: string; label: string; script?: boolean }[]; launched: readonly string[] }
+  | { type: "botPatched"; bot: BotAnnouncement; history?: boolean; opening?: boolean; keepThread?: string }
   | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean; imported?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message; moved?: boolean }
   | { type: "screenFrame"; botId: string; png: string; mime: string }

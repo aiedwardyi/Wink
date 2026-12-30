@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LATER_AVATAR_IDS } from "../shared/bot-avatar.ts";
 import * as atomic from "./atomic.ts";
 import { readAttachment, saveImage } from "./attachments.ts";
 import { ensureDirs, loadConfig, parseConfigPatch, saveConfig, type AppConfig } from "./config.ts";
@@ -170,11 +171,11 @@ describe("Google reader kind recovery", () => {
     const source = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const classifier = source("./drive-mirror.ts").split("export function drivePathRule")[1].split("\nfunction priority")[0];
     const profile = source("./profile-sync.ts");
-    const own = [...profile.match(/const OWN_OP_EXTENSIONS = (.+);/)![1].matchAll(/: "([a-z]+)"/g)].map((match) => match[1]);
+    const own = [...new Set([...[...profile.match(/const OWN_OP_EXTENSIONS = (.+);/)![1].matchAll(/: "([a-z]+)"/g)].map((match) => match[1]), ...Object.keys(LATER_AVATAR_IDS)])];
     const reader = profile.match(/const isSyncOperationFile = .+/)![0].match(/json\|[a-z|]+/)![0];
     const google = source("./google-sync.ts").match(/const OPERATION_FILE = .+/)![0].match(/json\|[a-z|]+/)![0];
     expect({ revision: DRIVE_READER_REVISION, classifier: createHash("sha256").update(classifier).digest("hex"), own, reader, google }).toEqual({
-      revision: 10, classifier: "2e666a4518032db987dabf7dd2b8da2d1423415151b3d825b36149693d7a0c5d", own: ["notes", "paths", "pin", "style", "trash", "archive"], reader: "json|notes|paths|pin|style|trash|archive|room|photo", google: "json|notes|paths|pin|style|trash|archive|room|photo",
+      revision: 11, classifier: "dde641ed1293f6ea3ace7dd4a07f3d4e19b68079aac17e07e5ec1244ba0d7d6f", own: ["notes", "paths", "pin", "style", "trash", "archive", "look"], reader: "json|notes|paths|pin|style|look|trash|archive|room|photo", google: "json|notes|paths|pin|style|look|trash|archive|room|photo",
     });
     for (const ext of ["json", ...own, "room", "photo"]) {
       expect(drivePathRule(`changes/1-device-writer-op.${ext}`, IDS)).toBe("once");

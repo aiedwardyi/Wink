@@ -83,11 +83,10 @@ describe("first-send hydration", () => {
     }));
     await mount();
     expect(reads).toBe(1);
-    expect(store.state.hydrated).toBe(false);
-    expect(store.state.bots).toEqual([]);
+    expect(store.state.hydrated).toBe(true);
+    expect(store.state.bots[0].name).toBe("Prefetched");
     await emit({ kind: "hello", resumed: false, cursor: boundary });
-    await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
-    expect(reads).toBe(refetch ? 2 : 1);
+    await vi.waitFor(() => expect(reads).toBe(refetch ? 2 : 1));
     expect(store.state.bots[0].name).toBe(refetch ? "Fresh" : "Prefetched");
     await emit({ kind: "bot", bot: { ...bot("Live"), unread: false } }, "stream00:5");
     expect(store.state.bots[0].name).toBe("Live");
@@ -132,7 +131,7 @@ describe("first-send hydration", () => {
     expect(reads).toHaveLength(1);
   });
 
-  it("holds an early response beyond the fallback deadline until hello", async () => {
+  it("shows an early response before hello, which then asks for no second one", async () => {
     let reads = 0;
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (String(url) !== "/api/bots?messages=200") return Response.json({}, { status: 404 });
@@ -141,17 +140,18 @@ describe("first-send hydration", () => {
     }));
     await mount();
     expect(reads).toBe(1);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_050)); });
-    expect(store.state.hydrated).toBe(false);
+    expect(store.state.hydrated).toBe(true);
     await emit({ kind: "hello", resumed: false, cursor: "stream00:4" });
-    await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_050)); });
+    expect(store.state.hydrated).toBe(true);
     expect(reads).toBe(1);
   });
 
-  it("shows saved state when hello never arrives", async () => {
+  it("asks again for a first list that failed when hello never arrives", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url) === "/api/bots?messages=200"
+      let reads = 0;
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url) === "/api/bots?messages=200" && ++reads > 1
         ? Response.json({ bots: [bot("Saved")], groups: [], cursor: "stream00:4" })
         : Response.json({}, { status: 404 })));
       await mount();

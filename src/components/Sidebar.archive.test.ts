@@ -571,8 +571,7 @@ describe("Recently deleted", () => {
       await vi.waitFor(() => expect(document.body.textContent).toContain("Ada moved to Recently deleted"));
       trash = [trashRow("ada", "Ada", 30)];
       await act(async () => buttonByText("Undo").click());
-      expect(calls.some((call) => call.path === "/api/bot-trash/ada/restore" && call.method === "POST")).toBe(true);
-      expect(dispatched).toContainEqual({ type: "select", id: "ada" });
+      expect(dispatched).toContainEqual(expect.objectContaining({ type: "restoreBot", botId: "ada" }));
     } finally {
       await act(async () => view.root.unmount());
     }

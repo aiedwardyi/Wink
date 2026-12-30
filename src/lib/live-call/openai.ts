@@ -7,7 +7,7 @@ import type { RingOpening } from "../../../shared/ring-ask";
 import { fetchResponse } from "../api-request";
 import { bareYes } from "./consent";
 import { callVolume } from "./volume";
-import { CLOSE_MS, CLOSE_WAIT_MS, MIC_ERRORS, reached, told, type CallState, type Posted } from "./controller";
+import { CLOSE_MS, CLOSE_WAIT_MS, MIC_ERRORS, notice, reached, told, type CallState, type Posted } from "./controller";
 import { EarlySpeech } from "./openai-early";
 import { spokenPieces } from "./openai-spoken";
 import { PAUSE_MS, VoiceTranscript, bareAnswer, liveEvent } from "./openai-transcript";
@@ -49,6 +49,7 @@ type RequestTurn = { id: string; from: number; through: number; at: number; read
 type Submitted = { id: string | null; order: string; received?: boolean; settled?: boolean; quiet?: boolean; notice?: CallState["notice"]; proof?: VoiceAnswer; moving?: boolean; fetched?: boolean };
 type Timer = ReturnType<typeof setTimeout>;
 const SETTLE_MS = 800;
+const CONNECT_MS = 30_000;
 // In the real calls a word arrived at most 1.84 s after it was said.
 const ARRIVE_MS = 1_900;
 // Sound that has brought no word for this long is not speech.
@@ -210,6 +211,8 @@ export class OpenAICall {
   private inHistory = false;
   private closing?: Timer;
   private hangUp = false;
+  /** Words of a call that ended before it was open: still to be played into the line, or all out. */
+  private held?: "waiting" | "played";
   private early?: EarlySpeech;
   private lastLoud?: () => number | undefined;
   private listening?: ReturnType<typeof setInterval>;
@@ -229,7 +232,7 @@ export class OpenAICall {
   private keeping?: Timer;
   private recorded = false;
   private parting?: CallLine;
-  private released = false;
+  private readonly gone = new AbortController();
   /** The server may hold this call open. */
   private offered = false;
   private noCall?: VoiceRefusal;
@@ -254,6 +257,7 @@ export class OpenAICall {
   }
 
   private get ended() { return this.closed.signal.aborted; }
+  private get released() { return this.gone.signal.aborted; }
 
   private reach(step: StartStep) { this.begin[`${step}Ms`] ??= Math.round(performance.now() - this.tapAt); }
 
@@ -317,15 +321,15 @@ export class OpenAICall {
         if (this.ready) void this.play();
       };
       this.early = EarlySpeech.hold(ctx, stream, rtc.addTrack(track, stream));
-      if (!this.setup.ring) this.handshake = setTimeout(() => this.fail(), 30_000);
+      if (!this.setup.ring) this.handshake = setTimeout(() => this.fail(), CONNECT_MS);
       const offer = await rtc.createOffer();
-      if (this.ended) return;
+      if (this.released) return;
       await rtc.setLocalDescription(offer);
-      await gathered(rtc, this.closed.signal);
-      if (this.ended) return;
+      await gathered(rtc, this.gone.signal);
+      if (this.released) return;
       const sdp = rtc.localDescription?.sdp;
       if (!sdp) return this.fail();
-      this.watchQuiet();
+      if (!this.ended) this.watchQuiet();
       this.reach("offer");
       this.offered = true;
       const { threadId, ring, korean } = this.setup;
@@ -336,11 +340,13 @@ export class OpenAICall {
       });
       this.offered = reply.status === 200;
       // The end of the call may have overtaken the offer, so the server never heard it.
-      if (this.ended) return this.leaveServer();
+      if (this.released) return this.leaveServer();
       const answer = answerSchema.safeParse(reply.data);
       // Lost access or another chat ends the call. Any other refusal is OpenAI's.
       if (reply.status === 403 || reply.status === 409) this.used = true;
       this.noCall = refusedSchema.safeParse(reply.data).data?.why;
+      // Without access the server takes no line either.
+      if (this.held && reply.status === 403) return this.revoke();
       if (!this.offered || !answer.success) return this.fail();
       this.reach("answer");
       await rtc.setRemoteDescription({ type: "answer", sdp: answer.data.sdp });
@@ -568,7 +574,7 @@ export class OpenAICall {
     }
     // After End the last words still land, and so does the handover that says they are for the bot.
     const last = event.type === "session.input_transcript.delta" || event.type === "session.delegation.created";
-    if (this.ended && !(this.hangUp && last)) return;
+    if (this.ended && !(this.hangUp && last) && !(this.held && event.type !== "session.output_transcript.delta")) return;
     if (event.type === "session.error" || (event.type === "error" && !this.ready)) return this.fail();
     if (event.type === "error") {
       if (event.error?.client_event_id) this.refused(event.error.client_event_id);
@@ -579,6 +585,7 @@ export class OpenAICall {
       if (!this.setup.ring) clearTimeout(this.handshake);
       this.ready = true;
       this.zero = performance.now();
+      if (this.held) return this.playHeld();
       if (this.mic) this.lastLoud = listen(this.setup.sound.ctx, this.mic);
       this.listening = setInterval(() => {
         this.lastLoud?.();
@@ -979,6 +986,7 @@ export class OpenAICall {
   }
 
   private fail(message?: string) {
+    if (this.held === "waiting") this.release();
     if (this.ended) return;
     if (this.firstSound) this.hearRequest();
     if (!message && !this.used && this.setup.fallBack?.(this.snapshot.muted, this.noCall ?? "other")) {
@@ -1003,36 +1011,62 @@ export class OpenAICall {
     this.started = false;
     this.end(false);
     this.hangUp = false;
+    if (this.held) this.transcript.clear();
+    this.held = undefined;
     this.release();
   }
 
-  takenOver() { this.end(); }
+  takenOver() {
+    if (!this.ready) this.early?.direct();
+    this.end();
+  }
 
   /** `hungUp`: the person pressed End, so the next call takes nothing over. */
   end(sendWords = true, hungUp = sendWords) {
     if (this.ended) return;
     const wait = this.ready && this.events?.readyState === "open";
-    if (sendWords && this.ready) this.hangUp = true;
+    if (sendWords && !this.ready && this.early?.talked) this.held = "waiting";
+    if (sendWords && (this.ready || this.held)) this.hangUp = true;
     // The last words are still on their way, so the line stays open for them.
     this.early?.finish();
     const due = !wait || !sendWords ? 0 :
-      this.setup.sound.ctx.state === "suspended" ? ARRIVE_MS : (this.wordsDue() ?? 0) - performance.now();
+      this.early?.left || this.setup.sound.ctx.state === "suspended" ? ARRIVE_MS :
+      Math.max((this.wordsDue() ?? 0) - performance.now(), ARRIVE_MS - (this.early?.since ?? Infinity));
     if (wait && due <= 0) this.send("session.close");
     if (this.ended) return;
     this.finish(undefined, hungUp);
     if (!sendWords) this.leave();
-    if (!wait || !sendWords) return this.release();
+    if (!this.held && (!wait || !sendWords)) return this.release();
     // The page may go away while the last words or OpenAI's goodbye are still on their way.
     globalThis.addEventListener?.("pagehide", this.release);
-    if (due <= 0) return this.closeLater();
+    if (this.held) {
+      this.length = Math.round(performance.now() - this.tapAt);
+      this.handshake = setTimeout(this.release, CONNECT_MS - this.length + (this.begin.micMs ?? 0));
+    } else if (due <= 0) this.closeLater();
+    else this.closeIn(due);
+  }
+
+  /** The line of a call that ended first is open now. */
+  private playHeld() {
+    clearTimeout(this.handshake);
+    this.snapshot = { ...this.snapshot, startedAt: Date.now() };
+    this.early?.open();
+    this.closeIn(ARRIVE_MS);
+  }
+
+  /** Counts from when the held words are out. Only the sound's own clock tells: it stands still while a phone holds the sound back. */
+  private closeIn(ms: number, until = performance.now() + (this.early?.left ?? 0) + CONNECT_MS) {
+    const left = this.early?.left ?? 0;
     this.closing = setTimeout(() => {
+      if (left) return performance.now() < until ? this.closeIn(ms, until) : this.release();
+      if (this.held) this.held = "played";
       try {
         this.events?.send(JSON.stringify({ type: "session.close", event_id: crypto.randomUUID() }));
       } catch {
         return this.release();
       }
       this.closeLater();
-    }, Math.ceil(due));
+    }, left ? Math.max(left, 50) : Math.ceil(ms));
   }
 
   /** The call's one last word to the server. */
@@ -1071,15 +1105,16 @@ export class OpenAICall {
     this.stop(hungUp);
     const { ctx, voice } = this.setup.sound;
     voice.pause();
-    this.draining = Boolean(this.early?.left);
+    this.draining = Boolean(this.held || this.early?.left);
     if (!this.draining) void ctx.close().catch(() => {});
     this.set({ status: error ? "failed" : "ended", error, caption: undefined, pending: undefined });
   }
 
   private release = () => {
     if (this.released) return;
-    this.released = true;
+    this.gone.abort();
     clearTimeout(this.closing);
+    clearTimeout(this.handshake);
     globalThis.removeEventListener?.("pagehide", this.release);
     this.leaveServer();
     const channel = this.events;
@@ -1092,11 +1127,17 @@ export class OpenAICall {
     this.rtc?.close();
     this.rtc = undefined;
     if (this.draining) void this.setup.sound.ctx.close().catch(() => {});
-    const words = this.hangUp ? this.transcript.pending(this.turns, true, this.endedAt).requests.map(request => request.text).filter(text => !(this.asked && bareAnswer(text))) : [];
+    let words = this.hangUp ? this.transcript.pending(this.turns, true, this.endedAt).requests.map(request => request.text).filter(text => !(this.asked && bareAnswer(text))) : [];
     this.hangUp = false;
     this.turns.length = 0;
     const lines = this.transcript.take(this.snapshot.startedAt ?? Date.now());
     this.transcript.clear();
+    if (this.held) {
+      const text = words.join(" ");
+      const whole = this.held === "played" && lines.length > 0;
+      words = whole && text ? [text] : [];
+      if (!whole) this.parting = { who: "notice", text: text ? told("not sent: call ended", text) : notice().callEnded, at: Date.now() };
+    }
     if (this.parting) lines.push(this.parting);
     if (lines.length || this.outbox.length || this.length !== undefined) void this.save(lines, words);
   };

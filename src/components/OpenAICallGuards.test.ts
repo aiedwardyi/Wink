@@ -125,6 +125,62 @@ it.each([true, false])("closing the tab ends the call here and at OpenAI, said a
   expect(JSON.parse(String(end.init!.body)).callId).toBe(JSON.parse(String(offer.init!.body)).callId);
 });
 
+it("End while it still says Connecting closes the call here and still brings the words to the bot, beside the next call", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  sound();
+  store.config = { features: { voiceCalls: true }, liveCall: { openaiTrial: true } };
+  const node = () => ({ connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), playbackRate: { value: 1 }, fftSize: 16, getFloatTimeDomainData: vi.fn(), stream: { getAudioTracks: () => [{}] } });
+  vi.stubGlobal("AudioContext", class {
+    get currentTime() { return performance.now() / 1000; } audioWorklet = { addModule: async () => {} };
+    resume = async () => {}; close = async () => {};
+    createAnalyser = node; createMediaStreamSource = node; createMediaStreamDestination = node; createBufferSource = node;
+    createBuffer = (_: number, length: number, rate: number) => ({ duration: length / rate, getChannelData: () => new Float32Array(length) });
+  });
+  const mics: { onmessage?: (event: { data: ArrayBuffer }) => void }[] = [];
+  vi.stubGlobal("AudioWorkletNode", class { port = {}; disconnect = vi.fn(); constructor() { mics.push(this.port); } });
+  const track = () => ({ stop: vi.fn(), addEventListener: vi.fn(), enabled: true });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => { const mic = track(); return { getAudioTracks: () => [mic], getTracks: () => [mic] }; } } });
+  const channels: { readyState: string; send: () => void; close: () => void; onmessage?: ((event: { data: string }) => void) | null }[] = [];
+  vi.stubGlobal("RTCPeerConnection", class {
+    createDataChannel = () => { const channel = { readyState: "open", send: vi.fn(), close: vi.fn() }; channels.push(channel); return channel; };
+    addTrack = () => ({ replaceTrack: async () => {} });
+    iceGatheringState = "complete";
+    localDescription = { sdp: "offer" };
+    createOffer = async () => this.localDescription;
+    setLocalDescription = vi.fn();
+    setRemoteDescription = vi.fn();
+    close = vi.fn();
+  });
+  const requests: { path: string; body: { callId?: string; ended?: string; text?: string } }[] = [];
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    requests.push({ path, body: JSON.parse(String(init?.body)) });
+    return Response.json({ ok: true, sdp: "answer" });
+  });
+  const event = (at: number, data: { type: string; delta?: string; start_ms?: number; end_ms?: number }) => channels[at]!.onmessage?.({ data: JSON.stringify({ event_id: crypto.randomUUID(), ...data }) });
+  const says = (at: number, delta: string) => event(at, { type: "session.input_transcript.delta", delta, start_ms: 10, end_ms: 900 });
+  const offers = () => requests.filter(({ path }) => path.endsWith("/call/openai"));
+  const start = vi.spyOn(OpenAICall.prototype, "start");
+  const placed = (at: number): OpenAICall => Object(start.mock.contexts[at]);
+  const dial = async () => {
+    await draw(createElement(OpenAILiveSession, { active: placeCall(bot, callAudio(), undefined, undefined, undefined, true), bot }));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+  };
+  await dial();
+  expect(offers()).toHaveLength(1);
+  for (let i = 0; i < 25; i++) mics[0]!.onmessage!({ data: new Int16Array(640).fill(6_000).buffer });
+  await act(async () => placed(0).end());
+  await act(async () => root!.unmount());
+  await dial();
+  expect(offers()[1]!.body.ended).toBe(offers()[0]!.body.callId);
+  await act(async () => { event(1, { type: "session.started" }); event(0, { type: "session.started" }); });
+  says(0, "Check the agenda.");
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(requests.filter(({ path }) => path.endsWith("/messages")).map(({ body }) => body.text)).toEqual(["Check the agenda."]);
+  expect(placed(1).state().status).toBe("listening");
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 it("an answer missing after a gap is only read from the version of the chat on the screen", async () => {
   sound();
   const row = (id: string, parentId: string | null, text = id): Message => ({ id, parentId, role: "bot", kind: "text", text, at: 1 });

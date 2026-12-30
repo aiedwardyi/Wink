@@ -15,7 +15,7 @@ const LINK_TARGET = /^\/api\/threads\/(?:(?:joined%3A)?[\w-]+\/local-page|[\w-]+
 const ASKED = ["range", "if-range", "sec-fetch-dest"] as const;
 const ANSWERED = [
   "accept-ranges", "access-control-allow-origin", "cache-control", "content-disposition", "content-length", "content-range", "content-security-policy",
-  "content-type", "etag", "location", "referrer-policy", "x-content-type-options", "x-file-mark", "x-page-kit", "x-page-word",
+  "content-type", "etag", "location", "referrer-policy", "x-content-type-options", "x-file-mark", "x-file-path", "x-page-grant", "x-page-kit", "x-page-word",
 ] as const;
 
 const pick = (headers: IncomingMessage["headers"], names: readonly string[]): OutgoingHttpHeaders =>

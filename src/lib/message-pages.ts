@@ -378,6 +378,11 @@ export function useJumpWindow(
     setHeld(null);
     setForwardFailed(null);
   }, []);
+  /** Back to the end by hand: a search still live would take the reader to its old hit once that page loads. */
+  const cancel = () => {
+    close();
+    if (focusNonce !== null) dispatch({ type: "focusMessageConsumed", nonce: focusNonce });
+  };
   // A reconnect can leave the reader outside the live page. Keep the old rows until the refetch above lands.
   const hold = (targetId: string, hasMore: boolean) => {
     const before = committed.current;
@@ -387,7 +392,7 @@ export function useJumpWindow(
     }
     return false;
   };
-  return { messages, hold, snapshot: current?.snapshot ?? snapshot, hasMore: Boolean(current?.hasMore), pending: pending?.key === key && pending.nonce === focusNonce, forwardFailed: forwardFailed === forwardKey && forwardKey !== null, open, older, newer, close };
+  return { messages, hold, snapshot: current?.snapshot ?? snapshot, hasMore: Boolean(current?.hasMore), pending: pending?.key === key && pending.nonce === focusNonce, forwardFailed: forwardFailed === forwardKey && forwardKey !== null, open, older, newer, close, cancel };
 }
 
 type ReadingWindow = { key: string; start: number; end: number | null; expanded?: boolean; size?: number };

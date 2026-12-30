@@ -907,7 +907,7 @@ export function hasCapacity(result: Awaited<ReturnType<Deps["usage"]>>, model: s
   const observed = Date.parse(report.observedAt);
   if (!(observed >= now - 60 * MINUTE && observed <= now)) return false;
   const stored = result.stored === result.report ? undefined : modelReport(result.stored, model);
-  return complete(report)
+  return complete({ ...report, windows: report.windows.filter((w) => !(Date.parse(w.observedAt ?? "") < now - 60 * MINUTE)) })
     && (afterSignOut || !stored || Date.parse(stored.observedAt) < observed || planIncludesModel(stored.planType, model, catalog))
     && report.windows.every(w => !applicable(w.id, model) || (Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent < 100))
     && !(stored && Date.parse(stored.observedAt) >= observed && stored.windows.some(w => w.usedPercent >= 100 && applicable(w.id, model)));

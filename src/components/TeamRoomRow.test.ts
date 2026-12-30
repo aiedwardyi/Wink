@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import { REVEALED_EVENT, STOP_FOLLOW_EVENT } from "@/lib/bottom-follow";
 import type { RoomLine } from "@/lib/team-rooms";
 import { closeShow, lastShown } from "@/lib/show-pane";
 import { TRANSCRIPT_TAIL_SIZE } from "@/lib/transcript-window";
@@ -95,6 +96,7 @@ it.each(["a room too short to scroll", "a sideways swipe that drifts down"])("ke
   grow();
   grow();
   await act(async () => resize());
+  await act(async () => pane.dispatchEvent(new Event("touchend", { bubbles: true })));
   expect(pane.scrollHeight - pane.scrollTop - pane.clientHeight).toBe(0);
   expect(document.querySelector("[data-jump-latest]")).toBeNull();
 });
@@ -138,6 +140,24 @@ it("a finger that scrolls up while a picture grows stops following and shows Jum
   expect(document.querySelector("[data-jump-latest]")).toBeTruthy();
 });
 
+it("offers no way to the end while an answer opened there still shows it, and follows on once the reader is back", async () => {
+  const { pane, grow, arrive } = await mount();
+  await act(async () => resize());
+  const wheelDown = () => act(async () => pane.dispatchEvent(Object.assign(new Event("wheel", { bubbles: true }), { deltaY: 40 })));
+  await act(async () => pane.querySelector('[data-mid="picture"]')!.dispatchEvent(new Event(STOP_FOLLOW_EVENT, { bubbles: true })));
+  await act(async () => resize());
+  expect(document.querySelector("[data-jump-latest]")).toBeNull();
+  await act(async () => pane.dispatchEvent(new Event(REVEALED_EVENT)));
+  await wheelDown();
+  await arrive();
+  expect(pane.scrollHeight - pane.scrollTop - pane.clientHeight).toBe(0);
+  await act(async () => pane.querySelector('[data-mid="picture"]')!.dispatchEvent(new Event(STOP_FOLLOW_EVENT, { bubbles: true })));
+  grow();
+  await act(async () => resize());
+  expect(pane.scrollHeight - pane.scrollTop - pane.clientHeight).toBe(220);
+  expect(document.querySelector("[data-jump-latest]")).not.toBeNull();
+});
+
 describe("a menu in a shared group while a bot writes", () => {
   const menu = () => Boolean(document.querySelector("[data-message-menu]"));
   const scroll = (pane: HTMLElement, top = pane.scrollTop) => act(async () => {
@@ -174,6 +194,17 @@ describe("a menu in a shared group while a bot writes", () => {
     expect(menu()).toBe(false);
   });
 
+  it.each(["touchend", "touchcancel"])("follows again after a touch dismisses the menu and ends with %s", async type => {
+    const { pane, arrive } = await mount();
+    await open(pane);
+    expect(menu()).toBe(true);
+    await act(async () => drag(pane, 100, 100));
+    expect(menu()).toBe(false);
+    await act(async () => pane.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })));
+    await arrive();
+    expect(pane.scrollHeight - pane.scrollTop - pane.clientHeight).toBe(0);
+  });
+
   it("opens under a held finger while a new line comes in", async () => {
     const screen = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -181,9 +212,10 @@ describe("a menu in a shared group while a bot writes", () => {
       const { pane, arrive } = await mount();
       const start = new Event("touchstart", { bubbles: true, cancelable: true });
       Object.defineProperty(start, "touches", { value: [{ clientX: 100, clientY: 120 }] });
+      const top = pane.scrollTop;
       await act(async () => pane.querySelector('[data-mid="picture"]')!.dispatchEvent(start));
       await arrive();
-      await scroll(pane);
+      expect(pane.scrollTop).toBe(top);
       await act(async () => { vi.advanceTimersByTime(500); });
       expect(menu()).toBe(true);
     } finally {
@@ -221,6 +253,23 @@ it("keeps the scrollbar's upward position when a picture grows", async () => {
   grow();
   await act(async () => resize());
   expect(pane.scrollTop).toBe(300);
+});
+
+it.each([40, 200])("keeps a %d px scrollbar pull just after a level swipe across", async by => {
+  const { pane, arrive } = await mount();
+  await act(async () => pane.dispatchEvent(new Event("scroll")));
+  await act(async () => {
+    for (let i = 0; i < 10; i++) {
+      const wheel = Object.assign(new Event("wheel", { bubbles: true }), { deltaX: 60, deltaY: -12, deltaMode: 0 });
+      Object.defineProperty(wheel, "timeStamp", { value: 1000 + i * 16 });
+      pane.dispatchEvent(wheel);
+    }
+    pane.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    pane.scrollTop -= by;
+    pane.dispatchEvent(Object.defineProperty(new Event("scroll"), "timeStamp", { value: 1244 }));
+  });
+  await arrive();
+  expect(pane.scrollTop).toBe(500 - by);
 });
 
 it("keeps following when a taller viewport moves the scroll position upward", async () => {
@@ -588,7 +637,7 @@ describe("room activity jumps", () => {
       pane.scrollTop = top;
       pane.dispatchEvent(new Event("scroll"));
     });
-    const jump = (id: string) => act(async () => jumpRef.current!(id));
+    const jump = (id: string | null) => act(async () => jumpRef.current!(id));
     return { pane, host, render, lines, jump, loadOlder, rows, scroll };
   };
 
@@ -654,9 +703,10 @@ describe("room activity jumps", () => {
     await jump("r1");
     expect(rows()).not.toContain(300);
     if (how === "latest") await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
-    else { lines.push(line(301, true)); await render(); }
-    expect(rows().at(-1)).toBe(lines.length);
+    else await jump(null);
     expect(rows().length).toBeLessThanOrEqual(TRANSCRIPT_TAIL_SIZE);
+    if (how === "send") { lines.push(line(301, true)); await render(); }
+    expect(rows().at(-1)).toBe(lines.length);
     expect(host.querySelector("[data-jump-latest]")).toBeNull();
   });
 
@@ -664,14 +714,14 @@ describe("room activity jumps", () => {
     const { host, lines, jump, render, scroll, loadOlder } = await room(true, 5);
     if (how === "latest") {
       await scroll(150);
-      await scroll(90);
+      await scroll(84);
     }
     await jump("r0");
     expect(loadOlder).toHaveBeenCalledOnce();
     if (how === "failure") await act(async () => loadOlder.mock.calls[0][1]?.());
     if (how === "scroll") await scroll(95);
     if (how === "latest") await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
-    if (how === "send") { lines.push(line(6, true)); await render(); }
+    if (how === "send") { await jump(null); lines.push(line(6, true)); await render(); }
     lines.unshift(line(0));
     await render();
     expect(document.activeElement?.getAttribute("data-mid")).not.toBe("r0");

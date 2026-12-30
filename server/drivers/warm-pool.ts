@@ -5,6 +5,7 @@
 // identity generations and lifetimes.
 import os from "node:os";
 
+import { memoryReader, type MemorySource } from "../../electron/available-memory.mjs";
 import { networkAddresses } from "../pc-wake.ts";
 import { canServeTurn, type WarmSession } from "./acp/warm-eligibility.ts";
 
@@ -63,6 +64,7 @@ export interface WarmPoolOptions {
   timers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
   totalmem?: () => number;
   freemem?: () => number;
+  memory?: MemorySource;
   cpus?: () => number;
   /** Measured process-tree RSS in bytes; undefined when unmeasured. */
   treeRss?: (child: WarmChild) => number | undefined;
@@ -125,7 +127,7 @@ export class WarmPool {
     this.now = options.now ?? Date.now;
     this.timers = options.timers ?? defaultTimers;
     this.totalmem = options.totalmem ?? os.totalmem;
-    this.freemem = options.freemem ?? os.freemem;
+    this.freemem = memoryReader(options.freemem, options.memory);
     this.cpus = options.cpus ?? (() => os.cpus().length);
     this.treeRss = options.treeRss ?? ((child) => child.rssProbe?.());
     this.liveTurns = options.liveTurns ?? (() => false);

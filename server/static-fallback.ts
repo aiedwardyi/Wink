@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 
-import { STALE_RELOAD_KEY, STALE_RELOAD_WINDOW_MS } from "../shared/stale-reload.ts";
+import { RELOADS_ITSELF, STALE_RELOAD_KEY, STALE_RELOAD_WINDOW_MS } from "../shared/stale-reload.ts";
 
 export type MissingStaticResponse = { status: number; headers: Record<string, string>; body: string };
 
@@ -9,7 +9,7 @@ export type MissingStaticResponse = { status: number; headers: Record<string, st
 export const STALE_CHUNK_MODULE = `let reload = false;
 try {
   const age = Date.now() - Number(sessionStorage.getItem(${JSON.stringify(STALE_RELOAD_KEY)}));
-  reload = !(age >= 0 && age < ${STALE_RELOAD_WINDOW_MS});
+  reload = !globalThis.${RELOADS_ITSELF} && !(age >= 0 && age < ${STALE_RELOAD_WINDOW_MS});
   if (reload) sessionStorage.setItem(${JSON.stringify(STALE_RELOAD_KEY)}, String(Date.now()));
 } catch {}
 if (reload) {
