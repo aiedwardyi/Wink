@@ -34,6 +34,8 @@ it.each([
   ["the open chat was deleted and another one opened since", "b1", "before", "b2"],
   ["another chat is opened while it comes back", "b1", "meanwhile", "b2"],
   ["the only bot was deleted", "b1", "alone", "b1"],
+  ["the mouse is on the list when the bot comes back", "b0", "hover", "b0"],
+  ["the mouse is on the list and the bot's own news comes before the answer", "b0", "news", "b0"],
 ])("Undo gives the bot back and leaves the open chat open: %s", async (_name, open, picks, stays) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", Source);
@@ -73,6 +75,8 @@ it.each([
   await press("button", "Undo");
   expect(restore).toBeDefined();
   if (picks === "meanwhile") await pick();
+  if (picks === "hover" || picks === "news") await act(async () => row("b2").dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  if (picks === "news") await act(async () => Source.last.onmessage!({ data: JSON.stringify({ kind: "bot", bot: bots[1] }), lastEventId: "" }));
   await act(async () => restore!());
   expect(row("b1")).not.toBeNull();
   expect(selected).toBe(stays);
