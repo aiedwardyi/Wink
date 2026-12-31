@@ -1128,7 +1128,7 @@ export const Sidebar = memo(function Sidebar({
   const undoTrash = (botId: string) => {
     setTeamFeedback(null);
     dispatch({
-      type: "restoreBot", botId, onRestored: refreshTrash,
+      type: "restoreBot", botId, onRestored: () => { list.clear(); list.redraw(); refreshTrash(); },
       onError: (cause) => setTeamFeedback({ error: true, text: cause instanceof Error ? cause.message : String(cause) }),
     });
   };
@@ -1267,7 +1267,6 @@ export const Sidebar = memo(function Sidebar({
     tiers: Record<SidebarPriority, SidebarItem[]>;
     bySection: Map<string, SidebarItem[]>;
     sections: string[];
-    selected: string;
     empty: boolean;
     paneFolded: boolean;
   };
@@ -1353,10 +1352,10 @@ export const Sidebar = memo(function Sidebar({
   );
   // Only a folded section changes which rows it shows when the selection changes.
   const foldedPick = useStoreSelect((store) => !q && collapsedSections.size ? store.selectedId : "");
-  const layout = { tiers, bySection, sections, selected: foldedPick, empty: !matchingKeys.size, paneFolded: folded };
+  const layout = { tiers, bySection, sections, empty: !matchingKeys.size, paneFolded: folded };
   const dragPhase = drag?.away || drag?.over || itemSectionDropTarget || sectionDropTarget ? "over" : drag || draggingSectionId ? "start" : null;
   const list = useSidebarLayout(asideRef, held, layout, q, density, collapsedSections, sidebarOrder, dragPhase);
-  const { tiers: priorityItemsByTier, bySection: orderedItemsBySection, sections: sectionIds, selected, empty } = list.layout;
+  const { tiers: priorityItemsByTier, bySection: orderedItemsBySection, sections: sectionIds, empty } = list.layout;
   const sectionsReorderable = density !== "icons" && q.length === 0 && sectionIds.length > 1;
   const rowsReorderable = q.length === 0;
   const loneUnassigned = sectionIds.length === 1
@@ -1374,7 +1373,7 @@ export const Sidebar = memo(function Sidebar({
       : sectionIds.flatMap((id) =>
           sectionCollapsed(id)
             ? (orderedItemsBySection.get(id) ?? [])
-                .filter((item) => item.id !== selected)
+                .filter((item) => item.id !== foldedPick)
                 .map((item) => item.id)
             : [],
         ),
@@ -2076,8 +2075,8 @@ export const Sidebar = memo(function Sidebar({
             const sectionItems = orderedItemsBySection.get(id) ?? [];
             const lone = id === UNASSIGNED_SECTION_ID && loneUnassigned;
             const collapsed = sectionCollapsed(id);
-            const hiddenItems = collapsed ? sectionItems.filter((item) => item.id !== selected) : [];
-            const shownItems = collapsed ? sectionItems.filter((item) => item.id === selected) : sectionItems;
+            const hiddenItems = collapsed ? sectionItems.filter((item) => item.id !== foldedPick && itemByKey.has(item.key)) : [];
+            const shownItems = collapsed ? sectionItems.filter((item) => item.id === foldedPick) : sectionItems;
             return (
               <div
                 key={id}

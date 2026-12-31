@@ -474,6 +474,10 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.360": { tile: "none", reason: "Bots' working lines stay, sync, send order and chat list fixes; no feature tile this release." },
   "1.0.361": { tile: "none", reason: "The open chat first on the phone, scroll, helper, link and search fixes; no feature tile this release." },
   "1.0.362": { tile: "none", reason: "Older messages after a restart, Agentic Mode, calls, group and phone fixes; no feature tile this release." },
+  "1.0.363": { tile: "none", reason: "The bot list follows your click again; no feature tile this release." },
+  "1.0.364": { tile: "none", reason: "Installing an AI on Windows waits for a virus scanner; no feature tile this release." },
+  "1.0.365": { tile: "none", reason: "Fewer questions from a virus scanner on Windows; no feature tile this release." },
+  "1.0.366": { tile: "none", reason: "Wink no longer stands still in big chats and updates close it at once; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

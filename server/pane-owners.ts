@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 
 import { fillWorkerSteps, messageDatabase } from "./message-db.ts";
@@ -27,8 +28,11 @@ interface PaneDeps {
   asOwner?(botId: string, slot: string): boolean;
 }
 
+const ready = new WeakSet<DatabaseSync>();
+
 function database() {
   const db = messageDatabase();
+  if (ready.has(db)) return db;
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
   db.exec("CREATE TABLE IF NOT EXISTS pane_starts (pane TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
@@ -36,6 +40,8 @@ function database() {
   db.exec("CREATE TABLE IF NOT EXISTS own_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS owner_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS guest_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, at INTEGER NOT NULL)");
+  // an open transaction can still take the tables back
+  if (!db.isTransaction) ready.add(db);
   return db;
 }
 

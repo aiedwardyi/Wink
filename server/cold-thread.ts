@@ -268,6 +268,27 @@ async function committed(): Promise<void> {
   if (ended) await ended;
 }
 
+/** The note a mailbox delivery was saved as, read on the scan worker. */
+export async function coldMailboxNote(key: string): Promise<string | undefined> {
+  await committed();
+  return (await (scans ??= startReader())({ mailboxKey: key })).id;
+}
+
+/** A chat's notes for its reports, read on the scan worker, or null when the store must answer. */
+async function coldNotes<R extends { threadId: string } & ({ reports: true; repos?: boolean } | { reportTimes: true })>(store: Pick<Store, "loaded">, request: R): Promise<TailReply<R> | null> {
+  await committed();
+  if (store.loaded(request.threadId)) return null;
+  try {
+    return await (scans ??= startReader())(request);
+  } catch (error) {
+    console.error("cold report read failed; the store answers", request.threadId, error);
+    return null;
+  }
+}
+
+export const coldReports = (store: Pick<Store, "loaded">, threadId: string, repos = false) => coldNotes(store, { threadId, reports: true, repos });
+export const coldReportTimes = (store: Pick<Store, "loaded">, threadId: string) => coldNotes(store, { threadId, reportTimes: true });
+
 export async function coldOpenCredentialCards() {
   await committed();
   return (scans ??= startReader())({ openCredentials: true });

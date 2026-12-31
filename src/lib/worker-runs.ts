@@ -448,7 +448,7 @@ function resolvePermissions(events: WorkerRow[], projected: ReadonlySet<string>)
 }
 
 /** What `steps` return, taken without a pause. */
-function finish<T>(steps: Generator<undefined, T>): T {
+export function finish<T>(steps: Generator<undefined, T>): T {
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;

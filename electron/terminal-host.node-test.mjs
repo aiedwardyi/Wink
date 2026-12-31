@@ -7075,7 +7075,7 @@ const freePort = () => new Promise((resolve) => {
 test("closing a pane keeps a Wink started from it, the process that left the pane and what it starts", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
   const { dir, start, pids, close } = await handoffPane(t);
   copyInto(dir, "electron/entry.mjs", "electron/pane-reap.mjs");
-  writeInto(dir, { "package.json": '{ "type": "module" }\n', "electron/main.mjs": 'import { spawn } from "node:child_process";\nimport fs from "node:fs";\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nfs.writeFileSync("child.pid", `${child.pid}\\n`);\nfs.writeFileSync("main.pid", `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n' });
+  writeInto(dir, { "package.json": '{ "type": "module" }\n', "electron/main.mjs": 'import { spawn } from "node:child_process";\nimport fs from "node:fs";\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nfs.writeFileSync(new URL("../child.pid", import.meta.url), `${child.pid}\\n`);\nfs.writeFileSync(new URL("../main.pid", import.meta.url), `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n' });
   const wink = start(["electron/entry.mjs"]);
   const [main, child] = [await pids("main.pid"), await pids("child.pid")];
   assert.equal(main, wink);

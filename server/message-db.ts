@@ -914,6 +914,16 @@ export function committedRead<T>(read: (handle: MessageDatabase) => T): T {
   }
 }
 
+let syncAlone = false;
+
+/** While this process holds the chat sync lock, only its sync worker writes beside it, and that changes no row and no head. */
+export function onlySyncBeside(held: boolean): void {
+  syncAlone = held;
+}
+
+/** Moves when another connection can have changed a row. */
+const otherRows = (version: unknown) => syncAlone ? "sync" : Number(version);
+
 /** Check the branch and the last physical row in one snapshot, even when a different connection commits. */
 export function pageVersion(threadId: string) {
   return committedRead(database => pageState(database, threadId));
@@ -928,7 +938,7 @@ function pageState(database: MessageDatabase, threadId: string) {
   const { cursor, leaf, other } = state.get(threadId) as { cursor: number | null; leaf: string | null; other: number };
   if (cursor === null) return;
   const rows = database !== handle ? `open:${++transactionKeys}` : `${opened}:${cursor}:${changes.get(threadId) ?? 0}`;
-  return { cursor, leaf, rows, file: `${rows}:${other}` };
+  return { cursor, leaf, rows, file: `${rows}:${otherRows(other)}` };
 }
 
 const rowVersion = (database: string, cursor: number, edits = 0) => `${database}:${cursor}:${edits}`;
@@ -975,14 +985,14 @@ function databaseVersion(database = db()): string | undefined {
   if (database.isTransaction) return undefined;
   // SAFETY: PRAGMA data_version returns one integer row; it moves when another connection commits.
   const other = database.version.get() as { data_version: number };
-  return `${opened}:${other.data_version}`;
+  return `${opened}:${otherRows(other.data_version)}`;
 }
 
 /** Local edits notify the reader. A rollback or another connection's write invalidates its history. */
 export function rowsVersion(other?: number): string | undefined {
   const database = db();
   if (database.isTransaction && (!transaction || transaction.effects.length)) return undefined;
-  return `${opened}:${undone}:${other ?? database.version.get()!.data_version}`;
+  return `${opened}:${undone}:${otherRows(other ?? database.version.get()!.data_version)}`;
 }
 
 export function workerPosition(threadId: string, leaf: string, database = db()) {
@@ -1997,11 +2007,24 @@ export function roomEntryAbove(threadId: string, id: string): string | undefined
   return row && String(row.entry);
 }
 
+/** otherOptionRows, but skips the questions by ask_rows alone: on a cold disk each one read is a wait of its own. */
+export function quizRows(threadId: string): Message[] {
+  // SAFETY: This projection selects the stored message JSON.
+  const rows = db().prepare(`SELECT json FROM messages WHERE thread_id = ?1 AND kind = 'options' AND rowid NOT IN (SELECT position FROM ask_rows WHERE thread_id = ?1 AND key = ${ASK_KEYS.card}) ORDER BY rowid`).all(threadId) as Array<{ json: string }>;
+  return rows.map(rowToMessage);
+}
+
 /** A thread's options rows but the questions ask_rows notes, oldest first: a long chat holds thousands of those. */
 export function otherOptionRows(threadId: string): Message[] {
   // SAFETY: This projection selects the stored message JSON.
   const rows = db().prepare(`SELECT json FROM messages WHERE thread_id = ?1 AND kind = 'options' AND (${askCard("")}) IS NOT TRUE ORDER BY rowid`).all(threadId) as Array<{ json: string }>;
   return rows.map(rowToMessage);
+}
+
+/** The newest note saved for a mailbox delivery. No index holds the key, so it reads every keyed note: cold-thread-worker.ts runs it on its own handle. */
+export function mailboxNoteOn(handle: DatabaseSync, key: string): string | undefined {
+  const row = handle.prepare("SELECT id FROM messages WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text' AND json_extract(json, '$.mailbox.key') = ? ORDER BY at DESC LIMIT 1").get(key);
+  return row && String(row.id);
 }
 
 export type OpenCredentialCard = { threadId: string; messageId: string };

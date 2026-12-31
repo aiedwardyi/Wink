@@ -3,7 +3,6 @@ import { isTransientUpdateError } from "../shared/update-error.mjs";
 // Quiet retries after a transient background failure, then the normal schedule resumes.
 const RETRY_MS = [1, 5, 15].map((minutes) => minutes * 60_000);
 const SURFACE_AFTER_MS = 24 * 60 * 60_000;
-const UPDATE_WAIT_MS = 2 * 60_000;
 
 function versionParts(version) {
   const [core, pre = ""] = String(version ?? "").split(/-(.*)/s);
@@ -26,7 +25,6 @@ export function isNewerVersion(candidate, current) {
 
 export function createUpdaterCoordinator(updater, report, {
   quitForInstall,
-  beforeUpdate,
   onFailure = () => {},
   schedule = (run, ms) => setTimeout(run, ms).unref?.(),
   now = Date.now,
@@ -83,7 +81,7 @@ export function createUpdaterCoordinator(updater, report, {
   };
 
   function handleRejectedOperation(manual, error) {
-    if (installOperation?.saving || (error instanceof Error && routedErrors.has(error))) return;
+    if (error instanceof Error && routedErrors.has(error)) return;
     routeError(manual, error);
   }
 
@@ -111,9 +109,8 @@ export function createUpdaterCoordinator(updater, report, {
   // this listener a Squirrel.Mac failure leaves the renderer on "Restarting"
   // forever because quitAndInstall itself returns void.
   updater.on("error", (error) => {
-    // A failed re-check falls back to the known release instead of failing the click,
-    // and until the backup is saved only a check can fail.
-    if (rechecks || installOperation?.saving) return;
+    // A failed re-check falls back to the known release instead of failing the click.
+    if (rechecks) return;
     const manual = Boolean(installOperation || (downloadOperation && !downloadOperation.quiet) || checkOperation?.manual);
     routeError(manual, error);
   });
@@ -293,18 +290,7 @@ export function createUpdaterCoordinator(updater, report, {
     setState(downloadedState());
   }
 
-  async function quit(operation) {
-    if (beforeUpdate) {
-      let timer;
-      const deadline = new Promise((resolve) => { timer = schedule(resolve, UPDATE_WAIT_MS); });
-      operation.saving = true;
-      try {
-        await Promise.race([beforeUpdate(), deadline]);
-      } catch {}
-      operation.saving = false;
-      clearTimeout(timer);
-      if (installOperation !== operation) return;
-    }
+  function quit(operation) {
     try {
       // Windows NSIS (and any before-quit preventDefault cleanup) must run
       // *before* quitAndInstall spawns the installer. The app quit path
@@ -322,7 +308,7 @@ export function createUpdaterCoordinator(updater, report, {
         if (installOperation !== operation) return;
         installOperation = null;
         routeError(true, new Error("The update could not be staged. Quit the app and try again."));
-      }, UPDATE_WAIT_MS);
+      }, 2 * 60 * 1000);
       operation.timer.unref?.();
     }
   }

@@ -39,7 +39,7 @@ export interface UnlandedPr {
 
 type ReportRow = { kind?: string; text?: string; at?: number };
 
-const isReport = (message: ReportRow) => message.kind === "note" && message.at !== undefined && typeof message.text === "string" && /(?:DONE|FAIL|BLOCKED) /.test(message.text) && Boolean(parsePaneNote(message.text).status);
+export const isReport = (message: ReportRow) => message.kind === "note" && message.at !== undefined && typeof message.text === "string" && /(?:DONE|FAIL|BLOCKED) /.test(message.text) && Boolean(parsePaneNote(message.text).status);
 
 /** The rows reportedPrs reads, newest first: through the newest REPORTS_READ reports, so boot's worker can read them off the main thread. */
 export function* reportNotes<T extends ReportRow>(newestFirst: Iterable<T>): Generator<T> {
@@ -92,8 +92,8 @@ export function unlandedHeader(prs: readonly UnlandedPr[], now: number): string 
 }
 
 export interface UnlandedWorkDeps {
-  /** the thread's notes newest first, read lazily so a long thread is never parsed whole */
-  reportsBack: (threadId: string) => Iterable<{ kind?: string; text?: string; at?: number }>;
+  /** the thread's notes newest first, at least as far as reportNotes reads them */
+  reportsBack: (threadId: string) => Iterable<ReportRow> | Promise<Iterable<ReportRow>>;
   /** where gh resolves a PR the report names without its repo: the folder this task pinned */
   repoDir: (botId: string, threadId: string) => string | undefined;
   /** the installed app version; empty when unknown */
@@ -176,7 +176,7 @@ export function createUnlandedWork(deps: UnlandedWorkDeps): UnlandedWork {
     const dir = deps.repoDir(botId, threadId);
     const found = new Map<string, UnlandedPr>();
     const work = new Map<string, WorkItem>();
-    for (const ref of reportedPrs(reports ?? deps.reportsBack(threadId))) {
+    for (const ref of reportedPrs(reports ?? await deps.reportsBack(threadId))) {
       if (!ref.repo && !dir) continue;
       const key = `${ref.repo ?? dir}|${ref.number ?? ref.branch}`;
       let entry = lookups.get(key);

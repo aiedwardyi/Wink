@@ -15,6 +15,7 @@ import { bootRowsNow } from "./testing/boot-rows.ts";
 import { mailboxGrant } from "./mailbox.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { bootPaneWakes, isWakeNote } from "./pane-wake.ts";
+import { countLooks } from "./testing/count-rows.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
 import type { MailboxIdentity } from "./mailbox.ts";
@@ -394,4 +395,14 @@ it.skipIf(process.platform !== "win32").each(["ps1", "cmd", "sh"])("%s succeeds 
   expect(f.counts()).toEqual({ pings: 1, attention: 1, arrived: 1 });
   expect(f.requests()).toBe(1);
   expect(readdirSync(f.profile).sort()).toEqual(["terminal-discovery.json"]);
+});
+
+it("takes a queued report without looking into every note a helper ever sent", async () => {
+  const f = await fixture();
+  for (let n = 0; n < 300; n++) f.store.appendMessage(f.bot.threadId, { role: "bot", kind: "note", text: `old ${n}`, mailbox: { key: `key ${n}` } });
+  const seen = countLooks("$.mailbox.key");
+  const payload = { kind: "report", text: "DONE Review branch=local sha=abc dirty=no", messageId: randomUUID(), sentAt: Date.now(), queued: true as const };
+  const receipt = reply.parse(await (await f.post(payload)).json());
+  expect(seen.looks).toBeLessThan(20);
+  expect(f.notes().at(-1)?.id).toBe(receipt.id);
 });

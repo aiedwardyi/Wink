@@ -2454,12 +2454,7 @@ app.whenReady().then(async () => {
   if (win.isVisible()) windowShown();
   else win.once("show", windowShown);
   if (resetFailed) void dialog.showMessageBox(win, { type: "info", message: nativeText("settings.startFresh.error") });
-  if (!verifyProbe) startUpdater(win, nativeText, () => terminalHost.liveWorkerCount({ closing: true }), () =>
-    fetch(`http://127.0.0.1:${SERVER_PORT}/api/update/backup`, {
-      method: "POST",
-      headers: serverToken ? { Authorization: `Bearer ${serverToken}` } : {},
-      redirect: "error",
-    }));
+  if (!verifyProbe) startUpdater(win, nativeText, () => terminalHost.liveWorkerCount({ closing: true }));
   // Register before the packaged harness wait: on Darwin, closing the
   // connecting window does not quit, and a dock click in that interval
   // must be able to bring it back.

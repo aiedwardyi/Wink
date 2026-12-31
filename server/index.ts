@@ -234,7 +234,7 @@ import { freshCopyLine } from "./fresh-copy-log.ts";
 import { createRequestQuiet, createSignInWarm, oneEngine, warmEngines } from "./engine-warm.ts";
 import { warmPool } from "./drivers/warm-pool.ts";
 import { OPEN_CHAT_HEADER, offscreenLimit, WORKER_STATUS_HEADER } from "./chat-tail.ts";
-import { chatListPage, coldListRows, coldLoad, coldLoading, coldMessagePage, coldOpenCredentialCards, coldQuickAsks, coldRoomPage, earlierReplies, indexChats, noteOlderRows, openedOn, picturePages, sentFileIds, syncedPage, warmChats } from "./cold-thread.ts";
+import { chatListPage, coldListRows, coldLoad, coldLoading, coldMessagePage, coldOpenCredentialCards, coldQuickAsks, coldReports, coldReportTimes, coldRoomPage, earlierReplies, indexChats, noteOlderRows, openedOn, picturePages, sentFileIds, syncedPage, warmChats } from "./cold-thread.ts";
 import {
   isEffortLevel,
   newId,
@@ -4688,14 +4688,14 @@ const restBack = createRestBack({
 });
 const projectNotesCheck = createProjectNotesCheck({
   notesPath: (botId) => store.bot(botId)?.projectNotes,
-  reportTimes: (botId) => {
+  reportTimes: async (botId) => {
     const bot = store.bot(botId);
-    return bot ? workerReportTimes([...store.notesBack(bot.threadId)]) : [];
+    return bot ? await coldReportTimes(store, bot.threadId) ?? workerReportTimes([...store.notesBack(bot.threadId)]) : [];
   },
 });
 for (const bot of store.bots) if (bot.projectNotes) void projectNotesCheck.refresh(bot.id);
 const unlandedWork = createUnlandedWork({
-  reportsBack: (threadId) => store.notesBack(threadId),
+  reportsBack: async (threadId) => await coldReports(store, threadId) ?? store.notesBack(threadId),
   // a task keeps the folder it pinned; lastProjectCwd is the next task's
   repoDir: (botId, threadId) => {
     const pinned = store.taskByThread(botId, threadId)?.cwd;
@@ -4720,7 +4720,7 @@ const knownRepos = createKnownRepos({ saved: (botId) => store.bot(botId)?.knownR
 }, cited: async (botId, boot) => {
   const bot = store.bot(botId);
   if (!bot) return [];
-  const reports = [...reportNotes(boot ?? repoNotes(store, bot.threadId))].map((row) => row.text ?? "");
+  const reports = [...reportNotes(boot ?? await coldReports(store, bot.threadId, true) ?? repoNotes(store, bot.threadId))].map((row) => row.text ?? "");
   return reposIn([...botAsks(bot, (threadId) => store.taskPacket(threadId), notOwnerChats()).map((ask) => ask.ref ?? ""), ...reports]);
 } });
 // A chat's bound folder and the model that last took its turn, for its tries.
@@ -14369,10 +14369,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const update = await updateBridgeResponse(terminalBridgeAccess, "state");
       return json(res, update.status, update.body);
     }
-    if (method === "POST" && path === "/api/update/backup") {
-      await backups.beforeUpdate();
-      return json(res, 200, { ok: true });
-    }
     m = path.match(/^\/api\/update\/(check|download|install)$/);
     if (m && method === "POST") {
       const update = await updateBridgeResponse(terminalBridgeAccess, m[1] as "check" | "download" | "install");
@@ -15234,7 +15230,7 @@ void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
-const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => botWorking(bot.id)), log: (line) => console.warn(line) });
+startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => botWorking(bot.id)), log: (line) => console.warn(line) });
 const ownDevices = () => [{ host: phoneAccess.presenceHost() ?? "", name: thisPcName(), memberLabels: hostedMemberLabels() }, ...(profileSyncSettings.folder ? listDevices(profileSyncSettings.folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [])
   .map((pc) => pc.current ? { ...pc, memberLabels: undefined } : pc)];
 startTeamSnagOwner({

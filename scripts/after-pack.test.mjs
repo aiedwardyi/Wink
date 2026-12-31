@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import afterPack, { validateMacLocales, validateOrtNative } from "./after-pack.mjs";
+import afterPack, { validateMacLocales, validateNodePtyConpty, validateOrtNative } from "./after-pack.mjs";
+import { OWN_FILES } from "./build-windows-own.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 
 const temporaryDirectories = [];
@@ -88,6 +89,41 @@ describe("Windows ConPTY resources", () => {
     await afterPack({ electronPlatformName: "win32", appOutDir });
     fs.unlinkSync(path.join(conpty, "conpty.dll"));
     await expect(afterPack({ electronPlatformName: "win32", appOutDir })).rejects.toThrow("conpty.dll");
+  });
+
+  it("lets only the kept conpty.node and the maker's other files out", async () => {
+    const { resources } = fixture();
+    const root = path.join(resources, "terminal", "node-pty");
+    const release = path.join(root, "build", "Release");
+    const prebuilds = path.join(root, "prebuilds", "win32-x64");
+    fs.mkdirSync(path.join(release, "conpty"), { recursive: true });
+    fs.mkdirSync(prebuilds, { recursive: true });
+    for (const name of ["conpty.dll", "OpenConsole.exe"]) fs.writeFileSync(path.join(release, "conpty", name), "fixture");
+    fs.copyFileSync(path.join(OWN_FILES, "conpty.node"), path.join(release, "conpty.node"));
+    const maker = ["pty.node", "conpty_console_list.node", "winpty.dll", "winpty-agent.exe"];
+    for (const name of maker) {
+      await expect(validateNodePtyConpty(resources, "win32", true)).rejects.toThrow(name);
+      fs.writeFileSync(path.join(prebuilds, name), "fixture");
+    }
+    await validateNodePtyConpty(resources, "win32", true);
+    for (const name of maker) {
+      fs.writeFileSync(path.join(release, name), "fixture");
+      await expect(validateNodePtyConpty(resources, "win32", true)).rejects.toThrow(`second build of the maker's files: ${name}`);
+      fs.unlinkSync(path.join(release, name));
+    }
+    fs.appendFileSync(path.join(release, "conpty.node"), "x");
+    await expect(validateNodePtyConpty(resources, "win32", true)).rejects.toThrow("not the kept one");
+  });
+
+  it("lets only the kept give-way.dll and point-ask.exe out", async () => {
+    const { appOutDir, resources } = fixture();
+    for (const name of ["give-way.dll", "point-ask.exe"]) {
+      fs.copyFileSync(path.join(OWN_FILES, name), path.join(resources, name));
+      await afterPack({ electronPlatformName: "win32", appOutDir });
+      fs.appendFileSync(path.join(resources, name), "x");
+      await expect(afterPack({ electronPlatformName: "win32", appOutDir })).rejects.toThrow(name);
+      fs.unlinkSync(path.join(resources, name));
+    }
   });
 
   it("rejects symlinked terminal ancestry", async () => {
