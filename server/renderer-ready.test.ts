@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server, ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -42,6 +44,41 @@ describe("renderer startup", () => {
     response.emit("finish");
     await ready;
     expect(server.listenerCount("request")).toBe(0);
+  });
+
+  it("sends a new page its files before the fat import, and does not wait for a page the window kept", async () => {
+    const staticDir = mkdtempSync(join(tmpdir(), "wink-first-page-"));
+    try {
+      writeFileSync(join(staticDir, "index.html"), '<script src="/assets/index-a.js"></script><link rel="stylesheet" href="/assets/index-b.css"><link href="/app-icon.svg">');
+      const open = async (status: number) => {
+        const server = new EventEmitter() as Server;
+        const ready = vi.fn();
+        const done = waitForFirstPage(server, staticDir).then(ready);
+        const send = async (url: string) => {
+          const response = Object.assign(new EventEmitter(), { statusCode: url === "/" ? status : 200 }) as unknown as ServerResponse;
+          server.emit("request", { method: "GET", url }, response);
+          response.emit("finish");
+          await Promise.resolve();
+          await Promise.resolve();
+        };
+        await send("/");
+        return { server, ready, done, send };
+      };
+
+      const fresh = await open(200);
+      expect(fresh.ready).not.toHaveBeenCalled();
+      await fresh.send("/assets/index-b.css");
+      expect(fresh.ready).not.toHaveBeenCalled();
+      await fresh.send("/assets/index-a.js");
+      await fresh.done;
+      expect(fresh.server.listenerCount("request")).toBe(0);
+
+      const kept = await open(304);
+      await kept.done;
+      expect(kept.server.listenerCount("request")).toBe(0);
+    } finally {
+      rmSync(staticDir, { recursive: true, force: true });
+    }
   });
 
   it("still starts when no renderer reaches the listener", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FolderOpen, Loader2 } from "lucide-react";
 
 import { nextWinkAvatar } from "../../shared/bot-avatar";
@@ -8,14 +8,20 @@ import { isImeKey } from "@/lib/composer-enter";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { providerModelChoices } from "@/lib/custom-models";
 import type { ProviderKind } from "../../shared/local-models";
+import { botDraftId, restoreComposerDraft } from "@/lib/drafts";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { readyFirstChat } from "@/lib/first-chat";
 import { BotAvatar } from "./Avatar";
+import { FirstDial } from "./ModelPicker";
 import { useSubmittedField } from "@/lib/saved-field";
 import { useI18n } from "@/lib/i18n";
 import { Presence } from "@/lib/use-presence";
 import { trackFeature } from "@/lib/usage-stats";
 import { RecentlyDeletedPanel, type TrashedBot } from "./SidebarConversations";
 import { AccountPicker } from "./UsageAccounts";
+
+/** A bot made sooner opens its chat without a flash on the button. */
+const SLOW_MS = 300;
 
 export function CreateBotSheet({
   required,
@@ -40,11 +46,15 @@ export function CreateBotSheet({
   const folderName = useSubmittedField(`create:${initialSection ?? ""}:folder`);
   const folder = folderName.draft ?? "";
   const [saving, setSaving] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [trash, setTrash] = useState<TrashedBot[]>([]);
   const [trashOpen, setTrashOpen] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const typedRef = useRef<HTMLTextAreaElement>(null);
+  const typed = useRef("");
+  const firstChat = useRef<(() => Promise<void>) | null>(null);
   const canPick = Boolean(window.ogb?.pickFolder);
   const noEngines = isEmptyEngineLaunch(state.instances) && botName.draft === null && folderName.draft === null;
   const choices = providerKind ? providerModelChoices(state.instances).filter((choice) => choice.kind === providerKind) : [];
@@ -65,6 +75,19 @@ export function CreateBotSheet({
     if (required) refreshTrash();
   }, [required]);
 
+  useEffect(() => {
+    if (!required || closing) return;
+    const left = new AbortController();
+    firstChat.current = readyFirstChat(left.signal);
+    return () => left.abort();
+  }, [required, closing]);
+
+  useLayoutEffect(() => {
+    if (!saving || closing) return;
+    const long = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(long);
+  }, [saving, closing]);
+
   const close = () => {
     if (!required && !saving) {
       botName.change(null);
@@ -75,7 +98,7 @@ export function CreateBotSheet({
   };
 
   useEffect(() => {
-    if (!closing) inputRef.current?.focus();
+    if (!closing) (saving ? typedRef : inputRef).current?.focus();
   }, [closing, saving]);
 
   useEffect(() => {
@@ -141,6 +164,8 @@ export function CreateBotSheet({
         modelSelection: selection ?? undefined,
         requireAvailableModel: providerKind ? true : undefined,
       };
+      // The event about the new bot can open its chat before this request is answered.
+      await firstChat.current?.();
       const result: { bot: Bot } = await api("/api/bots", {
         method: "POST",
         body: JSON.stringify(payload),
@@ -148,11 +173,13 @@ export function CreateBotSheet({
       nameSaved();
       folderSaved();
       trackFeature("bot.create");
+      if (typed.current && !onCreated) restoreComposerDraft(botDraftId(result.bot.id, result.bot.threadId), { text: typed.current, attachments: [] });
       dispatch({ type: "botAdded", bot: result.bot, focusComposer: !onCreated, activate: !onCreated });
       onCreated?.(result.bot);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
       setSaving(false);
+      setSlow(false);
     } finally {
       done();
     }
@@ -160,6 +187,7 @@ export function CreateBotSheet({
 
   return (
     <div
+      data-one-press=""
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px]"
@@ -211,6 +239,7 @@ export function CreateBotSheet({
               ref={inputRef}
               id="create-bot-name"
               value={name}
+              readOnly={saving}
               maxLength={BOT_PROFILE_LIMITS.name}
               onChange={(event) => botName.change(event.target.value)}
               onKeyDown={(event) => {
@@ -239,6 +268,7 @@ export function CreateBotSheet({
                 <input
                   id="create-bot-folder"
                   value={folder}
+                  readOnly={saving}
                   onChange={(event) => folderName.change(event.target.value)}
                   placeholder={t(canPick ? "createBot.folderPlaceholder" : "createBot.folderTypePlaceholder")}
                   className="min-w-0 flex-1 rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 font-mono text-[13px] text-ink placeholder:font-sans placeholder:text-[15px] placeholder:text-ink-secondary focus:border-accent/70 focus:outline-none"
@@ -277,13 +307,18 @@ export function CreateBotSheet({
                   {t("createBot.cancel")}
                 </button>
               )}
+              <span role="status" className="sr-only">{saving && t("createBot.adding")}</span>
+              {/* The name is sent: what is typed from here on is the first line of the chat. */}
+              {saving && <textarea ref={typedRef} tabIndex={-1} aria-label={t("createBot.adding")} defaultValue={typed.current} onChange={(event) => { typed.current = event.target.value; }} className="sr-only" />}
               <button
                 type="submit"
-                disabled={saving || needsChoice}
-                className="flex min-w-[140px] items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-[14px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 max-sm:min-w-0 max-sm:flex-1"
+                aria-busy={saving || undefined}
+                aria-disabled={slow || undefined}
+                disabled={needsChoice}
+                className="flex min-w-[140px] items-center justify-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-[14px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 aria-disabled:opacity-40 max-sm:min-w-0 max-sm:flex-1"
               >
-                {saving && <Loader2 size={15} className="animate-spin" />}
-                {saving ? t("createBot.adding") : t("createBot.start")}
+                {slow && <Loader2 size={15} className="animate-spin" />}
+                {slow ? t("createBot.adding") : t("createBot.start")}
               </button>
             </div>
             {required && trash.length > 0 && (
@@ -298,6 +333,7 @@ export function CreateBotSheet({
           </form>
         )}
       </div>
+      {required && <FirstDial instances={state.instances} config={state.config} />}
       <Presence open={trashOpen}>
         {(panelClosing) => (
           <RecentlyDeletedPanel bots={trash} closing={panelClosing} onClose={() => setTrashOpen(false)} onChanged={refreshTrash} onRestored={() => {}} />

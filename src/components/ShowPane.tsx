@@ -15,6 +15,7 @@ import { neighborId } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
 import { LazyFallback, lazyView } from "@/lib/stale-build";
+import { useStartFlow } from "@/lib/start-flow";
 import { useTabSwipe } from "@/lib/use-tab-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool, verifyCardAction } from "@/lib/verify-watch";
 import { GroupActivity } from "./GroupActivity";
@@ -34,6 +35,7 @@ import "./PaneTray.css";
 import "./MemberCard.css";
 
 const ShowPdf = lazyView(() => import("./ShowPdf"));
+const StartBar = lazyView(() => import("./StartBar"));
 const CodePane = lazyView(() => import("./CodePane").then((m) => ({ default: m.CodePane })));
 const FoldersSlot = lazyView(() => import("./FoldersPane").then((m) => ({ default: m.FoldersPane })));
 export const warmPaneTools = () => Promise.all([CodePane.preload(), FoldersSlot.preload()]);
@@ -103,6 +105,7 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : folders ? "folders" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
   const threadId = source?.threadId ?? item?.threadId ?? watch?.threadId;
+  const startFlow = useStartFlow(source?.threadId ?? "");
   const opened = usePaneTabs(threadId);
   const activeEntry: PaneEntry | null = tab === "show" ? item! : tab === "tools" ? null : tab;
   const active = activeEntry && tabKey(activeEntry);
@@ -391,6 +394,7 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
           {peopleTab}
         </div>
       )}
+      {phone && !closing && startFlow && source && <StartBar threadId={source.threadId} flow={startFlow} botId={startFlow.bot ?? botId ?? ""} rows={source.messages} />}
     </aside>
   );
   // The chat's dock is a size container, which would trap a fixed sheet under the app's own buttons. One portal box moves between the dock and the body, so crossing the phone width keeps the pane mounted.

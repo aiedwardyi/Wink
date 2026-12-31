@@ -2289,7 +2289,7 @@ export class Store {
   dismissOnboardingCard(threadId: string): Message | null {
     // A hosted room can receive many user lines while loaded. Look for a quiz
     // through the same options index as a cold chat instead of walking the log.
-    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.otherOptionRows(threadId);
+    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.quizRows(threadId);
     const card = rows.find(
       (message) =>
         message.kind === "options" && message.card && !message.card.requestId && !message.card.askUser && !message.card.dismissed,

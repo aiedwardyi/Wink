@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy } from "lucide-react";
 
@@ -20,6 +20,21 @@ interface Pairing {
 interface DevicesBody {
   phones: { id: string; name: string }[];
   paired?: { id: string; phone: { id: string; name: string } } | null;
+}
+
+/** What a look of its own gets of the code. */
+export interface PairingCode {
+  url?: string;
+  digits?: string;
+  /** Where the digits are typed. */
+  page?: string;
+  left: number;
+  time: string;
+  paired: boolean;
+  problem?: string;
+  busy: boolean;
+  renew: () => void;
+  cancel: () => void;
 }
 
 const PAIRING_POLL_MS = 2_000;
@@ -79,7 +94,7 @@ function countdown(ms: number): string {
 }
 
 /** A 6-digit code and QR for a phone without Google. Each mount is a new opening under `owner` and makes its first code. */
-export function PhonePairing({ owner, request = api, onPaired, onClose, chat }: { chat?: boolean; owner: PairingOwner; request?: typeof api; onPaired: () => void; onClose: () => void }) {
+export function PhonePairing({ owner, request = api, onPaired, onClose, show }: { owner: PairingOwner; request?: typeof api; onPaired: () => void; onClose: () => void; show?: (code: PairingCode) => ReactNode }) {
   const { t } = useI18n();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [paired, setPaired] = useState<string | null>(null);
@@ -199,10 +214,15 @@ export function PhonePairing({ owner, request = api, onPaired, onClose, chat }: 
     } catch {}
   };
 
+  if (show) return <div data-phone-pairing ref={qrRef}>{show({
+    url: pairing?.url, digits: pairing?.code, page: page ? page.host + page.pathname : undefined, left, time: countdown(left), paired: Boolean(paired),
+    problem: error ? t("settings.phoneAccess.pairError") : cancelFailed ? t("settings.phoneAccess.cancelError") : undefined, busy: busy || cancelling,
+    renew: () => void make(opening.current!), cancel: () => void cancel(opening.current!),
+  })}</div>;
   return (
     <div data-phone-pairing ref={qrRef} className="flex flex-col items-center rounded-xl bg-inset px-4 py-4 text-center">
       {paired ? (
-        <p className="text-[12.5px] text-success">{chat ? t("connector.connected") : t("settings.phoneAccess.paired", { name: paired })}</p>
+        <p className="text-[12.5px] text-success">{t("settings.phoneAccess.paired", { name: paired })}</p>
       ) : error ? (
         <p role="alert" className="text-[12.5px] text-danger">{t("settings.phoneAccess.pairError")}</p>
       ) : pairing && left > 0 ? (
@@ -213,14 +233,14 @@ export function PhonePairing({ owner, request = api, onPaired, onClose, chat }: 
           <div data-pairing-code className="mt-3 font-mono text-[22px] tracking-[0.25em] text-ink">
             {pairing.code}
           </div>
-          <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t(chat ? "startCard.once" : "settings.phoneAccess.scan")}</p>
-          {!chat && <div className="mt-1.5 flex max-w-full min-w-0 items-center gap-2">
+          <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("settings.phoneAccess.scan")}</p>
+          <div className="mt-1.5 flex max-w-full min-w-0 items-center gap-2">
             <span data-pairing-address title={page!.href} className="min-w-0 truncate text-[12px] text-ink">{page!.host}{page!.pathname}</span>
             <button type="button" onClick={() => void copyPage()} className={cn(ROW_BUTTON, "gap-1.5")}>
               {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
               {copied ? t("settings.phoneLink.copied") : t("settings.phoneLink.copy")}
             </button>
-          </div>}
+          </div>
           <p className="mt-1 text-[11.5px] text-ink-secondary">{t("settings.phoneAccess.expiresIn", { time: countdown(left) })}</p>
         </>
       ) : pairing ? (
@@ -228,7 +248,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose, chat }: 
       ) : null}
       {cancelFailed && <p role="alert" className="mt-2 text-[12.5px] text-danger">{t("settings.phoneAccess.cancelError")}</p>}
       <div className="mt-3 flex gap-2">
-        {(error || (pairing && left <= 0) || (!chat && paired)) && (
+        {(error || (pairing && left <= 0) || paired) && (
           <button type="button" disabled={busy || cancelling} onClick={() => void make(opening.current!)} className={button}>
             {t("settings.phoneAccess.newCode")}
           </button>

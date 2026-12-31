@@ -218,6 +218,7 @@ export function GroupWizard({
 
   return createPortal(
     <div
+      data-one-press=""
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"

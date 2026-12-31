@@ -1,0 +1,70 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+
+import { beginStartFlow, endStartFlows, patchStartFlow, roomStartFlow, startFlow, tickStartFlow } from "./start-flow";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  endStartFlows();
+  localStorage.clear();
+});
+/** The same browser after a restart. */
+async function later() {
+  vi.resetModules();
+  return import("./start-flow");
+}
+
+it("remembers what was started, not what only this window showed", async () => {
+  beginStartFlow("nova", "model");
+  tickStartFlow("nova", "model");
+  beginStartFlow("nova", "build", { after: "row-1", open: true, sign: "allow", asks: "sign-in" });
+  expect(startFlow("nova")).toMatchObject({ open: true, sign: "allow", asks: "sign-in" });
+  expect((await later()).startFlow("nova")).toEqual({ line: "build", done: ["model"], after: "row-1" });
+});
+
+it("changes nothing where no line was started", () => {
+  patchStartFlow("nova", { open: true });
+  expect(startFlow("nova")).toBeUndefined();
+  tickStartFlow("nova", "duo");
+  roomStartFlow("nova", "nova", { id: "r", threadId: "room" });
+  expect(startFlow("room")).toBeUndefined();
+  beginStartFlow("nova", "duo");
+  const before = startFlow("nova");
+  patchStartFlow("nova", { done: [] });
+  expect(startFlow("nova")).toBe(before);
+});
+
+it.each([["blocked", ["getItem", "setItem", "removeItem"]], ["full", ["setItem"]]] as const)("goes on in this window when storage is %s", (_, calls) => {
+  for (const call of calls) vi.spyOn(Storage.prototype, call).mockImplementation(() => { throw new DOMException("no", "SecurityError"); });
+  expect(startFlow("nova")).toBeUndefined();
+  beginStartFlow("nova", "build");
+  tickStartFlow("nova", "build");
+  expect(startFlow("nova")).toMatchObject({ done: ["build"] });
+  endStartFlows();
+  expect(startFlow("nova")).toBeUndefined();
+});
+
+it("begins a line with nothing of the one before but the other ticks", () => {
+  beginStartFlow("nova", "duo", { after: "row-1", open: true });
+  roomStartFlow("nova", "nova", { id: "r", threadId: "room" });
+  expect(startFlow("nova")).toMatchObject({ room: "r", open: false });
+  tickStartFlow("nova", "duo");
+  tickStartFlow("nova", "model");
+  beginStartFlow("nova", "duo", { after: "row-2" });
+  expect(startFlow("nova")).toEqual({ line: "duo", done: ["model"], after: "row-2", open: false });
+});
+
+it("ends in every chat at once", async () => {
+  beginStartFlow("nova", "friend");
+  roomStartFlow("nova", "nova", { id: "r", threadId: "room" });
+  expect(startFlow("room")).toEqual({ line: "friend", done: [], bot: "nova" });
+  endStartFlows();
+  expect(startFlow("nova")).toBeUndefined();
+  expect(startFlow("room")).toBeUndefined();
+  expect((await later()).startFlow("room")).toBeUndefined();
+});
+
+it.each(["{", "null", '{"nova":{"line":"unknown"}}', '{"nova":null}'])("reads %s as nothing started", (kept) => {
+  localStorage.setItem("omb-start-flow", kept);
+  expect(startFlow("nova")).toBeUndefined();
+});

@@ -285,7 +285,7 @@ export function cancelQuickAsks(store: Pick<Store, "unansweredAsks" | "onActiveP
       // a stopped ask reads as handed off, so it is neither pending nor recovered
       stopReplyRow(id, () => store.patchMessage(threadId, id, { quick: { state: "handoff" } }), failures);
     }
-    for (const row of store.activePathBack(threadId)) {
+    for (const row of store.activePathBack(threadId, {})) {
       if (endsNoteWindow(row)) break;
       if (row.steered) stopped.add(row.id);
     }

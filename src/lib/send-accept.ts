@@ -446,7 +446,7 @@ export type SendPostReceipt = {
   queued?: boolean;
   queueId?: string;
   error?: string;
-  /** A group line nobody was asked to answer: no turn will start. */
+  /** A line nobody was asked to answer, or one Wink answers itself: no turn will start. */
   idle?: boolean;
 };
 

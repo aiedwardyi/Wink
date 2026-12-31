@@ -56,7 +56,7 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
       wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guests: { here: "", quote: "" }, guestTurnInput: () => ({}), fitRoom, catalogWindow: 200_000, roomLines: [], roomRecord: null, roomContext: "", sentContext: "", roomLimit: undefined, topics: "", forGuests: false, group: store.groupByThread(threadId), latestUser: undefined, duoNote: () => "", text: "", finishedNotice: "", roomPauseNotice: () => "",
       detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, privateHelper: false, guestRoster: undefined, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
-      accountNote: { commit: vi.fn() }, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
+      accountNote: { commit: vi.fn() }, addNote: undefined, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
     };
     const send = room
       ? section("\n      wordlessReply.dispatched(threadId, typed);", "\n    })\n      .then((started)")

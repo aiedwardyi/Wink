@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { credentialCardTarget, credentialIsConfigured, credentialResumeOutcome } from "../shared/credential-request.ts";
-import { isAppMakerSend } from "../shared/start-cards.ts";
 import { wasTyped, type CallTag } from "../shared/live-call.ts";
 import { mentionPlaces, placedMentions } from "../shared/mention-picks.ts";
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
@@ -36,6 +35,7 @@ import { acceptedSendMatch, keptPasted, KeyedTurns, parsePasted, parseSendId, se
 import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { onceStored, sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
 import { beginSteer, bindQueuedInterrupt, cancelQueuedSends, cancelSteeredMessage, clearSendRunning, editQueuedSends, hasQueuedSwitch, hasWaitedLine, holdQueuedSends, isSendCancelled, joinRunning, queuedCardAnswer, queuedSteeredMessage, queueMark, queueSteeredMessage, retryAccountFor, rewordQueuedSend, runningLine, sendPlace, takenSteer, waitingSends, withQueuedSend, type RetryAccount, type SendPromotion } from "./steer-queue.ts";
+import { isStartLine, startQuestion } from "./start-lines.ts";
 import { doneSteps } from "./stopped-reply.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
@@ -704,7 +704,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // receipt after a task switch, while a genuinely new send still has to
       // target the task that is active now.
       const sendId = parseSendId(body.sendId);
-      if (isAppMakerSend({ sendId, text }) && deps.botCaller?.(req)) return json(res, 403, { error: "owner only" });
+      if (isStartLine({ sendId, text }) && deps.botCaller?.(req)) return json(res, 403, { error: "owner only" });
       const queueId = parseSendId(body.queueId);
       const original = body.threadId ?? bot.threadId;
       let threadId = store.followedThread(bot, original);
@@ -904,6 +904,14 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               return await delivery;
             }
             if (earlier) return { ok: true as const, queued: true as const, queueId, threadId, actedAt, sentAfterId, waited: true };
+            const question = human && !queueId ? await startQuestion({ sendId, text }, process.env.OMB_DESKTOP_DIR) : null;
+            if (question) {
+              const message = store.appendMessage(threadId, { role: "user", kind: "text", text, sendId, pasted, actedAt, sendSeq, sentAfterId });
+              store.titleTaskFromFirstMessage(bot.id, text, threadId);
+              store.appendMessage(threadId, { role: "bot", kind: "options", card: question });
+              turn.leave();
+              return { ok: true as const, idle: true as const, threadId, message };
+            }
             const start = (onStored?: (message: Message) => void) => startTurn(bot.id, text, { ...(!human && { botCaller: true }), threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, pasted, peerPicks, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}), onStored });
             // a card's answer and a held send are settled by how the start ends
             const started = answersCard || queueId ? start() : onceStored(start);

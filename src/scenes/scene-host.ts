@@ -53,6 +53,14 @@ export type SceneHost = {
   stop(): void;
 };
 
+/** A color of this skin, 0 to 1 each. The build writes #ffffff as #fff. */
+export function skinColor(look: Element, name: string): [number, number, number] | undefined {
+  const hex = getComputedStyle(look).getPropertyValue(name).trim().match(/^#(?:([\da-f]{2})([\da-f]{2})([\da-f]{2})|([\da-f])([\da-f])([\da-f])$)/i);
+  if (!hex) return;
+  const part = (n: number) => parseInt(hex[n] ?? hex[n + 3].repeat(2), 16) / 255;
+  return [part(1), part(2), part(3)];
+}
+
 /** `look` carries the skin; a theme tile is its own, while rest always follows `root`. */
 export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLElement = document.documentElement, look: HTMLElement = root): SceneHost {
   let on = false;
@@ -105,8 +113,8 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
     reduced: () => reducedMotion(),
     skin: () => look.dataset.skin ?? "",
     dark() {
-      const m = getComputedStyle(look).getPropertyValue("--color-app").trim().match(/^#(..)(..)(..)/);
-      return !m || 0.2126 * parseInt(m[1], 16) + 0.7152 * parseInt(m[2], 16) + 0.0722 * parseInt(m[3], 16) < 128;
+      const c = skinColor(look, "--color-app");
+      return !c || 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] < 0.502;
     },
     rectIn(el) {
       const a = el.getBoundingClientRect();
@@ -138,7 +146,7 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
   }) : undefined;
   const watch = () => {
     idle.observe(root, { attributes: true, attributeFilter: ["data-orbit-idle"] });
-    if (api.layer.hasAttribute("data-chat-scene")) idle.observe(api.layer, { attributes: true, attributeFilter: ["data-covered"] });
+    idle.observe(api.layer, { attributes: true, attributeFilter: ["data-covered"] });
     view?.observe(api.layer);
   };
   watch();

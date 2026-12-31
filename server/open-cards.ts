@@ -5,6 +5,8 @@ import { ASK_BATCH, ASK_KEYS, askLink, askQuestion, askState, askWords, messageD
 import type { Message } from "./store.ts";
 
 type Found = { place: number; message: Message };
+/** One key's rows: the first between two places, or all their places. */
+type Seek = { key: string; first: StatementSync; all: StatementSync };
 const { card, older, open } = ASK_KEYS;
 // REPLACE leaves a moved row's old entry behind: each reader checks the row it gets
 const noted = (key: string, index = "sqlite_autoindex_ask_rows_1") => `SELECT m.rowid AS place, m.json FROM ask_rows a INDEXED BY ${index} CROSS JOIN messages m ON m.rowid = a.position AND m.thread_id = a.thread_id WHERE a.thread_id = ? AND ${key}`;
@@ -38,12 +40,26 @@ export function openAskCards(threadId: string, leaf: string | null): Message[] |
   let path: Array<{ top: number; bottom: number }>;
   // a synced row can be stored before its parent, so the path may come back up
   let rising: boolean;
+  let lowest: number[];
+  const places = new Map<string, number[]>();
   const readPath = () => {
     path = leaf === null ? [{ bottom: 0, top: Number.MAX_SAFE_INTEGER }] : [...stretchesUp(threadId, leaf, from)];
     rising = path.every(({ top }, i) => !i || top < path[i - 1]!.bottom);
+    // the last piece may come back into another one
+    lowest = path.slice(0, -1).map((_, i) => i).sort((a, b) => path[a]!.bottom - path[b]!.bottom);
+    places.clear();
+  };
+  const stretchOf = (place: number) => {
+    let low = 0;
+    for (let end = lowest.length; low < end;) {
+      const middle = (low + end) >> 1;
+      if (path[lowest[middle]!]!.bottom <= place) low = middle + 1;
+      else end = middle;
+    }
+    const holds = (i: number | undefined) => i !== undefined && path[i] !== undefined && path[i]!.bottom <= place && place <= path[i]!.top;
+    return holds(lowest[low - 1]) ? lowest[low - 1]! : holds(path.length - 1) ? path.length - 1 : -1;
   };
   readPath();
-  const stretchOf = (place: number) => path.findIndex(({ top, bottom }) => bottom <= place && place <= top);
   const onPath = ({ place }: Found) => {
     if (from && stretchOf(place) < 0 && (place < from || db.prepare("SELECT 1 FROM worker_step_rows WHERE thread_id = ? AND position < ? AND parent_position >= ? LIMIT 1").get(threadId, from, from))) {
       from = 0;
@@ -57,7 +73,31 @@ export function openAskCards(threadId: string, leaf: string | null): Message[] |
 
   // typed lines not noted yet: a batch is noted once it is full
   const tail = db.prepare(`SELECT m.rowid AS place, m.json FROM messages m NOT INDEXED WHERE m.rowid > (SELECT MAX(rowid) FROM messages) / ${ASK_BATCH} * ${ASK_BATCH} AND m.thread_id = ? AND ${typedRow("m.")} ORDER BY m.rowid`).all(threadId).map(found);
-  const seek = (key: string, index?: string) => db.prepare(`${noted(key, index)} AND a.position > ? AND a.position < ? ORDER BY a.position LIMIT 1`);
+  const seek = (key: string, index = "sqlite_autoindex_ask_rows_1"): Seek => ({
+    key,
+    first: db.prepare(`${noted(key, index)} AND a.position > ? AND a.position < ? ORDER BY a.position LIMIT 1`),
+    all: db.prepare(`SELECT a.position AS place FROM ask_rows a INDEXED BY ${index} WHERE a.thread_id = ? AND ${key} AND a.position >= ?`),
+  });
+  const read = db.prepare("SELECT rowid AS place, json FROM messages WHERE rowid = ? AND thread_id = ?");
+  const known = new Map(tail.map((line) => [line.place, line]));
+  const rowAt = (place: number) => {
+    if (!known.has(place)) {
+      const row = read.get(place, threadId);
+      if (row) known.set(place, found(row));
+    }
+    return known.get(place);
+  };
+  /** A key's places on the path, in its order, with the lines not noted yet: one read, where a question for each piece of a long path took seconds. */
+  const placesOf = ({ key, all }: Seek, keys: readonly string[]) => {
+    const name = JSON.stringify([key, ...keys]);
+    let list = places.get(name);
+    if (!list) {
+      const stored = all.all(threadId, ...keys, from).map((row) => Number(row.place));
+      list = [...new Set([...stored, ...tail.map(({ place }) => place)])].filter((place) => stretchOf(place) >= 0).sort((a, b) => (before(a, b) ? -1 : 1));
+      places.set(name, list);
+    }
+    return list;
+  };
   const cards = seek(`a.key = ${card}`);
   const asked = seek(`a.key = ${askQuestion("?")}`);
   const linked = seek(`a.key = ${askLink("?")}`);
@@ -65,21 +105,35 @@ export function openAskCards(threadId: string, leaf: string | null): Message[] |
   const worded = seek(`a.key = ${askWords("?")}`);
   const typed = seek("typeof(a.key) = 'text' AND substr(a.key, 1, 1) <> ' '", "ask_rows_place");
   /** The first row after `after` and before `until` on the path that `fits`. */
-  const next = (after: number, until: number, rows: StatementSync, keys: readonly string[], fits: (row: Found) => boolean): Found | undefined => {
+  const next = (after: number, until: number, rows: Seek, keys: readonly string[], fits: (row: Found) => boolean): Found | undefined => {
+    if (!rising) {
+      const list = placesOf(rows, keys);
+      let at = 0;
+      for (let end = list.length; at < end;) {
+        const middle = (at + end) >> 1;
+        if (before(after, list[middle]!)) end = middle;
+        else at = middle + 1;
+      }
+      for (; at < list.length && before(list[at]!, until); at++) {
+        const row = rowAt(list[at]!);
+        if (row && fits(row)) return row;
+      }
+      return undefined;
+    }
     let low = after;
     for (let i = stretchOf(after); i >= 0;) {
-      const high = rising ? Math.min(until, Number.MAX_SAFE_INTEGER) : path[i]!.top + 1;
-      const row = rows.get(threadId, ...keys, low, high);
+      const high = Math.min(until, Number.MAX_SAFE_INTEGER);
+      const row = rows.first.get(threadId, ...keys, low, high);
       const late = row && !(tail[0] && tail[0].place < Number(row.place)) ? undefined : tail.find((line) => line.place > low && line.place < high && fits(line));
       const hit = row && (!late || Number(row.place) < late.place) ? found(row) : late;
-      if (hit && hit.place <= path[i]!.top) {
+      if (!hit) return undefined;
+      if (hit.place <= path[i]!.top) {
         if (hit === late || fits(hit)) return before(hit.place, until) ? hit : undefined;
         low = hit.place;
         continue;
       }
-      if (!hit && rising) return undefined;
-      do i--; while (hit && i >= 0 && path[i]!.top < hit.place);
-      if (i >= 0) low = Math.max(path[i]!.bottom, rising ? hit!.place : 0) - 1;
+      do i--; while (i >= 0 && path[i]!.top < hit.place);
+      if (i >= 0) low = Math.max(path[i]!.bottom, hit.place) - 1;
     }
     return undefined;
   };

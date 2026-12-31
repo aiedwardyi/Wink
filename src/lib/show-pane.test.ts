@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
-import { appMakerLine } from "../../shared/start-cards";
+import { appMakerLine } from "../../shared/app-maker";
 import { paneKind } from "./open-file";
 import * as usageStats from "./usage-stats";
 import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showCheck, showItem, showKind, showMap, showMedia, showTerminal, showTimeline, takeTurn, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, type AutoShow, type ShowItem } from "./show-pane";

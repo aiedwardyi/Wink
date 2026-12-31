@@ -71,12 +71,12 @@ function settle(kind: string, job: Job, run?: FirstInstall) {
 }
 
 /** The row changes once the engine check has seen the AI, so it goes straight from installing to its one next step.
- * Without `run` the server knows of no install: Wink restarted meanwhile, or the press never arrived. */
+ * Without `run` the server knows of no install: Wink restarted meanwhile, or the press never arrived. Of Git that says nothing: Cancel ends its record too. */
 async function end(kind: string, job: Job, run?: FirstInstall) {
   job.known = false;
   const failed: FirstInstall = { status: "failed", lines: runs[kind]?.lines ?? [] };
   if (job.cancelled) return settle(kind, job);
-  if (kind === "git") return settle(kind, job, !run || run.status === "window" ? { ...failed, ...run, status: "failed" } : run);
+  if (kind === "git") return settle(kind, job, run?.status === "window" ? { ...failed, ...run, status: "failed" } : run);
   if (run?.status === "window") {
     settle(kind, job);
     job.openWindow?.();
@@ -129,8 +129,9 @@ function adopt(kind: string, run: FirstInstall) {
 
 /** Git goes on beside the AI it came with; one that ended already only says how. */
 function showGit(run?: FirstInstall) {
-  if (!run || jobs.has("git")) return;
-  if (run.status === "installing") adopt("git", run);
+  if (jobs.has("git")) return;
+  if (!run) forgetFirstInstall("git");
+  else if (run.status === "installing") adopt("git", run);
   else publish({ ...runs, git: run });
 }
 
@@ -168,7 +169,7 @@ export async function startFirstInstall(row: InstanceInfo, signIn: string | unde
   try {
     // Without a word of the installs the answer was cut short: what the server has decides.
     const { installs }: { installs?: Installs } = await press;
-    showGit(installs?.git);
+    if (installs) showGit(installs.git);
   } catch (error) {
     // Only a clear no opens the window: after a lost answer the install may be running.
     if (Number((error as { status?: unknown }).status) < 500) {

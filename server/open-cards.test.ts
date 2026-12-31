@@ -173,6 +173,23 @@ it("reads a few rows for three old cards, however long the chat below them is", 
   expect(count.rows).toBeLessThan(200);
 });
 
+it("asks the database no more for a chat another PC's rows left in hundreds of pieces", () => {
+  const store = fresh();
+  const bot = store.createBot({}, { seedMessages: false });
+  const { threadId } = store.createTask(bot.id, "", false)!;
+  const titles = Array.from({ length: 10 }, (_, i) => `Trip ${i}?`);
+  const rows = Array.from({ length: 2_000 }, (_, i): Message => ({ id: `m${i}`, at: i + 1, parentId: i ? `m${i - 1}` : null, role: "bot", kind: "text", text: "ok",
+    ...(i < titles.length && { kind: "options", card: { title: "Question", subtitle: titles[i]!, options: ["Yes", "No"], askUser: true, staysOpen: true } }) }));
+  for (let i = 100; i < rows.length - 1; i += 5) [rows[i], rows[i + 1]] = [rows[i + 1]!, rows[i]!];
+  applySyncedRows(threadId, rows, "m1999");
+  const count = countRows();
+  expect([...mdb.stretchesUp(threadId, "m1999", 1)].length).toBeGreaterThan(500);
+  const walk = count.statements;
+  count.statements = 0;
+  expect(store.otherChatCards(bot.id, bot.threadId)!.map(({ card }) => card.card!.subtitle)).toEqual(titles);
+  expect(count.statements - walk).toBeLessThan(200);
+});
+
 it.each([[["A", "B"]], [[]]])("reads no more once hundreds of cards were asked and answered since (choices: %s)", (options) => {
   const store = fresh();
   const bot = store.createBot({}, { seedMessages: false });

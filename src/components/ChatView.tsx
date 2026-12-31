@@ -76,7 +76,6 @@ import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage
 import { withTypedRows } from "@/lib/peer-typed";
 import { useLiveRow, useThreadTurn, useTypedLines, useTypedRow } from "@/lib/thread-stream";
 import { Bubble, bubbleBot, ChatBusyContext, versionProps } from "./ChatBubble";
-import { StartCard } from "./StartCard";
 import { ImportMemoryCard, useImportOffer } from "./ImportMemoryCard";
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
 import { AskUserRecord } from "./AskUserRecord";
@@ -169,8 +168,13 @@ import { rosterLabels, shownWorkers, workerRuns, type PaneLabel, type WorkerRun 
 import { heldWorkerRuns, paneWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
+import { lazyView } from "@/lib/stale-build";
+import { StartCardView } from "./first-card-view";
+import { useStartFlow } from "@/lib/start-flow";
 
 export { warmCallViews } from "./CallControls";
+
+const StartBar = lazyView(() => import("./StartBar"));
 
 /** Older pages fetched looking for the prompt behind a bot-only branch. */
 const PROMPT_PAGES = 3;
@@ -688,6 +692,7 @@ const MessagesList = memo(function MessagesList({
   livePanes,
   onCall,
   hidden,
+  covered,
   queuedActions,
   emptyIntroRef,
 }: {
@@ -719,6 +724,7 @@ const MessagesList = memo(function MessagesList({
   livePanes: Set<string> | null;
   onCall: boolean;
   hidden: boolean;
+  covered: boolean;
   queuedActions: (queueId: string) => MessageMenuTarget["queued"];
   emptyIntroRef?: Ref<HTMLDivElement>;
 }) {
@@ -798,6 +804,7 @@ const MessagesList = memo(function MessagesList({
   // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
   const empty = useMemo(() => transcript.every((m) => shouldHideOnboardingCard(m) || (m.role === "bot" && m.roomEcho)), [transcript]);
   const importRow = useImportOffer(bot.id, bot.threadId, empty && !bot.hasMore && !bot.pageHead && !bot.hidden);
+  const startFlow = useStartFlow(bot.threadId);
   const bubble = bubbleBot(bot);
   const calls = useMemo(() => callRows(transcript, onCall), [transcript, onCall]);
   // A live call holds its first row; an ended one moves to its last spoken line, after what was sent during it.
@@ -820,14 +827,10 @@ const MessagesList = memo(function MessagesList({
   const slots = new Set<string>();
   return (
     <>
-      {(importRow.start || importRow.offer) && (
+      {importRow.offer && !importRow.start && !startFlow && (
         <div data-import-row className="contents">
           <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />
-          {importRow.start ? (
-            <StartCard key={bot.threadId} bot={bot} hidden={hidden} onClose={importRow.dismiss} offerImport={!!importRow.offer} closeImport={importRow.close} />
-          ) : (
-            <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
-          )}
+          <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
         </div>
       )}
       {idleAfterOnboarding && !bot.busy && !importRow.start && importRow.offer === false && (
@@ -1028,6 +1031,21 @@ const MessagesList = memo(function MessagesList({
           </div>
         );
       }).toSpliced(whatsNewAfter + 1, 0, whatsNewAfter < 0 ? null : <WhatsNewSlot key="whats-new" hidden={hidden} />)}
+      {(importRow.start || startFlow) && !bot.hidden && (
+        <div data-start-row data-one-press="" className="contents">
+          <StartCardView
+            key={bot.threadId}
+            bot={bot}
+            day={!transcript.length && <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />}
+            fresh={importRow.start}
+            hidden={hidden}
+            covered={covered}
+            onClose={importRow.dismiss}
+            offerImport={!!importRow.offer}
+            closeImport={importRow.close}
+          />
+        </div>
+      )}
     </>
   );
 });
@@ -1186,6 +1204,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
+  const startFlow = useStartFlow(bot.threadId);
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
@@ -1532,7 +1551,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     rerun(failedMessage);
   }, [rerun, failedMessage, bot.busy, lastMessage?.tool?.folder]);
   const notice = useChatNotice({
-    bot, state, last: lastMessage, question: lastUserMessage, engine: signInEngine, showSignIn: Boolean(showSignIn),
+    bot, state, last: lastMessage, question: lastUserMessage, engine: signInEngine, showSignIn: Boolean(showSignIn) && startFlow?.asks !== "sign-in",
     keyMode: geminiKeyMode, paused: chatCovered || preview || sendsNext || modelSwitch.active || turnSignal !== undefined, onRetry: failedMessage ? retryLast : undefined,
   });
 
@@ -1642,8 +1661,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     pinFrame.current = 0;
     const el = scrollRef.current;
     if (!el || !followRef.current) return;
-    const first = contentRef.current?.firstElementChild;
-    if (first?.hasAttribute("data-import-row") && first.querySelector("[data-start-card]")) return;
+    if (contentRef.current?.querySelector("[data-start-card]")) return;
     previousScrollTop.current = scrollToFollowBottom(el);
   }, []);
   useLayoutEffect(() => {
@@ -2095,6 +2113,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             onCall={onLiveCall}
             queuedActions={queuedActions}
             hidden={hidden}
+            covered={chatCovered}
             emptyIntroRef={arcadeBanner && !arcadeBackdrop ? setEmptyIntro : undefined}
           />
           {!whatsNewAnchor && <WhatsNewSlot hidden={hidden} last={lastMessage?.id} thread={bot.threadId} />}
@@ -2205,6 +2224,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           busy={modelSwitch.active || bot.busy}
           turns={activeTask?.usage?.turns ?? 0}
         />
+        {startFlow && !preview && !bot.hidden && (
+          <StartBar threadId={bot.threadId} flow={startFlow} botId={bot.id} rows={messages} />
+        )}
         <Composer
           key={bot.threadId}
           bot={bot}

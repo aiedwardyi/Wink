@@ -131,6 +131,7 @@ it("knows every place that looks through all AIs", () => {
     "server/rooms/translate.ts": 2,
     "src/components/ChatNotice.tsx": 1,
     "src/components/CreateBotSheet.tsx": 1,
+    "src/components/StartSignIn.tsx": 1,
     "src/lib/ai-updates.ts": 1,
     "src/lib/custom-models.ts": 1,
     "src/lib/engine-rail.ts": 1,

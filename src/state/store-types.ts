@@ -933,7 +933,7 @@ export type Action =
   | { type: "sendWaiting"; threadId: string; botId?: string; send: AcceptedSend }
   /** `heard`: the PC says so, whoever took it back. */
   | { type: "cancelWaiting"; threadId: string; sendId: string; heard?: true }
-  | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean }
+  | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean; idleBot?: string }
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
   | { type: "editMessage"; botId: string; messageId: string; text: string; pasted?: PasteSpan[]; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "cancelEdit"; botId: string; messageId: string }

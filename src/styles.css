@@ -6280,6 +6280,8 @@ html[data-orbit-idle] .show-workers [data-tag-fit][data-worker-state="working"] 
 html[data-orbit-idle] .verify-card-plan li[data-state="running"] .verify-card-dots,
 html[data-orbit-idle] .verify-card-seg i[data-lead]::after,
 html[data-orbit-idle] .verify-doc-kinds li[data-state="running"] i,
+html[data-orbit-idle] .start-bar i,
+html[data-orbit-idle] .start-meet > i,
 html[data-orbit-idle] [data-orbit-composer-frame]:focus-within > [data-orbit-rainbow] > span,
 html[data-orbit-idle] [role="radiogroup"]:focus-within > [data-segmented-thumb] > [data-orbit-rainbow] > span {
   animation-play-state: paused;

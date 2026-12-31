@@ -97,9 +97,10 @@ import { sendPicture, uploadedFile } from "@/lib/chip-upload";
 import { dropWaitingFiles, filesOf, keepWaitingFiles, needsUpload, waitingText } from "@/lib/waiting-files";
 import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
+import { patchStartFlow, startQuestion, useStartFlow } from "@/lib/start-flow";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
-import { isAppMakerSend } from "../../shared/start-cards";
+import { isAppMakerSend } from "../../shared/app-maker";
 import { pickedList } from "../../shared/chat-options";
 import { EVERYONE_MENTION, lineOpensTo, mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
@@ -371,8 +372,10 @@ export function Composer({
   const activeLeafId = group ? undefined : bot?.activeLeafId;
   const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, pageLines, hasMore, activeLeafId }, threadMessages), [chatMessages, pageHead, pageLines, hasMore, activeLeafId, threadMessages]);
   const asks = approval ? NO_OWNER_ASKS : pinned ? ownerAsks.filter((ask) => !ask.onSend) : ownerAsks;
-  const questions = [...(pinned ? openQuestions({ messages: chatMessages, pageHead, pageLines, hasMore, activeLeafId }) : []), ...asks.map((ask) => ask.message)];
-  const newest = asks.at(-1)?.message ?? pinned;
+  const waiting = pinned ? openQuestions({ messages: chatMessages, pageHead, pageLines, hasMore, activeLeafId }) : [];
+  const inStartCard = startQuestion(useStartFlow(threadId), waiting, threadMessages);
+  const questions = [...(inStartCard ? [] : waiting), ...asks.map((ask) => ask.message)];
+  const newest = asks.at(-1)?.message ?? (inStartCard ? undefined : pinned);
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
   const [questionPick, setQuestionPick] = useState<{ id: string; newest: string; typed?: true } | null>(null);
   const pickHidden = useQuestionHidden(questionPick?.id ?? "");
@@ -973,6 +976,19 @@ export function Composer({
   });
   // a chip on its own is a message: the send control has to appear for it
   const fileInput = useRef<HTMLInputElement>(null);
+  const photoAsk = useRef<string>(undefined);
+  useEffect(() => {
+    const pick = ({ detail }: CustomEvent<{ threadId: string; ask: string }>) => {
+      const input = fileInput.current;
+      if (!input || detail.threadId !== threadId) return;
+      photoAsk.current = detail.ask;
+      input.accept = "image/*";
+      input.click();
+      input.accept = "";
+    };
+    window.addEventListener("orbit:pick-photo", pick);
+    return () => window.removeEventListener("orbit:pick-photo", pick);
+  }, [threadId]);
   // held while the finger is down: a long press sends after this turn
   const sendPress = useRef<Animation | null>(null);
   const liftSend = () => {
@@ -1753,7 +1769,7 @@ export function Composer({
               key={question.id}
               message={question}
               head={ownerAsk?.head}
-              showDetails={!group && !ownerAsk && question.card?.details?.some(Boolean) && isAppMakerSend(threadMessages.findLast((m) => m.role === "user") ?? {})}
+              showDetails={!group && !ownerAsk && question.card?.details?.some(Boolean) && isAppMakerSend(threadMessages.findLast((m) => m.role === "user" && !m.answersCard) ?? {})}
               askerName={questionAsker}
               count={questions.length}
               index={questionIndex}
@@ -1871,6 +1887,11 @@ export function Composer({
             className="hidden"
             onChange={(e) => {
               void holdReload(pickFiles(Array.from(e.target.files ?? [])));
+              if (photoAsk.current && e.target.files?.length) {
+                if (!text.trim()) setText(photoAsk.current);
+                patchStartFlow(threadId, { sign: "send" });
+              }
+              photoAsk.current = undefined;
               // same file twice in a row still fires onChange
               e.target.value = "";
             }}

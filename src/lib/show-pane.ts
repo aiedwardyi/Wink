@@ -8,7 +8,7 @@ import { trackScreen } from "./usage-stats";
 import { isVoiceLine } from "../../shared/live-call";
 import { fileTarget } from "../../shared/markdown-file-target";
 import { markdownPictureTargets } from "../../shared/markdown-pictures";
-import { isAppMakerSend } from "../../shared/start-cards";
+import { isAppMakerSend } from "../../shared/app-maker";
 
 export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, rowOf, showKind, showName, type ShowKind } from "./chat-media";
 

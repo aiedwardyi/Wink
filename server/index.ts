@@ -234,7 +234,7 @@ import { freshCopyLine } from "./fresh-copy-log.ts";
 import { createRequestQuiet, createSignInWarm, oneEngine, warmEngines } from "./engine-warm.ts";
 import { warmPool } from "./drivers/warm-pool.ts";
 import { OPEN_CHAT_HEADER, offscreenLimit, WORKER_STATUS_HEADER } from "./chat-tail.ts";
-import { chatListPage, coldListRows, coldLoad, coldLoading, coldMessagePage, coldOpenCredentialCards, coldQuickAsks, coldRoomPage, earlierReplies, indexChats, noteOlderRows, openedOn, picturePages, sentFileIds, syncedPage, warmChats } from "./cold-thread.ts";
+import { chatListPage, coldListRows, coldLoad, coldLoading, coldMessagePage, coldOpenCredentialCards, coldQuickAsks, coldReports, coldReportTimes, coldRoomPage, earlierReplies, indexChats, noteOlderRows, openedOn, picturePages, sentFileIds, syncedPage, warmChats } from "./cold-thread.ts";
 import {
   isEffortLevel,
   newId,
@@ -453,8 +453,7 @@ import { nightTokens, restartWaits, restPlan } from "./note-rest-plan.ts";
 import { PICKS_FILE } from "./picks.ts";
 import { createRestBack } from "./rest-back.ts";
 import { chatRows, firstChatAt } from "./note-use.ts";
-import { isAppMakerSend } from "../shared/start-cards.ts";
-import { appMakerNames, withAppMakerNames } from "./app-maker.ts";
+import { startNote, startOrder, startsOnce } from "./start-lines.ts";
 import { aboutYouPrompt, aboutYouRoutes, closeStartCard, startCard, syncStartCard } from "./about-you.ts";
 import { localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { importMemoryPins } from "./import-memory-pin.ts";
@@ -4688,14 +4687,14 @@ const restBack = createRestBack({
 });
 const projectNotesCheck = createProjectNotesCheck({
   notesPath: (botId) => store.bot(botId)?.projectNotes,
-  reportTimes: (botId) => {
+  reportTimes: async (botId) => {
     const bot = store.bot(botId);
-    return bot ? workerReportTimes([...store.notesBack(bot.threadId)]) : [];
+    return bot ? await coldReportTimes(store, bot.threadId) ?? workerReportTimes([...store.notesBack(bot.threadId)]) : [];
   },
 });
 for (const bot of store.bots) if (bot.projectNotes) void projectNotesCheck.refresh(bot.id);
 const unlandedWork = createUnlandedWork({
-  reportsBack: (threadId) => store.notesBack(threadId),
+  reportsBack: async (threadId) => await coldReports(store, threadId) ?? store.notesBack(threadId),
   // a task keeps the folder it pinned; lastProjectCwd is the next task's
   repoDir: (botId, threadId) => {
     const pinned = store.taskByThread(botId, threadId)?.cwd;
@@ -4720,7 +4719,7 @@ const knownRepos = createKnownRepos({ saved: (botId) => store.bot(botId)?.knownR
 }, cited: async (botId, boot) => {
   const bot = store.bot(botId);
   if (!bot) return [];
-  const reports = [...reportNotes(boot ?? repoNotes(store, bot.threadId))].map((row) => row.text ?? "");
+  const reports = [...reportNotes(boot ?? await coldReports(store, bot.threadId, true) ?? repoNotes(store, bot.threadId))].map((row) => row.text ?? "");
   return reposIn([...botAsks(bot, (threadId) => store.taskPacket(threadId), notOwnerChats()).map((ask) => ask.ref ?? ""), ...reports]);
 } });
 // A chat's bound folder and the model that last took its turn, for its tries.
@@ -7556,7 +7555,7 @@ const SHOW_IMAGE_GUIDANCE =
 const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =
   " When reporting after time away, in a summary or wrap-up, or after helpers finish, list every finished deliverable and every item waiting on the user, each with its picture or clickable link. If any part of what the user asked was skipped, cut, left for them to do by hand, or failed, say so in plain words at the top of that reply. Keep it short and drop nothing." +
   " If the user answers an open card in their own words, close the card." +
-  " Always give a visible reply to a message the user types. A turn woken by a pane note, helper report, peer note or other automated message ends with no text at all (no '.', '⏳' or status line; call no_reply_needed first if you have it) unless what the user asked for is ready and checked, they must decide or act, or something live changed for them. On a turn woken by an automated message, skip progress lines and send only a final message when due, unless a person writes mid-turn and needs a reply. If the user writes while you work, reply immediately in one short visible line (for a question, the short answer; for a correction or instruction, acknowledge it), then continue unless they asked you to stop or pause; thinking alone is not a reply. When a Wink note with their message says a fast reply answers it, skip that line and continue. If that line answered it, do not recap or expand it in your final reply unless later work changed the answer or a Wink note says the user never saw it; then send the answer once more. This applies to user-typed messages, not automated notes. Text outside tool calls appears in chat: never write notes to yourself or your next step there ('Now the tests.', 'Need X.', a bare filename); make the tool call. Some engines show the user a short version of long between-tool text instead of the text itself. Give the full answer once, after your last tool call, with every detail, link and list the user must read exactly. Before then, give at most one short activity line, never the answer, so the final reply does not repeat it. Write every line, including mid-turn text, in the user's language. Say each thing once: repeat no information or status from this or earlier turns unless it changed. If a user-started turn brings nothing new, reply in one short line. For a decision or input needed to continue, use ask_user so it gets noticed; reply text alone is insufficient. The tool does not pause you. After verifying a task's result, remove its temporary files, folders and worktrees you created, by exact path only. Never delete by wildcard, age or anything you did not create; ask when unsure. Say what you verified yourself and what you assume or were told. Name who did or checked each thing (you, a helper, CI, the user), never 'we'; call a cause likely until reproduced. Quote numbers only from sources you opened; name the run, file or date. Before proposing, planning or building, follow existing work and decisions (feature list, status board, decision notes, memory); say first if your plan would redo or contradict them. In any build card, hand-off or note, each thing the user decided or asked quotes their words with the date, like: \"use cards\" (Nov 17). Mark everything else 'suggestion, not agreed' and ask before building it. When the user changes their mind, replace the old note; never keep two that disagree. Judge ideas on merit; plainly say when the user's idea is wrong or low value. If you change your mind, say what convinced you. State usage limits plainly, with a known reset time. Never promise to resume yourself; chat shows whether Wink will continue.";
+  " Always give a visible reply to a message the user types. A turn woken by a pane note, helper report, peer note or other automated message ends with no text at all (no '.', '⏳' or status line; call no_reply_needed first if you have it) unless what the user asked for is ready and checked, they must decide or act, or something live changed for them. On a turn woken by an automated message, skip progress lines and send only a final message when due, unless a person writes mid-turn and needs a reply. If the user writes while you work, reply immediately in one short visible line (for a question, the short answer; for a correction or instruction, acknowledge it), then continue unless they asked you to stop or pause; thinking alone is not a reply. When a Wink note with their message says a fast reply answers it, skip that line and continue. If that line answered it, do not recap or expand it in your final reply unless later work changed the answer or a Wink note says the user never saw it; then send the answer once more. This applies to user-typed messages, not automated notes. Text outside tool calls appears in chat: never write notes to yourself or your next step there ('Now the tests.', 'Need X.', a bare filename); make the tool call. Some engines replace long between-tool text with a summary the user never sees. Give the full answer once, after your last tool call, with every detail, link and list the user must read exactly. Before then, give at most one short activity line, never the answer, so the final reply does not repeat it. Write every line, including mid-turn text, in the user's language. Say each thing once: repeat no information or status from this or earlier turns unless it changed. If a user-started turn brings nothing new, reply in one short line. For a decision or input needed to continue, use ask_user so it gets noticed; reply text alone is insufficient. The tool does not pause you. After verifying a task's result, remove its temporary files, folders and worktrees you created, by exact path only. Never delete by wildcard, age or anything you did not create; ask when unsure. Say what you verified yourself and what you assume or were told. Name who did or checked each thing (you, a helper, CI, the user), never 'we'; call a cause likely until reproduced. Quote numbers only from sources you opened; name the run, file or date. Before proposing, planning or building, follow existing work and decisions (feature list, status board, decision notes, memory); say first if your plan would redo or contradict them. In any build card, hand-off or note, each thing the user decided or asked quotes their words with the date, like: \"use cards\" (Nov 17). Mark everything else 'suggestion, not agreed' and ask before building it. When the user changes their mind, replace the old note; never keep two that disagree. Judge ideas on merit; plainly say when the user's idea is wrong or low value. If you change your mind, say what convinced you. State usage limits plainly, with a known reset time. Never promise to resume yourself; chat shows whether Wink will continue.";
 const REPLY_STYLE_INSTRUCTIONS =
   " Default voice (role description and user requests override it, including length and teaching style): answer first, 2-5 short lines, the few key points unless asked for every option, plain words, a few bullets over paragraphs, warm like a friend on the user's side. Celebrate real wins, name frustration in a few words before fixing it, and never flatter ordinary messages or agree when the user is wrong. Work out questions before answering. Skip preamble, recaps and generic closing offers; needed questions and asking before acting are not padding. Give code, plans, drafts, commands and anything to paste or follow step by step in full. Otherwise go longer only when asked or needed, still verdict first.";
 const ALWAYS_REPLY_INSTRUCTIONS = ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS + REPLY_STYLE_INSTRUCTIONS;
@@ -8976,9 +8975,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // a report, keep-going, a thumbs down or a webhook goes on with no question: its reply answers at most a line it took along
   const ownMatter = webhook || turnStartsByItself(opts) || Boolean(opts?.reactionTrigger);
   const ownLine = !opts?.cardContinuation ? userMessage.id : folded.length ? store.activeLeaf(threadId)! : undefined;
-  const appMaker = !lane && !webhook && !opts?.guest && !opts?.cardContinuation && isAppMakerSend(userMessage);
+  const appMaker = !lane && !webhook && !opts?.guest && !opts?.cardContinuation && startOrder(() => store.activePath(threadId), userMessage);
   const seed = turnSeeds.set(threadId, {
-    appMaker,
+    appMaker: startsOnce(appMaker),
     userMessageId,
     question: userMessageId ?? (ownMatter ? ownLine : taskPacketForWrite(threadId)?.instructionId),
     opens: !untrimmed.length,
@@ -9728,7 +9727,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           });
           return { input, leaf };
         };
-        const names = appMaker ? await appMakerNames(process.env.OMB_DESKTOP_DIR, process.env.OMB_DOWNLOADS_DIR) : undefined;
+        const addNote = appMaker ? await startNote(appMaker, process.env.OMB_DESKTOP_DIR, process.env.OMB_DOWNLOADS_DIR) : undefined;
         const preparedInput = prepareInput();
         let input = preparedInput.input;
         const typed = turnStartedByUser(opts) || folded.length > 0 || late.length > 0;
@@ -9788,7 +9787,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (!lane) voiceRequests.dispatched(threadId, input[voiceTurn]);
           captureWorkerTurn();
           if (pauseTarget && turnMessageOrder !== undefined) crossChatPause.noteTurnDispatched(bot.id, threadId, pauseTarget, turnMessageOrder, deliveredPauseSeq);
-          if (names) input = withAppMakerNames(input, names);
+          if (addNote) input = addNote(input);
           return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);
         }, turnId => {
           if (live.driverKind === "codex") askPrs.closing(threadId, turnId, closes.ids);
@@ -14369,10 +14368,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const update = await updateBridgeResponse(terminalBridgeAccess, "state");
       return json(res, update.status, update.body);
     }
-    if (method === "POST" && path === "/api/update/backup") {
-      await backups.beforeUpdate();
-      return json(res, 200, { ok: true });
-    }
     m = path.match(/^\/api\/update\/(check|download|install)$/);
     if (m && method === "POST") {
       const update = await updateBridgeResponse(terminalBridgeAccess, m[1] as "check" | "download" | "install");
@@ -14435,7 +14430,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     if (path === "/api/about-you" && method === "GET") {
       const bot = store.bot(url.searchParams.get("bot") ?? "");
-      return aboutYouRoutes.get(res, bot?.id, bot ? startCard(bot.threadId, profileSyncSettings.folder, DATA_DIR, startCardClosed) : undefined);
+      const talked = () => store.bots.some((each) => [each.threadId, ...(each.tasks ?? []).map((task) => task.threadId)].some((id) => store.activeLeaf(id) !== null));
+      return aboutYouRoutes.get(res, bot?.id, bot || !store.bots.length ? startCard(bot?.threadId, profileSyncSettings.folder, DATA_DIR, startCardClosed, talked) : undefined);
     }
     if (path === "/api/about-you/start-card" && method === "POST") {
       const bot = store.bot(url.searchParams.get("bot") ?? "");
@@ -15234,7 +15230,7 @@ void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
-const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => botWorking(bot.id)), log: (line) => console.warn(line) });
+startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => botWorking(bot.id)), log: (line) => console.warn(line) });
 const ownDevices = () => [{ host: phoneAccess.presenceHost() ?? "", name: thisPcName(), memberLabels: hostedMemberLabels() }, ...(profileSyncSettings.folder ? listDevices(profileSyncSettings.folder, profileSyncSettings.deviceId, Date.now(), undefined, googleSync.deviceKnown) : [])
   .map((pc) => pc.current ? { ...pc, memberLabels: undefined } : pc)];
 startTeamSnagOwner({

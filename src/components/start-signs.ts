@@ -1,0 +1,129 @@
+import { isAskUserCard } from "@/lib/open-question";
+import type { LocaleId } from "@/lib/i18n";
+import { rowsSince, type StartFlow, type StartSign } from "@/lib/start-flow";
+import type { Bot, Message } from "@/state/store";
+import { isAppMakerSend, isFetchLine } from "../../shared/app-maker";
+import { wasTyped } from "../../shared/live-call";
+import { duoPlayer } from "../../shared/start-cards";
+
+/** `n`: it happens by itself. `y`: it is the person's turn. */
+const SIGNS = {
+  n_here: ["{bot} is here", "{bot가} 여기 있어요"],
+  n_think: ["{bot} is thinking", "{bot가} 생각하고 있어요"],
+  n_names: ["{bot} is reading the names", "{bot가} 이름을 보고 있어요"],
+  n_build: ["{bot} is building it", "{bot가} 만들고 있어요"],
+  n_fetch: ["{bot} fetches your file", "{bot가} 파일을 가져와요"],
+  n_look: ["{bot} is looking", "{bot가} 보고 있어요"],
+  n_phone: ["Your phone is in", "폰이 들어왔어요"],
+  n_friend: ["Your friend is here", "친구가 들어왔어요"],
+  n_play: ["{scout} plays, {bot} watches", "{scout가} 게임하고 있어요"],
+  n_fix: ["{bot} is fixing it", "{bot가} 고치고 있어요"],
+  n_install: ["It is being installed", "설치하고 있어요"],
+  y_ans: ["Your turn: answer {bot}", "{bot}에게 답해 주세요"],
+  y_idea: ["Your turn: pick an idea", "하나 골라 주세요"],
+  y_one: ["Your turn: pick one", "하나 골라 주세요"],
+  y_allow: ["Your turn: yes or no?", "허용할지 골라 주세요"],
+  y_scan: ["Your turn: scan the code", "코드를 찍어 보세요"],
+  y_new: ["Your turn: a new code", "새 코드를 받아 보세요"],
+  y_copy: ["Your turn: send the link", "링크를 친구에게 보내 보세요"],
+  y_play: ["Your turn: play it yourself", "직접 해 보세요"],
+  y_dial: ["Your turn: pick an AI", "AI를 골라 보세요"],
+  y_browser: ["Your turn: finish signing in", "로그인을 마쳐 주세요"],
+  y_pc: ["Your turn: sign in on your PC", "PC에서 로그인해 주세요"],
+  y_install: ["Your turn: install it", "먼저 설치해 주세요"],
+  y_point: ["Your turn: point at something", "아무거나 가리켜 보세요"],
+  y_photo: ["Your turn: choose a photo", "사진을 골라 보세요"],
+  y_send: ["Your turn: send the question", "질문을 보내 보세요"],
+  y_more: ["Ask more, or go back", "더 묻거나 돌아가 보세요"],
+  y_next: ["Done. What comes next?", "다 됐어요. 다음은요?"],
+  y_again: ["It stopped. Try once more", "멈췄어요. 한 번 더 해 보세요"],
+  y_say: ["Your turn: say anything", "아무 말이나 해 보세요"],
+} as const;
+export type Sign = keyof typeof SIGNS;
+
+/** 이 or 은 after a last consonant, 가 or 는 after a vowel; Latin names go by how they are read. */
+export function withParticle(name: string, closed: "이" | "은", open: "가" | "는") {
+  const last = name.trim().at(-1) ?? "";
+  const code = last.charCodeAt(0) - 0xac00;
+  return name + ((code >= 0 && code < 11172 ? code % 28 > 0 : /[lmn136780]/i.test(last)) ? closed : open);
+}
+
+export function signWords(sign: Sign, locale: LocaleId, bot: string, scout: string = duoPlayer[locale === "ko" ? "ko" : "en"]) {
+  return SIGNS[sign][locale === "ko" ? 1 : 0]
+    .replace("{bot가}", () => withParticle(bot, "이", "가")).replace("{scout가}", () => withParticle(scout, "이", "가")).replace("{bot}", () => bot).replace("{scout}", () => scout);
+}
+
+export type StartScene = {
+  flow: StartFlow;
+  /** The chat's shown rows, oldest first. */
+  rows: readonly Message[];
+  busy: boolean;
+  /** The line's phone words stand: files instead of a code, a photo instead of pointing. */
+  handheld: boolean;
+  /** Of the room it opened: the player is at it, a guest is in. */
+  scoutBusy?: boolean;
+  friendIn?: boolean;
+  /** The dial was turned since the start. */
+  turned?: boolean;
+};
+
+export const modelOf = ({ modelSelection }: Pick<Bot, "modelSelection">) => `${modelSelection.instanceId} ${modelSelection.model}`;
+
+const isStart = (row: Message) => isAppMakerSend(row) || isFetchLine(row);
+/** Lines the person wrote themselves since the last start: no tap on an answer, not the start's own words. */
+export function ownLines(rows: readonly Message[], flow: StartFlow) {
+  return rowsSince(rows, flow.after).filter((row) => row.role === "user" && !row.placeholder && wasTyped(row) && !row.answersCard && !isStart(row) && !(flow.line === "duo" && row.pasted)).length;
+}
+
+const failed = (row: Message) => row.kind === "activity" && row.tool?.name.startsWith("error") === true;
+/** Rows that say nothing to the person and want nothing from them. */
+const QUIET = new Set<Message["kind"]>(["activity", "note", "launch", "screen", "routine.run", "compaction"]);
+
+/** No AI answers yet, so nothing else can happen. */
+const SIGN_IN: Partial<Record<StartSign, Sign>> = { ai: "y_dial", allow: "y_allow", browser: "y_browser", atPc: "y_pc", install: "y_install", installing: "n_install" };
+const TOLD: Partial<Record<StartSign, Sign>> = { scan: "y_scan", expired: "y_new", phoneIn: "n_phone", send: "y_send" };
+
+/** What really happens now, or what the person can do now. */
+export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, turned }: StartScene): Sign {
+  const { line, sign } = flow;
+  const since = rowsSince(rows, flow.after);
+  const answers = since.filter((row) => row.role === "user" && row.answersCard);
+  const last = since.findLast((row) => row.role === "bot" && (!QUIET.has(row.kind) || failed(row)));
+  const fetches = handheld && line === "phone";
+  const looks = line === "point";
+  if (since.some((row) => row.card?.requestId && !row.card.answered && !row.card.dismissed)) return "y_allow";
+  const signIn = sign && SIGN_IN[sign];
+  if (signIn) return signIn;
+  if (last && last.kind !== "text" && !failed(last) && !last.card?.answered && !last.card?.dismissed && !answers.some((row) => row.answersCard === last.id)) {
+    if (fetches) return "y_one";
+    return line === "build" && isAskUserCard(last) && last !== since[1] ? "y_idea" : "y_ans";
+  }
+  if (busy) {
+    if (line === "duo") return scoutBusy ? "n_play" : "n_fix";
+    if (fetches) return "n_fetch";
+    if (looks) return "n_look";
+    if (line !== "build" || ownLines(rows, flow)) return "n_think";
+    if (answers.length > 1) return "n_build";
+    const names = since.find((row) => row.id === answers[0]?.answersCard)?.card?.options[0];
+    return names && names === answers[0]?.text ? "n_names" : "n_think";
+  }
+  if (last && failed(last)) return "y_again";
+  if (last?.stopped || last && last.kind !== "text") return "y_say";
+  if (friendIn) return "n_friend";
+  if (last) {
+    if (line === "duo") return "y_play";
+    // Words alone have built nothing.
+    if (line === "build" && since.every((row) => row.kind === "text")) return "y_ans";
+    return looks ? "y_more" : "y_next";
+  }
+  const told = sign && TOLD[sign];
+  if (told) return told;
+  if (line === "model") return turned ? "y_next" : "y_dial";
+  if (looks) return handheld ? "y_photo" : "y_point";
+  if (line === "friend" && (flow.room || flow.bot)) return "y_copy";
+  if (line === "duo" && flow.room) return "y_play";
+  return "n_here";
+}
+
+const FINISHED = new Set<Sign>(["y_next", "y_more", "y_play", "n_phone", "n_friend"]);
+export const finished = (sign: Sign) => FINISHED.has(sign);

@@ -6,6 +6,7 @@ import { answerPrefix, stoppedBeforeRead } from "../shared/open-question.ts";
 import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { askCard } from "./ask-user.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { coldLoad } from "./cold-thread.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/rate-limits.ts";
 import { SignInRequired } from "./drivers/engine-errors.ts";
@@ -100,7 +101,7 @@ export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; fil
 type HeldNote = Note & { quote?: string; beside?: string; again?: boolean };
 
 export interface MemoryPassDeps {
-  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync" | "activePathBack" | "rowsFrom" | "row">>;
+  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync" | "activePathBack" | "rowsFrom" | "row">> & (Pick<Store, "adopt" | "loaded"> | { loaded?: undefined });
   /** The selected account's one-shot call, if it can run. */
   generate(botId: string): NoteGenerator | null;
   /** The bot's Auto notes switch, read live. */
@@ -1407,6 +1408,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
   };
 
   const run = async (botId: string, threadId: string, signal: AbortSignal) => {
+    const { store } = deps;
+    const waiting = held.get(threadId);
+    const reads = waiting ? !waiting.source.length : (pending.has(threadId) || owedCards.has(threadId)) && deps.generate(botId);
+    // before the checks below: the chat can change while it loads
+    if (reads && deps.enabled(botId) && store.loaded && !store.loaded(sourceThread(threadId))) await coldLoad(store, sourceThread(threadId));
     if (signal.aborted || !deps.enabled(botId)) return;
     const theirs = foreign.get(threadId);
     const source = theirs && sourceBot(threadId);

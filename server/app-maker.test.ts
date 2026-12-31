@@ -2,7 +2,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { appMakerLine, appMakerId, isAppMakerSend } from "../shared/start-cards.ts";
+import { appMakerLine, appMakerId, isAppMakerSend } from "../shared/app-maker.ts";
 import { appMakerNames, withAppMakerNames } from "./app-maker.ts";
 import { DATA_DIR } from "./config.ts";
 import { removeTestData } from "./testing/test-home.ts";

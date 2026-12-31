@@ -426,15 +426,26 @@ export class ProviderRegistry {
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
   private signInChanged(id: InstanceId, live: ProviderInstance, answer: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) {
     const probe = this.probed.get(id);
-    if (this.get(id) !== live || this.accounts.has(id) || this.logins.verifying(id) || !probe) return;
+    if (this.get(id) !== live || this.logins.verifying(id) || !probe) return;
+    const pending = this.signInPending(id);
+    const own = this.accounts.has(id);
+    if (own && !pending) return;
+    if (pending && (own || this.accountBlocked(id))) {
+      const entry = this.byId.get(id);
+      // An added account is let in only by a whole check, which reads the answer just kept.
+      if (answer.authenticated && entry && !this.accountBlocked(id)) return void (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan()));
+      answer = {};
+    }
     const retained = live.driverKind === "claudeAgent" && probe.retainedSignIn;
     const { authenticated, account } = answer;
     const reason = "reason" in answer ? answer.reason : probe.snapshot.reason;
-    if (!retained && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account && probe.snapshot.reason === reason) return;
-    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account, reason } });
+    if (!retained && !pending && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account && probe.snapshot.reason === reason) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account, reason, ...(pending && { signInPending: undefined, authChecked: true }) } });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
   }
+  /** Its sign-in check outlasted the wait; the answer still comes through signInChanged. */
+  signInPending(id: string) { return this.probed.get(id)?.snapshot.signInPending === true; }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
   /** The sign-in a check started now finds, as a row shows it (shownLogin): the check's own answer, never the row's. */
   async checkedLogin(id: InstanceId) {
@@ -887,7 +898,7 @@ export class ProviderRegistry {
         const snapshot = { ...probe.snapshot };
         delete snapshot.accountIdentity;
         delete snapshot.accountAuthenticated;
-        return key && probe.models ? [[id, { key, ...probe, snapshot }]] : [];
+        return key && probe.models && !snapshot.signInPending ? [[id, { key, ...probe, snapshot }]] : [];
       }));
       const done = writeCache(join(this.cacheDir, "provider-probes.json"), JSON.stringify(saved))
         .then(() => { this.savedVersion = version; }, () => {});
@@ -1032,7 +1043,7 @@ export class ProviderRegistry {
     } catch (e) {
       snapshot = { state: "unavailable", reason: e instanceof Error ? e.message : String(e) };
     }
-    if (snapshot.state === "available") snapshot = { ...snapshot, authChecked: true };
+    if (snapshot.state === "available" && !snapshot.signInPending) snapshot = { ...snapshot, authChecked: true };
     return {
       snapshot: this.keepAddress(entry.instanceId, snapshot),
       // every copy of the driver's default binary on the augmented PATH -
@@ -1048,6 +1059,7 @@ export class ProviderRegistry {
     const snapshot = { ...probe.snapshot };
     delete snapshot.accountIdentity;
     delete snapshot.accountAuthenticated;
+    delete snapshot.signInPending;
     if (driver?.driverKind === "claudeAgent" && probe.retainedSignIn) snapshot.retainedSignIn = true;
     // Every row shows the last confirmed sign-in, whatever this check found of the CLI.
     const confirmed = probe === this.probed.get(entry.instanceId) ? this.probed.signedIn(entry.instanceId) : undefined;
@@ -1055,6 +1067,7 @@ export class ProviderRegistry {
       snapshot.authenticated = confirmed;
       if (!confirmed) delete snapshot.authChecked;
     }
+    if (probe.snapshot.signInPending && snapshot.authenticated === undefined) snapshot.state = "checking";
     if (entry.shadow) {
       const models: ModelCatalog = { default: "", options: [] };
       return {

@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { DWELL } from "../scenes/start-page/stage";
 
 // Wink's motion rules: one arrow rule, every collapse and expand on IBM Carbon's
 // productive motion (src/motion.css), the terminal's quick slide, reduced motion instant.
@@ -20,8 +21,7 @@ describe("shared motion tokens", () => {
     expect(token("motion-fast")).toBe("110ms");
     expect(token("motion-moderate")).toBe("150ms");
     expect(token("motion-large")).toBe("240ms");
-    expect(["fold", "opacity", "color", "progress", "slide", "fade", "caption-delay"].map(name => token(`motion-start-${name}`)))
-      .toEqual([".4s", ".28s", ".25s", ".42s", ".46s", ".34s", ".03s"]);
+    expect(["glass", "fill", "rehearsal", "tour"].map(name => token(`motion-start-${name}`))).toEqual([".38s", ".52s", ".7s", `${DWELL / 1000}s`]);
     expect(token("ease-standard")).toBe("cubic-bezier(0.2, 0, 0.38, 0.9)");
     expect(token("ease-exit")).toBe("cubic-bezier(0.2, 0, 1, 0.9)");
     expect(token("default-transition-duration")).toBe("var(--motion-fast)");
@@ -49,13 +49,12 @@ describe("shared motion tokens", () => {
     expect(PRESENCE_EXIT_MS).toBe(motion.MOTION_FAST_MS);
   });
 
-  it("keeps the two shared curves and the original start card curves", async () => {
+  it("keeps the two shared curves and the start page's own", async () => {
     expect(theme.match(/cubic-bezier\([^)]*\)/g)).toEqual([
-      token("ease-standard"), token("ease-exit"), token("ease-start-slide"), token("ease-start-progress"),
+      token("ease-standard"), token("ease-exit"), token("ease-start-slide"), token("ease-start-fill"),
     ]);
     expect(token("ease-start-slide")).toBe("cubic-bezier(.22,.8,.24,1)");
-    expect(token("ease-start-progress")).toBe("cubic-bezier(.4,0,.2,1)");
-    expect(token("ease-start-fade")).toBe("ease");
+    expect(token("ease-start-fill")).toBe("cubic-bezier(.3,1.25,.42,1)");
     expect(token("ease-entrance")).toBe("var(--ease-standard)");
     expect(token("ease-soft")).toBe("var(--ease-standard)");
     const motion = await import("./motion");

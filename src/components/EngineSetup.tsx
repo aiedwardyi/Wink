@@ -571,7 +571,7 @@ export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejec
   const openLink = capture.url && <a href={capture.url} target="_blank" rel="noreferrer" className={row ? "font-normal text-ink-secondary hover:text-ink hover:underline" : "text-ink underline"}>{deviceFlow ? t("engines.openLink") : t("engines.openAgain")}</a>;
   const cancelButton = <button type="button" onClick={() => void cancel()} disabled={busy} className={row ? "hover:underline disabled:opacity-50" : "text-ink underline disabled:opacity-50"}>{t("engines.cancel")}</button>;
   return (
-    <div aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
+    <div data-one-press="" aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
       {waiting ? <>
         {row?.(<>{openLink}{cancelButton}</>)}
         {!browserLine && <span>{capture.code ? t("engines.enterCode") : t(row && !deviceFlow ? "engines.finishInOpenedBrowser" : "engines.finishInBrowser")}</span>}
@@ -664,7 +664,7 @@ function SetupCard({ instance, className, intent = "cloud", signIn = false, onIn
   }
 
   return (
-    <div className={cn(!macInstall && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
+    <div data-one-press="" className={cn(!macInstall && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
       {!macInstall && <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-inset text-ink-secondary">
           {signInOnly ? <LogIn size={14} /> : <Download size={14} />}

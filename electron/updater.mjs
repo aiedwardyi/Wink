@@ -224,7 +224,7 @@ async function downloadForMac(updater, download) {
   }
 }
 
-export function startUpdater(mainWindow, text, stoppedWorkers, beforeUpdate) {
+export function startUpdater(mainWindow, text, stoppedWorkers) {
   win = mainWindow;
   nativeText = text;
   workersStopped = stoppedWorkers;
@@ -268,7 +268,6 @@ export function startUpdater(mainWindow, text, stoppedWorkers, beforeUpdate) {
   }
   updaterCoordinator = createUpdaterCoordinator(updater, setState, {
     background: true,
-    beforeUpdate,
     onFailure: () => errorReport({ process: "main", code: "UPDATE_FAILED", site: ERROR_SITES.updaterFailure }),
     quitForInstall: () => {
       pendingUpdateInstall = true;

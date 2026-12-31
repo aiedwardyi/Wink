@@ -58,11 +58,6 @@ extraResources:
     to: terminal/node-pty
     filter:
       - lib/**
-      - build/Release/*.node
-      - build/Release/*.dll
-      - build/Release/*.exe
-      - build/Release/spawn-helper
-      - build/Release/conpty/**
       - prebuilds/**
       - package.json
       - LICENSE
@@ -130,6 +125,9 @@ mac:
       to: server/tts/local/ort-native/bin/napi-v6/darwin/${arch}
     - from: build/mac/ko.lproj
       to: ko.lproj
+    - from: node_modules/node-pty/build/Release
+      to: terminal/node-pty/build/Release
+      filter: ["*.node", spawn-helper]
   extendInfo:
     NSMicrophoneUsageDescription: Wink uses the microphone for voice dictation into the composer.
     NSSpeechRecognitionUsageDescription: Wink transcribes your voice on-device to type messages for you.
@@ -157,6 +155,13 @@ win:
   extraResources:
     - from: node_modules/node-pty/prebuilds/win32-${arch}/conpty
       to: terminal/node-pty/build/Release/conpty
+    # Built once by `pnpm build:windows-own`: a scanner stops at program files that are new in every version.
+    - from: build/windows-own/${arch}/conpty.node
+      to: terminal/node-pty/build/Release/conpty.node
+    - from: build/windows-own/${arch}/give-way.dll
+      to: give-way.dll
+    - from: build/windows-own/${arch}/point-ask.exe
+      to: point-ask.exe
     - from: dist-native/cloudflared/win32-x64/cloudflared.exe
       to: cloudflared/cloudflared.exe
     - from: node_modules/onnxruntime-node/bin/napi-v6/win32/${arch}
@@ -186,7 +191,8 @@ nsis:
   oneClick: true
   perMachine: false
   shortcutName: Wink
-  installerLanguages: [en_US]
+  # The first one is for every Windows that speaks neither.
+  installerLanguages: [en_US, ko_KR]
   # Versioned, like the .dmg. The README's /latest/download/ button needs a
   # STABLE filename, so release automation can add a second copy beside it.
   artifactName: Wink-${version}-setup.${ext}
@@ -216,6 +222,9 @@ linux:
       to: cloudflared/cloudflared
     - from: node_modules/onnxruntime-node/bin/napi-v6/linux/${arch}
       to: server/tts/local/ort-native/bin/napi-v6/linux/${arch}
+    - from: node_modules/node-pty/build/Release
+      to: terminal/node-pty/build/Release
+      filter: ["*.node", spawn-helper]
   desktop:
     entry:
       Name: Wink

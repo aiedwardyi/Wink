@@ -260,8 +260,19 @@ export function syncStartCard(folder: string | null, dataDir = DATA_DIR, receive
   return local;
 }
 
-export function startCard(threadId: string, folder: string | null, dataDir = DATA_DIR, received?: () => void) {
+/** `talked`: some chat holds messages. Whoever talked before the page was ever shown knows Wink, so a new bot does not greet them like a newcomer.
+ * Without a chat it only looks: a new person's first sheet asks before their first bot is there. */
+export function startCard(threadId: string | undefined, folder: string | null, dataDir = DATA_DIR, received?: () => void, talked: () => boolean = () => false) {
   const local = syncStartCard(folder, dataDir, received);
+  if (threadId === undefined) return existsSync(local) ? "closed" : "show";
+  const shown = join(dataDir, "about-you", "start-card-shown");
+  if (!existsSync(local) && !existsSync(shown)) {
+    if (talked()) closeStartCard("", folder, dataDir);
+    else {
+      mkdirSync(join(dataDir, "about-you"), { recursive: true, mode: 0o700 });
+      writeFileAtomic(shown, "", { mode: 0o600 });
+    }
+  }
   if (!existsSync(local)) return "show";
   return readFileSync(local, "utf8") === threadId ? "here" : "closed";
 }

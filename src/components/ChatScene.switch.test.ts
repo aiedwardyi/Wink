@@ -6,11 +6,12 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applySkin, type SkinId } from "@/lib/skins";
+import { setStartLight } from "@/lib/start-flow";
 import wave from "@/scenes/astra-wave";
 import lagoon from "@/scenes/lagoon";
 import type { ChatSceneModule, SceneEvent } from "@/scenes/scene-host";
 import snow from "@/scenes/snow";
-import { ChatScene, sceneOf } from "./ChatScene";
+import { ChatScene, readyScene, sceneOf } from "./ChatScene";
 
 const made: { canvas: HTMLCanvasElement; alive: boolean; lost: boolean }[] = [];
 const seen: { event: SceneEvent; chat: string | undefined }[] = [];
@@ -78,6 +79,34 @@ afterEach(() => {
   seen.length = 0;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("rolls on beside the start page and comes to rest however the page goes", async () => {
+  applySkin("astra");
+  setStartLight("nova", "0.25");
+  show({ id: "nova", skin: "astra" });
+  await loaded();
+  const light = (to: Parameters<typeof setStartLight>[1]) => {
+    seen.length = 0;
+    flushSync(() => setStartLight("nova", to));
+    return seen.map(({ event }) => event.name);
+  };
+  expect(seen.map(({ event }) => event.name)).toContain("loop");
+  expect(light("0.49")).toEqual(["skin", "reply"]);
+  expect(light("0.25")).toEqual(["skin", "loop"]);
+  expect(light(undefined)).toEqual(["skin", "reply"]);
+});
+
+it("moves the scene made before there was a chat into the first one", async () => {
+  applySkin("astra");
+  const rest = await readyScene();
+  rest?.();
+  rest?.();
+  expect(made).toHaveLength(1);
+  show({ id: "first", skin: "astra" });
+  await loaded();
+  expect(canvasOf("first")).toBe(made[0].canvas);
+  expect(made).toHaveLength(1);
 });
 
 describe("opening another chat", () => {

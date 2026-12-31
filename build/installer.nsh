@@ -141,9 +141,69 @@
   ${endIf}
 !macroend
 
+!ifndef BUILD_UNINSTALLER
+# The default finish hides setup before Windows has started the app, which can take a minute on a slow PC.
+# A person's own install starts it here instead: setup goes when the app's window is there or its process has ended.
+!macro winkStartThenClose
+  ${ifNot} ${Silent}
+  ${andIfNot} ${isUpdated}
+    System::Call 'shell32::IsUserAnAdmin() i .r0'
+    # An elevated setup would start the app elevated, so that one keeps the default finish.
+    ${if} $0 == 0
+      # SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC. Windows shows its own message when the start fails.
+      System::Call '*(&i60) p .r0'
+      System::Call '*$0(i 60, i 0x140, p $hwndparent, t "open", t "$launchLink", t "", t "", i 1)'
+      System::Call 'shell32::ShellExecuteEx(t)(p r0) i .r1'
+      System::Call '*$0(i, i, p, p, p, p, p, i, p, p, p, p, i, p, p .r2)'
+      System::Free $0
+      ${if} $1 != 0
+      ${andIf} $2 != 0
+        System::Call 'kernel32::GetProcessId(p r2) i .r3'
+        System::Call 'user32::AllowSetForegroundWindow(i r3)'
+        ${do}
+          StrCpy $4 0
+          ${do}
+            # Only the app's kind of window: a System call for every window on the PC takes seconds.
+            FindWindow $4 "Chrome_WidgetWin_1" "" "" $4
+            ${if} $4 == 0
+              ${exitDo}
+            ${endIf}
+            System::Call 'user32::GetWindowThreadProcessId(p r4, *i .r5)'
+            ${if} $5 == $3
+              System::Call 'user32::IsWindowVisible(p r4) i .r5'
+              ${if} $5 != 0
+                ${exitDo}
+              ${endIf}
+            ${endIf}
+          ${loop}
+          ${if} $4 != 0
+            System::Call 'user32::GetForegroundWindow() p .r5'
+            ${if} $5 == $hwndparent
+              System::Call 'user32::SetForegroundWindow(p r4)'
+            ${endIf}
+            ${exitDo}
+          ${endIf}
+          # 258 is WAIT_TIMEOUT: the app still runs.
+          System::Call 'kernel32::WaitForSingleObject(p r2, i 50) i .r5'
+          ${if} $5 != 258
+            ${exitDo}
+          ${endIf}
+          System::Call 'user32::IsWindow(p $hwndparent) i .r5'
+        ${loopWhile} $5 != 0
+        System::Call 'kernel32::CloseHandle(p r2)'
+      ${endIf}
+      HideWindow
+      !insertmacro quitSuccess
+    ${endIf}
+  ${endIf}
+!macroend
+!endif
 !macro customInstall
   DeleteRegValue HKCU "${UPDATE_RUN_ONCE_KEY}" "${UPDATE_RUN_ONCE_NAME}"
   !insertmacro winkUpdateTrace "ready" "unknown" 0
+!ifndef BUILD_UNINSTALLER
+  !insertmacro winkStartThenClose
+!endif
 !macroend
 
 !macro customUnInstall
@@ -197,6 +257,7 @@
 
 !macro customCheckAppRunning
 !ifndef BUILD_UNINSTALLER
+  !include "${BUILD_RESOURCES_DIR}\extract-by-move.nsh"
   Push $R2
   Push $R3
   StrCpy $R3 0

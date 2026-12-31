@@ -51,7 +51,7 @@ export function staleNotesNotice(input: {
 
 export interface ProjectNotesCheckDeps {
   notesPath: (botId: string) => string | undefined;
-  reportTimes: (botId: string) => number[];
+  reportTimes: (botId: string) => number[] | Promise<number[]>;
   now?: () => number;
 }
 
@@ -78,8 +78,8 @@ export function createProjectNotesCheck(deps: ProjectNotesCheckDeps): ProjectNot
       return;
     }
     const mtime = await stat(path).then((info) => info.mtimeMs, () => null);
+    const times = await deps.reportTimes(botId);
     if (deps.notesPath(botId) !== path) return;
-    const times = deps.reportTimes(botId);
     notices.set(botId, staleNotesNotice({
       path,
       mtime,

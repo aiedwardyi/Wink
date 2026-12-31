@@ -115,6 +115,7 @@ function stubPostBot() {
     "fetch",
     vi.fn(async (url: string, init?: { body?: string }) => {
       if (url === "/api/bot-trash") return new Response(JSON.stringify({ bots: [] }));
+      if (url === "/api/about-you") return new Response(JSON.stringify({}));
       calls.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
       return new Response(JSON.stringify({ bot: { id: "b1" } }), { status: 201 });
     }),
@@ -285,7 +286,7 @@ describe("CreateBotSheet submit", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(
-        () =>
+        async (url: string) => url === "/api/about-you" ? new Response("{}") :
           new Promise<Response>((resolve) => {
             resolvePost = resolve;
           }),

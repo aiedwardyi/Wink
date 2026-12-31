@@ -20,16 +20,12 @@
   --ease-entrance: var(--ease-standard);
   --ease-soft: var(--ease-standard);
 
-  --motion-start-fold: .4s;
-  --motion-start-opacity: .28s;
-  --motion-start-color: .25s;
-  --motion-start-progress: .42s;
-  --motion-start-slide: .46s;
-  --motion-start-fade: .34s;
-  --motion-start-caption-delay: .03s;
+  --motion-start-glass: .38s;
+  --motion-start-fill: .52s;
+  --motion-start-rehearsal: .7s;
+  --motion-start-tour: 5.4s;
   --ease-start-slide: cubic-bezier(.22,.8,.24,1);
-  --ease-start-progress: cubic-bezier(.4,0,.2,1);
-  --ease-start-fade: ease;
+  --ease-start-fill: cubic-bezier(.3,1.25,.42,1);
 
   --default-transition-duration: var(--motion-fast);
   --default-transition-timing-function: var(--ease-standard);

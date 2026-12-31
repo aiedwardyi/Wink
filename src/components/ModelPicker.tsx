@@ -11,8 +11,9 @@ import { observeUsageBoard, usageBoardState } from "@/lib/usage-board-client";
 import { useVisibleClock } from "@/lib/use-visible-clock";
 import { meterTarget } from "./ChatPlanMeters";
 import { filterCustomModels } from "@/lib/custom-models";
+import { defaultModelSelection } from "@/lib/default-engine";
 import { besideLab, chipEffortLabel, chipEffortShortLabel, chipPhoneName,displayedChipEffort, engineBadgeText, modelChipText, modelChipTitle, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
-import { movePicker, pickerColumn, pickerEfforts, pickerModels, pickerRows, selectPickerEffort, selectPickerModel, withPickerEffort } from "@/lib/cross-model-picker";
+import { movePicker, pickerColumn, pickerEfforts, pickerModels, pickerRows, selectPickerEffort, selectPickerModel, withPickerEffort, type PickerRow } from "@/lib/cross-model-picker";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import { formatCost, pickerPrice, runsFree } from "@/lib/model-index";
 import { dialRunCost, dialWheel } from "@/lib/model-dial";
@@ -28,7 +29,8 @@ import { useI18n } from "@/lib/i18n";
 import { modelDialEnabled } from "@/lib/feature-flags";
 import { loadModelPickerView, saveModelPickerView, useModelPickerView, type ModelPickerView } from "@/lib/model-picker-view";
 import { showTouchPickerLegend } from "@/lib/friends-chrome";
-import { isLightPickerLook, pickerLookSkin, savePickerLook, shownPickerLook, usePickedLook } from "@/lib/picker-look";
+import { isLightPickerLook, pickerLookSkin, savePickerLook, shownPickerLook, usePickedLook, type PickerLook } from "@/lib/picker-look";
+import { useStartLight } from "@/lib/start-flow";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
 import { QuickMaxFlourish, QuickModelPicker, selectionFlowTier } from "./QuickModelPicker";
@@ -61,6 +63,44 @@ type PickerStore = {
   dispatch: ReturnType<typeof useStore>["dispatch"];
   refreshInstances: (mode?: "failed") => Promise<unknown>;
 };
+
+const FAMILIES = new Map([["codex", "gpt"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["geminiAgent", "gemini"], ["claudeAgent", "claude"], ["museAgent", "metamuse"], ["glimmerAgent", "glimmer"]]);
+const familyOf = (driverKind = "") => FAMILIES.get(driverKind) ?? "grok";
+const surfaceOf = (look: PickerLook) => look === "light" ? "silk" : look === "dark" ? undefined : look;
+
+/** A graphics card only warms for a face it really paints. */
+function WarmDial({ look, family, rows, selection, canCommit, painted }: {
+  look: PickerLook; family: string; rows: PickerRow[]; selection: ModelSelection; canCommit: (selection: ModelSelection) => boolean; painted: boolean;
+}) {
+  const skin = useSkin();
+  const bindingsId = useId();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const dialRef = useRef<ModelDialHandle>(null);
+  return createPortal(
+    <div className="model-cross-backdrop" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={isLightPickerLook(look) || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ pointerEvents: "none", ...(painted ? { opacity: 0.004 } : { visibility: "hidden" }) }}>
+      <div className="model-cross-dialog">
+        <ModelDial surface={surfaceOf(look)} rows={rows} current={selection} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** Stands in a new person's first sheet: their start page is one press from the dial, and their first chat has no moment to build it. */
+export function FirstDial({ instances, config }: Pick<PickerStore["state"], "instances" | "config">) {
+  const look = shownPickerLook(usePickedLook(), useSkin());
+  const dial = modelDialEnabled(config);
+  const fits = useModelDialFits(dial);
+  const selection = useMemo(() => defaultModelSelection(instances), [instances]);
+  const rows = useMemo(() => selection ? pickerRows(instances, selection) : [], [instances, selection]);
+  const [free, setFree] = useState(false);
+  useEffect(() => {
+    const idle = window.requestIdleCallback?.(() => setFree(true));
+    return () => { if (idle) window.cancelIdleCallback(idle); };
+  }, []);
+  const warm = useDialWarm(free && dial && fits && rows.length > 0, false, surfaceOf(look), true);
+  return warm && selection && <WarmDial look={look} family={familyOf(rows.find((row) => row.instance.instanceId === selection.instanceId)?.instance.driverKind)} rows={rows} selection={selection} canCommit={() => true} painted />;
+}
 
 function EngineBadge({ instances, instance, model, custom }: {
   instances: InstanceInfo[]; instance: InstanceInfo; model: string; custom?: boolean;
@@ -118,7 +158,7 @@ export function ModelPickerControl({
   const [query, setQuery] = useState("");
   const dialFits = useModelDialFits(dial);
   const savedView = useModelPickerView();
-  // What's New's Quick tile opens Quick for that open and leaves the saved style as it was.
+  // What's New's Quick tile opens Quick, the start page the dial, for that open, and leaves the saved style as it was.
   const [triedView, setTriedView] = useState<ModelPickerView | null>(null);
   const view = triedView ?? savedView;
   // Quick needs no room for the dial, so a landscape phone still gets it.
@@ -129,10 +169,10 @@ export function ModelPickerControl({
   const quickView = shown === "quick";
   const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(configuredDial, open);
-  const dialSurface = look === "light" ? "silk" : look === "dark" ? undefined : look;
-  const warmDial = useDialWarm(configuredDial && dialFits && loadModelPickerView() === "dial", open, dialSurface);
-  const warmStageRef = useRef<HTMLDivElement>(null);
-  const warmDialRef = useRef<ModelDialHandle>(null);
+  const dialSurface = surfaceOf(look);
+  // The start page opens the dial with one press, whatever style is saved.
+  const oneAway = useStartLight(bot.threadId) === "0.25";
+  const warmDial = useDialWarm(configuredDial && dialFits && (oneAway || loadModelPickerView() === "dial"), open, dialSurface, oneAway);
   useEffect(() => {
     if (!presence.mounted || quickView) return;
     void window.ogb?.setModelPickerBackground?.(dialView || chartView ? "dial" : "list")?.catch(() => undefined);
@@ -220,8 +260,7 @@ export function ModelPickerControl({
   const planeStyle: CSSProperties & { "--picker-offset": string } = {
     "--picker-offset": `${offset}px`,
   };
-  const families = new Map([["codex", "gpt"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["geminiAgent", "gemini"], ["claudeAgent", "claude"], ["museAgent", "metamuse"], ["glimmerAgent", "glimmer"]]);
-  const family = families.get((instance ?? active)?.driverKind ?? "") ?? "grok";
+  const family = familyOf((instance ?? active)?.driverKind);
   const custom = instance?.models.options.filter((option) => option.custom) ?? [];
   const filteredCustom = filterCustomModels(custom, query);
   const price = pickerPrice(draft.model);
@@ -364,7 +403,7 @@ export function ModelPickerControl({
     if (!shortcutEnabled || open) return;
     const onOpen = (event: Event) => {
       const view = (event as CustomEvent<{ view?: string } | null>).detail?.view;
-      show(false, view === "quick" ? "quick" : null);
+      show(false, view === "quick" || view === "dial" ? view : null);
       if (view === "styles" && dial) openStrip();
     };
     window.addEventListener("orbit:open-model-picker", onOpen);
@@ -781,14 +820,7 @@ export function ModelPickerControl({
           document.body,
         ) : null
       ) : (globalThis.document ? createPortal(dialog, document.body) : dialog))}
-      {warmDial && !presence.mounted && createPortal(
-        <div className="model-cross-backdrop" data-look={look} data-skin={pickerLookSkin(skin, look)} data-light={light || undefined} data-picker-family={family} data-dial-warm="" aria-hidden inert style={{ visibility: "hidden", pointerEvents: "none" }}>
-          <div className="model-cross-dialog">
-            <ModelDial surface={dialSurface} rows={rows} current={selection} draft={selection} canCommit={canCommit} onDraft={() => {}} onSave={() => false} handle={warmDialRef} stageRef={warmStageRef} bindingsId={`${bindingsId}-warm`} />
-          </div>
-        </div>,
-        document.body,
-      )}
+      {warmDial && !presence.mounted && <WarmDial look={look} family={family} rows={rows} selection={selection} canCommit={canCommit} painted={oneAway} />}
     </div>
   );
 }

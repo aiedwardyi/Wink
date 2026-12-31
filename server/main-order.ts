@@ -125,7 +125,7 @@ export function createMainOrders(deps: MemoryPassDeps, typing: (row: Message) =>
   };
 
   const pathBack = (threadId: string) => {
-    if (deps.store.activePathBack) return deps.store.activePathBack(threadId);
+    if (deps.store.activePathBack) return deps.store.activePathBack(threadId, {});
     const rows = deps.store.messagesFor(threadId).filter(row => row.role === "user");
     const live = deps.store.onActivePath(threadId, rows.map(row => row.id));
     return rows.filter(row => live.has(row.id)).reverse();

@@ -183,7 +183,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
 
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
-    <div className={`orbit-inset-aware fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh] md:pb-4 md:pt-[max(16px,calc(8vh-44px))]" : "items-center"}`}>
+    <div data-one-press="" className={`orbit-inset-aware fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh] md:pb-4 md:pt-[max(16px,calc(8vh-44px))]" : "items-center"}`}>
       <Behind />
       <div
         ref={dialogRef}

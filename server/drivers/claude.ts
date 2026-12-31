@@ -81,7 +81,7 @@ import { warmPool, type Lease } from "./warm-pool.ts";
 import { awakeInterval, networkAddresses } from "../pc-wake.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { redactSecretsInText } from "../redact.ts";
-import { accountLabel, cachedSignIn, stableLoginFile } from "./auth-status.ts";
+import { accountLabel, cachedSignIn, lateSignIn, stableLoginFile } from "./auth-status.ts";
 import { engineFailure, PaymentRequired, PlanModelError, SignInRequired, unsupportedClaudeOption, type FailureReason } from "./engine-errors.ts";
 import { accountLaunch, claudeAccountAdmission, claudeSkillDescriptionCap, type AccountContext } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
@@ -150,18 +150,17 @@ export function claudeAuthStatus(
   run: typeof execCli = execCli,
   account?: AccountContext,
   deadlineMs = AUTH_STATUS_MS,
+  late?: ReturnType<typeof lateClaudeAuth>,
 ): Promise<ClaudeAuth> {
   const check = claudeAuthCheck(cli, env, run, account, `${cli}\n${account?.home ?? claudeConfigDir(env)}`);
-  return waitForClaudeAuth(check, account, deadlineMs);
+  return waitForClaudeAuth(check, account, deadlineMs, late);
 }
 
 // Only bound the caller's wait. The CLI may be renewing credentials.
-function waitForClaudeAuth(check: ClaudeCheck, account: AccountContext | undefined, deadlineMs: number): Promise<ClaudeAuth> {
-  return new Promise((resolve) => {
-    const deadline = setTimeout(() => resolve({}), deadlineMs);
-    void check.then((answer) => resolve(claudeAuthAnswer(answer, account)), () => resolve({})).finally(() => clearTimeout(deadline));
-  });
+function waitForClaudeAuth(check: ClaudeCheck, account: AccountContext | undefined, deadlineMs: number, late = lateClaudeAuth()): Promise<ClaudeAuth> {
+  return late.wait(check.then((answer) => claudeAuthAnswer(answer, account)), deadlineMs, check);
 }
+const lateClaudeAuth = () => lateSignIn<ClaudeAuth>({}, (status) => status.signedIn);
 
 /** `work` runs alone in the login's line, right after a check that ends after this call, with that check's answer
  * (the one running or waiting, else a new one); a check asked meanwhile starts after `work`. A sign-out logs out in `work`. */
@@ -711,7 +710,7 @@ const NARRATION_NOTICE_MAX = 600;
 
 function narrationNotice(summary: string): string {
   const quoted = summary.slice(0, NARRATION_NOTICE_MAX);
-  return `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${quoted}". If it left out anything they need (an answer, links, numbers, commands, steps), say that once, in your final reply. Send nothing about it now, and don't mention this note.`;
+  return `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${quoted}". If it left out anything they need (an answer, links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
 }
 
 const SHOWN_STEER_NOTE = "[Wink note: the user sent this while you were replying and saw what you showed so far; don't repeat it.]";
@@ -2747,15 +2746,22 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       return sent;
     };
 
+    const lateAuth = lateClaudeAuth();
     const authStatus = cachedSignIn(
-      () => claudeAuthStatus(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account),
+      () => claudeAuthStatus(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, AUTH_STATUS_MS, lateAuth),
       (status) => status.signedIn === true,
     );
+    lateAuth.onLate((status) => {
+      if (status.signedIn === undefined) return;
+      authStatus.keep(status);
+      if (input.account) admitted = status.signedIn;
+    });
     // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
     const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated" | "reason">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
         opts?.signal?.throwIfAborted();
         authStatus.keep(status);
+        if (status.signedIn !== undefined) lateAuth.record(status);
         if (input.account) admitted = status.signedIn === true;
         return work({ authenticated: status.signedIn, account: status.account, reason: status.reason, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
       }, opts);
@@ -2768,7 +2774,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the
       // CLI's own login (Pro/Max): the cost it reports is what the call
       // WOULD bill, not a charge
-      return { state: "available", version, authenticated, account, reason, ...(identity && { accountIdentity: identity }), ...(input.account && { accountAuthenticated: engineSignedIn }), billing: "subscription" };
+      return { state: "available", version, authenticated, account, reason, ...(authenticated === undefined && lateAuth.pending() && { signInPending: true }), ...(identity && { accountIdentity: identity }), ...(input.account && { accountAuthenticated: engineSignedIn }), billing: "subscription" };
     };
 
     const keptText = createKeptText<{ child: ReturnType<typeof spawnHelper> }>(DRIVER_KIND, instanceId, incarnation);
@@ -2942,6 +2948,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ...(input.account ? { accountBusy: () => active.size > 0 || helpers > 0 } : {}),
       setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
       afterSignInCheck,
+      onSignInChanged: (listener) => lateAuth.onLate((status) => listener({ authenticated: status.signedIn, account: status.account, reason: status.reason })),
       async joinSignInCheck(signal) {
         const check = verifications.get(signal);
         if (!check) return {};

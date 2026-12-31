@@ -341,6 +341,22 @@ describe("Import Memory scope", () => {
     expect(startCard("another", folder, join(DATA_DIR, "online-pc"))).toBe("closed");
   });
 
+  it("greets nobody who talked before the start page was ever shown", () => {
+    const old = join(DATA_DIR, "old-hand");
+    expect(startCard("new-bot", null, old, undefined, () => true)).toBe("closed");
+    expect(startCard("another", null, old, undefined, () => false)).toBe("closed");
+    const newcomer = join(DATA_DIR, "newcomer");
+    expect(startCard("first", null, newcomer, undefined, () => false)).toBe("show");
+    expect(startCard("second", null, newcomer, undefined, () => true)).toBe("show");
+  });
+
+  it("tells before there is a bot whether the first chat greets, and counts that as nothing shown", () => {
+    const newcomer = join(DATA_DIR, "before-the-first-bot");
+    expect(startCard(undefined, null, newcomer)).toBe("show");
+    expect(startCard("first", null, newcomer, undefined, () => true)).toBe("closed");
+    expect(startCard(undefined, null, newcomer)).toBe("closed");
+  });
+
   it("shares the start dismissal without declining Import Memory or sharing a chat", () => {
     const folder = join(DATA_DIR, "sync");
     const first = join(DATA_DIR, "pc1");

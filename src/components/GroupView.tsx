@@ -144,6 +144,10 @@ import {
 } from "@/lib/transcript-window";
 import { useReplyDraft } from "@/lib/drafts";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
+import { lazyView } from "@/lib/stale-build";
+import { useStartFlow } from "@/lib/start-flow";
+
+const StartBar = lazyView(() => import("./StartBar"));
 
 /** One activity row in a room: the 1:1 rows, plus the room's folder fix and a still comm avatar. */
 export function RoomToolChip({
@@ -1275,6 +1279,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return hosted ? { messages: withAcceptedMessages(group.messages, sends), streamBefore: undefined } : roomSendOrder(group.messages, sends, turn.replyTurnId);
   }, [hosted, group.messages, accepted, turn.replyTurnId]);
   const messages = ordered.messages;
+  const startFlow = useStartFlow(group.threadId);
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, stored, null, state.olderPatches[group.threadId], state.snapshots + state.pagesAhead, state.focusMessage);
   const older = state.olderPatches[group.threadId];
@@ -1946,6 +1951,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             />
           )}
           {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
+          {startFlow?.bot && !preview && <StartBar threadId={group.threadId} flow={startFlow} botId={startFlow.bot} rows={messages} works={waiting} />}
           <Composer
             key={group.threadId}
             group={group}

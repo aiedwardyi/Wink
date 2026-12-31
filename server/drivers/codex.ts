@@ -67,7 +67,7 @@ import { isWslCommand, wslProbeAllowed } from "../wsl-gate.ts";
 import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative, finishNative } from "./native.ts";
 import { chatUsageLimit, codexPlanType, codexRateLimitWindows, codexSingleWindow } from "./rate-limits.ts";
-import { cachedSignIn } from "./auth-status.ts";
+import { cachedSignIn, lateSignIn, SIGN_IN_ANSWER_MS } from "./auth-status.ts";
 import { codexErrorInfo, engineFailure, type FailureReason } from "./engine-errors.ts";
 import { accountLaunch } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
@@ -1638,14 +1638,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     observeEngineAccount(await readCodexAccount(config.cli, childEnv(), input.account));
     return engineAccount;
   }, (value) => value.authenticated === true);
-  const signedIn = cachedSignIn(() => new Promise<boolean | undefined>((resolve) => {
-    execCli(config.cli, ["login", "status"], { timeout: 3000, env: childEnv() }, (err, stdout, stderr) => {
+  const lateStatus = lateSignIn<boolean | undefined>(undefined, (answer) => answer);
+  const signedIn = cachedSignIn(() => lateStatus.wait(new Promise<boolean | undefined>((resolve) => {
+    execCli(config.cli, ["login", "status"], { timeout: SIGN_IN_ANSWER_MS, env: childEnv() }, (err, stdout, stderr) => {
       const status = `${stdout}\n${stderr ?? ""}`;
       if (!err && /^logged in\b/im.test(status)) resolve(true);
       else if (/^not logged in\b/im.test(status)) resolve(false);
       else resolve(undefined);
     });
-  }));
+  })));
+  lateStatus.onLate((answer) => { if (answer !== undefined) signedIn.keep(answer); });
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
     const env = childEnv();
     const { version, failure } = await checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, opts?.rescan);
@@ -1657,7 +1659,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     if (input.account) admitted = authenticated === true;
     const metadata = input.account ? engineAccount : { label: authenticated ? codexAccount(env) : undefined };
     // childEnv drops OPENAI_API_KEY on purpose — turns run on the ChatGPT login
-    return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated, ...(engineAccount.planType && { planType: engineAccount.planType }) } : {}), billing: "subscription" };
+    return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(authenticated === undefined && lateStatus.pending() && { signInPending: true }), ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated, ...(engineAccount.planType && { planType: engineAccount.planType }) } : {}), billing: "subscription" };
   };
 
   return {
@@ -1682,6 +1684,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     },
     modelForTurn,
     snapshot,
+    onSignInChanged: (listener) => lateStatus.onLate((authenticated) => listener({ authenticated, account: authenticated ? codexAccount(childEnv()) : undefined })),
     loginConfig: () => ({ cli: config.cli, env: childEnv() }),
     generateText: (prompt, options) => {
       if (!admitted || accountBlocked) return Promise.reject(new Error("Sign in to this Codex account before using helpers"));

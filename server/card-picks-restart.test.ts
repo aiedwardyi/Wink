@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ANSWERED_IN_CHAT, answerPrefix, askStates } from "../shared/open-question.ts";
 import { askUserRequestSchema, postAskUser } from "./ask-user.ts";
+import * as coldThread from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { prepareModelContext } from "./context-compaction.ts";
 import { createMemoryPass } from "./memory-pass.ts";
@@ -47,8 +48,12 @@ describe("card picks survive a session restart", () => {
     const answer = store.appendMessage(threadId, { role: "user", kind: "text", at: at + 2, text: "Tiles (my pick)", answersCard: question.id });
     unload();
     const reads = vi.spyOn(messageDb, "readThread");
-    onTestFinished(() => { reads.mockRestore(); });
-    const fullReads = () => reads.mock.calls.filter(([thread]) => thread === threadId).length;
+    const loads = vi.spyOn(coldThread, "coldLoad");
+    onTestFinished(() => {
+      reads.mockRestore();
+      loads.mockRestore();
+    });
+    const fullReads = () => reads.mock.calls.filter(([thread]) => thread === threadId).length + loads.mock.calls.filter(([, thread]) => thread === threadId).length;
     const saved = () => pickOutcome(currentPicks(readMemoryTopic(id, PICKS_FILE))[0]!);
     pass.onSettled(id, threadId, true);
     await pass.idle();

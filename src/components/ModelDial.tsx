@@ -133,36 +133,42 @@ export function useDialFontWarm(enabled: boolean, open: boolean) {
 const faceWarm = { done: false };
 
 // A face's first open pays its first style, layout and code warm-up (about twice a later open); desktop pays it once per page at idle,
-// on a hidden face the picker mounts for one frame. True while that face should be mounted.
-export function useDialWarm(enabled: boolean, open: boolean, surface: ModelDialProps["surface"]): boolean {
+// on a hidden face the picker mounts for one frame. True while that face should be mounted. `now` does not wait for idle: a graphics card stands
+// still for half a second at its first dial, which nobody sees while the start page is still opening.
+export function useDialWarm(enabled: boolean, open: boolean, surface: ModelDialProps["surface"], now = false): boolean {
   const desktop = useMatch(DIAL_QUERY, enabled);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
     if (open) faceWarm.done = true;
     if (!desktop || open || faceWarm.done || !window.requestIdleCallback) return;
     let idle = 0;
+    const mount = () => {
+      if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
+      faceWarm.done = true;
+      // Hidden CSS backgrounds fetch without decoding. Warm the cache without retaining the image.
+      if (surface === "silk" || surface === "astra-dark") {
+        const still = new Image();
+        const tall = window.matchMedia("(max-aspect-ratio: 135/152)").matches;
+        still.src = surface === "silk" ? (tall ? dialTall : dialWave) : (tall ? darkDialTall : darkDialWave);
+        still.decode().catch(() => undefined);
+      }
+      setWarm(true);
+    };
+    if (now) return mount();
     const timer = window.setTimeout(() => {
-      idle = window.requestIdleCallback(() => {
-        if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
-        faceWarm.done = true;
-        // Hidden CSS backgrounds fetch without decoding. Warm the cache without retaining the image.
-        if (surface === "silk" || surface === "astra-dark") {
-          const still = new Image();
-          const tall = window.matchMedia("(max-aspect-ratio: 135/152)").matches;
-          still.src = surface === "silk" ? (tall ? dialTall : dialWave) : (tall ? darkDialTall : darkDialWave);
-          still.decode().catch(() => undefined);
-        }
-        setWarm(true);
-      }, { timeout: 3000 });
+      idle = window.requestIdleCallback(mount, { timeout: 3000 });
     }, 2000);
     return () => {
       clearTimeout(timer);
       if (idle) window.cancelIdleCallback(idle);
     };
-  }, [desktop, open, surface]);
+  }, [desktop, open, surface, now]);
   useEffect(() => {
     if (!warm) return;
-    const frame = requestAnimationFrame(() => setWarm(false));
+    let left = now ? 4 : 1;
+    let frame = 0;
+    const next = () => { frame = requestAnimationFrame(() => --left ? next() : setWarm(false)); };
+    next();
     return () => cancelAnimationFrame(frame);
   }, [warm]);
   return warm && !open;

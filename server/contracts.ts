@@ -480,6 +480,8 @@ export interface ProviderSnapshot {
   cliMissing?: boolean;
   authenticated?: boolean;
   authChecked?: boolean;
+  /** Its sign-in check is still out: the row reads "checking"; never saved. */
+  signInPending?: boolean;
   retainedSignIn?: boolean;
   /** Email or account name of the sign-in, read from the CLI's own status or auth file. */
   account?: string;
@@ -621,8 +623,8 @@ export interface ProviderInstance {
   joinSignInCheck?(signal: AbortSignal): Promise<Pick<ProviderSnapshot, "authenticated" | "account" | "reason">>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
-  /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */
-  onSignInChanged?(listener: (signIn: Pick<ProviderSnapshot, "authenticated" | "account">) => void): () => void;
+  /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through), or a slow check answered: snapshot() now reads this, with no check. */
+  onSignInChanged?(listener: (signIn: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) => void): () => void;
   readonly adapter: ProviderAdapter;
   /** `rescan` = the user asked (Check again, saved a CLI): probes that
    * would start WSL are allowed to, where a passive refresh may not.

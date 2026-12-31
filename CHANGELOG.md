@@ -2,6 +2,40 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.367] - 2026-12-31
+
+### Added
+- A new start page shows what Wink can do: six things to try, and one press starts the one you pick, on the PC and on the phone.
+- On a Korean Windows, the setup and uninstall windows are in Korean.
+
+### Fixed
+- The setup window stays on screen until Wink opens, and a first install is quicker.
+- The first chat opens in one go, and the letters you type there show as you type them.
+- A double click on the first steps does what one click does. It could install another AI or cancel an install or a sign-in.
+- Someone who is signed in no longer sees Sign In while a slow check still runs.
+- Sending a line in a big chat no longer makes Wink stand still while it looks through old questions.
+
+## [1.0.366] - 2026-12-31
+
+### Fixed
+- Big chats no longer make Wink stand still: sending a line, answering a card and a helper's report read only what they need. Restart to update closes Wink at once, and the daily backup gets made even when bots never rest.
+
+## [1.0.365] - 2026-12-31
+
+### Fixed
+- Program files stay the same from version to version on Windows, so AhnLab V3 asks about fewer of them.
+
+## [1.0.364] - 2026-12-31
+
+### Fixed
+- Wink installs and updates Claude, ChatGPT, Gemini and Git on Windows by itself and waits while a virus scanner checks the new files. With AhnLab V3 on, installing ChatGPT could stop half way.
+
+## [1.0.363] - 2026-12-31
+
+### Fixed
+- The chat you leave goes out of a closed section with your click, also while the mouse rests on the bot list.
+- A bot you bring back with Undo shows at once.
+
 ## [1.0.362] - 2026-12-31
 
 ### Added

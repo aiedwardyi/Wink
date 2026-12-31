@@ -65,6 +65,7 @@ import { closeGroupArchive, groupArchiveThread, groupTaskTicket, prependGroupArc
 import { firstBotsHeader, noteCacheLoaded } from "@/lib/cold-open-timing";
 import { noteDispatch, reportChatSwitch, watchChatInput } from "@/lib/chat-switch-diag";
 import { watchListPress } from "@/lib/list-press";
+import { watchOnePress } from "@/lib/one-press";
 import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, runOrReport, snapshotCoversHello } from "@/lib/live-events";
 import { relaySignInSite } from "@/lib/devices-setup";
 import { leaveSignedOut, sessionLive, sessionState } from "@/lib/signed-out";
@@ -1324,7 +1325,8 @@ function reduceAction(state: AppState, action: Action): AppState {
     }
     case "sendSettled": {
       const acceptedSends = settleAcceptedSend(state.acceptedSends, action.threadId, action.sendId, action.queued);
-      return acceptedSends === state.acceptedSends ? state : { ...state, acceptedSends };
+      const next = acceptedSends === state.acceptedSends ? state : { ...state, acceptedSends };
+      return action.idleBot && !hasAcceptedThinking(acceptedSends[action.threadId]) ? updateBot(next, action.idleBot, (current) => ({ ...current, busy: false, activity: "idle" })) : next;
     }
     case "sendWaiting": {
       // the first try's Thinking ends: nothing runs until the line reaches the PC
@@ -1766,6 +1768,7 @@ const chatList = async ({ selectedId, bots, groups }: AppState, signal?: AbortSi
 export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(watchChatInput, []);
   useLayoutEffect(watchListPress, []);
+  useLayoutEffect(watchOnePress, []);
   const [confirmed, setConfirmed] = useState(() => withCachedSnapshot(initialState));
   const latest = useRef(confirmed);
   const stateListeners = useRef(new Set<(state: AppState) => void>());
@@ -3008,7 +3011,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (body.reason === "sync") rawDispatch({ type: "sendRejected", botId: action.botId, threadId: body.threadId, sendId });
             }
             if (typeof settledThread === "string") {
-              rawDispatch({ type: "sendSettled", threadId: settledThread, sendId, queued: body?.queued === true });
+              rawDispatch({ type: "sendSettled", threadId: settledThread, sendId, queued: body?.queued === true || body?.idle === true, idleBot: body?.idle === true ? action.botId : undefined });
             }
             action.onAccepted?.();
           };
