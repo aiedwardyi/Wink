@@ -96,13 +96,13 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
     {waiting && failed && <span>{failed}</span>}
   </>;
   if (head) return (
-    <div aria-live="polite">
+    <div data-one-press="" aria-live="polite">
       {head(actions, line)}
       <Fold open={Boolean(detail)} keep><div className="flex min-w-0 flex-col items-stretch gap-2 pt-2 text-[12px] text-ink-secondary">{detail}</div></Fold>
     </div>
   );
   return (
-    <div aria-live="polite">
+    <div data-one-press="" aria-live="polite">
       <ConnectionRow mark={mark} label={name ?? (line && <><span className="min-w-0 break-words">{line}</span>{after}</>)} actions={actions}>{detail}</ConnectionRow>
     </div>
   );

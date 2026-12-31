@@ -4,13 +4,14 @@
 // bot, right task, right branch — rather than just opening the chat.
 import { useEffect, useState } from "react";
 import { GitBranch, Wrench } from "lucide-react";
-import { api, useStoreDispatch, useStoreRead, useStoreSelect, formatTime } from "@/state/store";
+import { api, useStoreDispatch, useStoreRead, useStoreSelect } from "@/state/store";
 import { BotAvatar } from "./Avatar";
+import { dayOrTime } from "./DaySeparator";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { highlightParts } from "@/lib/chat-find";
 import { landOnSearchHit } from "@/lib/focus-message";
-import { localeTag, useI18n } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import { listedSearchHits } from "@/lib/sidebar-order";
 import { serverWords } from "@/lib/server-error-text";
 import { useAskAgainTurn } from "@/lib/use-when-back";
@@ -76,6 +77,7 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
       {shown && shown.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: q })}</div>}
       {shown?.map((hit) => {
         const bot = hit.botId ? state?.bots.find((b) => b.id === hit.botId) : undefined;
+        const place = [hit.groupId && hit.from ? hit.name : "", hit.task].filter(Boolean).join(" · ");
         return (
           <button
             key={`${hit.threadId}:${hit.messageId}`}
@@ -90,10 +92,10 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
             )}
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5 text-[12px] text-ink-secondary">
-                {/* with a task, the cap leaves room for the time and a bit of it */}
-                <span className={cn("truncate font-medium text-ink", hit.task && "max-w-[65%] shrink-0")}><Highlighted text={hit.from ?? hit.name} query={q} /></span>
-                {hit.task ? <span className="truncate">· <Highlighted text={hit.task} query={q} /></span> : null}
-                <span className="ml-auto shrink-0 tabular-nums">{formatTime(hit.at, localeTag(locale))}</span>
+                {/* with a group or a task, the cap leaves room for the time and a bit of it */}
+                <span className={cn("truncate font-medium text-ink", place && "max-w-[65%] shrink-0")}><Highlighted text={hit.from ?? hit.name} query={q} /></span>
+                {place ? <span className="truncate">· <Highlighted text={place} query={q} /></span> : null}
+                <span className="ml-auto shrink-0 tabular-nums">{dayOrTime(hit.at, t, locale)}</span>
               </span>
               <span className={cn("mt-0.5 line-clamp-2 text-[12.5px] leading-snug", hit.role === "user" ? "text-ink" : "text-ink-secondary")}>
                 {hit.kind === "activity" && <Wrench size={11} className="mr-1 inline text-ink-secondary" />}

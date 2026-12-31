@@ -12,6 +12,7 @@ import { createUpdaterCoordinator, isNewerVersion } from "../updater-coordinator
 import { ERROR_SITES } from "../../shared/error-report.mjs";
 
 export const EXE = "C:\\Wink\\Orbit.exe";
+const START = fs.readFileSync(new URL("../main.mjs", import.meta.url), "utf8").match(/ (startUpdater\(win[\s\S]*?\)\);)/)[1];
 
 export function deferred() {
   let resolve;
@@ -112,7 +113,7 @@ function likeMac(updater) {
 
 export function launch(t, {
   platform = "win32", readOnly = false, running = "1.0.192", channelFile,
-  versions = {}, responses = [], early = [], stopped = 0, beforeUpdate, onQuit, clock = {}, windowsUpdater,
+  versions = {}, responses = [], early = [], stopped = 0, onQuit, clock = {}, windowsUpdater,
 } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "updater-"));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
@@ -205,7 +206,16 @@ export function launch(t, {
     },
   };
   for (const next of early) api.switchUpdateChannel(next);
-  api.startUpdater(win, (key, vars) => translate("en", key, vars), () => stopped, beforeUpdate);
+  // As main.mjs starts it, beside a server that is too busy to answer.
+  vm.runInNewContext(START, {
+    startUpdater: api.startUpdater,
+    win,
+    nativeText: (key, vars) => translate("en", key, vars),
+    terminalHost: { liveWorkerCount: () => stopped },
+    fetch: () => new Promise(() => {}),
+    SERVER_PORT: 1,
+    serverToken: "",
+  });
   return {
     ...h,
     api,

@@ -184,6 +184,26 @@ it("opens the duo game before a bot has typed, only for its own chat and only th
   }
 });
 
+it("opens a page its bot wrote or links in the reply it is writing, in the owner's own chat only", async () => {
+  const root = temp("wrote-");
+  const paths = ["app.html", "live.html", "other.html", "notes.md"].map((name) => join(root, name));
+  for (const path of paths) writeFileSync(path, "page");
+  let own = true;
+  const server = await listen((req, res) => serveLinkedFile(req, res, {
+    bearerOk: true, remoteKey: undefined, who: APP, threadId: "maker", deviceId: "desk",
+    messages: () => [{ id: "m1", role: "bot", wrote: [paths[0]!] }, { id: "maker", role: "bot", text: `Drawing it. [Live](<${paths[1]}>) and other.html` }],
+    writerDeviceId: () => null, rootsFor: () => [], own,
+  }));
+  const open = async (path: string) => (await fetch(server.url + "/api/threads/maker/linked-file?path=" + encodeURIComponent(path), { redirect: "manual" })).status;
+  try {
+    expect(await Promise.all(paths.map(open))).toEqual([302, 302, 404, 404]);
+    own = false;
+    expect(await Promise.all(paths.map(open))).toEqual([404, 404, 404, 404]);
+  } finally {
+    await server.close();
+  }
+});
+
 describe("a file from another PC", () => {
   async function tapped(options: Partial<ServeLinkedFileOptions>, sends: string | undefined = undefined) {
     const root = temp("linked-elsewhere-");

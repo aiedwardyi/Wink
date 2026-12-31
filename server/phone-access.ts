@@ -81,6 +81,7 @@ const DEVICE_ROUTE = /^\/api\/phone\/devices\/([\w-]{1,64})$/;
 const MANAGEMENT_ROUTES = new Set(["/api/phone-relay", "/api/phone-relay/status", "/api/phone-relay/enroll", "/api/phone-relay/setup", "/api/phone-relay/google-enroll", "/api/phone-relay/code", "/api/phone/pairing", "/api/phone/devices"]);
 
 const cancelPairingSchema = z.object({ id: z.string().max(200) });
+const openPairingSchema = z.object({ bot: z.string().min(1).max(200) });
 const pairBodySchema = z.object({
   credential: z.string(),
   name: z.string().max(200).optional(),
@@ -182,7 +183,7 @@ function driveFull(cause: unknown) {
 
 type Reply =
   | { error: string }
-  | { ok: true; phone?: Pick<PublicPhone, "id" | "name">; app?: AppReturn; token?: string }
+  | { ok: true; phone?: Pick<PublicPhone, "id" | "name">; app?: AppReturn; token?: string; bot?: string }
   | PhoneAccessStatus
   | { phones: PublicPhone[]; paired: PairingReceipt | null }
   | { id: string; url: string; code: string; expiresAt: number; remainingMs: number }
@@ -494,7 +495,8 @@ export class PhoneAccess {
     const host = this.servedHost(req, own);
     const verdict = relayVerdict(req, host);
     // A browser signing in for the Wink app goes on to Google even when it has its own session.
-    if ((verdict.kind === "pair-page" || verdict.kind === "google-start") && !this.forApp(req) && this.session(req, res)) {
+    const scanned = verdict.kind === "pair-page" && !req.url?.includes("?") && this.phones.opensChat();
+    if ((verdict.kind === "pair-page" || verdict.kind === "google-start") && !scanned && !this.forApp(req) && this.session(req, res)) {
       res.writeHead(302, { location: "/", "cache-control": "no-store" });
       res.end();
       return HANDLED;
@@ -692,9 +694,9 @@ export class PhoneAccess {
     }
     const body = await readBody(req, pairBodySchema);
     if (!body) return send(res, 400, { error: "bad-request" });
-    const result = this.phones.redeem(body.credential, body.name, body.requestId);
+    const result = this.phones.redeem(body.credential, body.name, body.requestId, this.session(req, res));
     if (!result.ok) return send(res, PAIR_STATUS[result.error], { error: result.error });
-    send(res, 200, { ok: true, phone: { id: result.phone.id, name: result.phone.name } }, { "set-cookie": phoneSetCookie(result.token) });
+    send(res, 200, { ok: true, phone: { id: result.phone.id, name: result.phone.name }, bot: result.bot }, result.token ? { "set-cookie": phoneSetCookie(result.token) } : {});
   }
 
   /** The relay host a request names: this PC's own, or its front-door name. */
@@ -918,7 +920,8 @@ export class PhoneAccess {
       if (method !== "POST") return reply(405, { error: "method not allowed" });
       const status = this.status();
       if (status.state !== "connected" || !status.host) return reply(409, { error: "phone access is not connected" });
-      const window = this.phones.openPairing();
+      const body = await readBody(req, openPairingSchema);
+      const window = this.phones.openPairing(body?.bot);
       return reply(200, { id: window.id, url: `https://${status.host}/pair#k=${window.token}`, code: window.code, expiresAt: window.expiresAt, remainingMs: window.expiresAt - this.clock.now() });
     }
     if (method === "GET" && path === "/api/phone/devices") {

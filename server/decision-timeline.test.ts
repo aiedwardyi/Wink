@@ -570,6 +570,7 @@ describe("decision timeline", () => {
 
   it("keeps image paths whose folders contain ordinary sensitive words", () => {
     expect(attachedImages('<attached-image path="/mock/secret/menu.png"/>')).toEqual(["/mock/secret/menu.png"]);
+    expect(attachedImages('<attached-image path="/mock/secret/menu.png" name="lunch.png" />')).toEqual(["/mock/secret/menu.png"]);
   });
 
   it("grounds a late card tap in the card it answers", async () => {

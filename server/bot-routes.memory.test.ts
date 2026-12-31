@@ -103,12 +103,12 @@ function timelineRoute(id: string) {
   const file = join(memory, "decisions.md");
   mkdirSync(memory, { recursive: true });
   // SAFETY: memoryTopic uses only the store.
-  const routes = createBotRoutes({ store } as Parameters<typeof createBotRoutes>[0]);
-  const read = async () => {
+  const routes = (from: Store) => createBotRoutes({ store: from } as Parameters<typeof createBotRoutes>[0]);
+  const read = async (from = store, newest = false) => {
     const res = new ServerResponse(new IncomingMessage(new Socket()));
     const end = vi.spyOn(res, "end");
     const start = performance.now();
-    await routes.memoryTopic(res, ["", id, "decisions.md"]);
+    await routes(from).memoryTopic(res, ["", id, "decisions.md"], newest);
     const ms = performance.now() - start;
     // SAFETY: Success cases read the parsed entries from the decisions route.
     return { status: res.statusCode, body: JSON.parse(String(end.mock.calls[0]![0])) as { text: string; entries: PickEntry[] }, ms };
@@ -213,6 +213,55 @@ it("resolves an untagged legacy thumbnail to its room's thread from direct chat"
   const answer = say(room.threadId, MINUTE + 10, path);
   writeFileSync(file, `# Decision timeline\n\n## 2026-11-17 10:00 | Menu | current\n- Picked: B\n- Said: "I choose B"\n- Files: ${path}\n- At: ${answer.at}\n`);
   expect((await read()).body.entries[0]).toMatchObject({ thread: room.threadId, files: [path] });
+});
+
+it("reads the same picks from chats nobody has loaded, the newest first, and leaves them unloaded", async () => {
+  const id = "bot-cold-chats";
+  const { store, file, threadId, say, read } = timelineRoute(id);
+  const room = store.createGroup("Review room", [id]);
+  const [tabs, cards] = ["tabs.png", "cards.png"].map((name) => join(DATA_DIR, "attachments", name));
+  const lines = ["# Decision timeline", ""];
+  for (const [i, thread] of [threadId, room.threadId].entries()) {
+    const at = MINUTE + i * 60_000;
+    for (const [image, text] of [["tabs.png", "A - tabs"], ["cards.png", "B - cards"]]) {
+      const shown = store.appendMessage(thread, { role: "bot", kind: "activity", at: at - 9_000, tool: { name: "mcp__agents__show_image", ok: true, summary: image } });
+      store.appendMessage(thread, { role: "bot", kind: "screen", at: at - 9_000, parentId: shown.id, image, text });
+    }
+    store.appendMessage(thread, { role: "bot", kind: "text", at: at - 8_000, text: "Menu: A - tabs or B - cards?" });
+    say(thread, at, "/shots/menu.png");
+    lines.push(`## 2026-11-17 10:0${i} | Menu | current`, "- Picked: B - cards", "- Over: A - tabs", '- Said: "I choose B"', `- Picture: ${cards} (B - cards)`, `- Over pictures: ${tabs} (A - tabs)`, "- Files: /shots/menu.png", `- At: ${at}`, "");
+  }
+  for (let i = 10; i < 30; i++) {
+    store.appendMessage(threadId, { role: "user", kind: "text", at: MINUTE + i * 60_000, text: `option ${i}` });
+    lines.push(`## 2026-11-17 10:${i} | Item ${i} | current`, `- Picked: ${i}`, `- Said: "option ${i}"`, `- At: ${MINUTE + i * 60_000}`, "");
+  }
+  writeFileSync(file, lines.join("\n"));
+  const { body } = await read();
+  expect(body.entries.slice(0, 2).map(({ picture, overPictures, files }) => [picture?.path, overPictures[0]?.path, files])).toEqual([[cards, tabs, ["/shots/menu.png"]], [cards, tabs, ["/shots/menu.png"]]]);
+  const cold = new Store(() => ({ instanceId: "fixture", model: "fixture", mode: "automatic" }));
+  expect((await read(cold)).body).toEqual(body);
+  expect((await read(cold, true)).body).toEqual({ name: "decisions.md", entries: body.entries.slice(-16), more: true, lanes: false });
+  expect([threadId, room.threadId].map((thread) => cold.loaded(thread))).toEqual([false, false]);
+  expect(readFileSync(file, "utf8")).toBe(lines.join("\n"));
+});
+
+it("tells with the newest picks of a result on an old one, and knows a line that waited since before them", async () => {
+  const { store, file, threadId, read } = timelineRoute("bot-cold-late");
+  const lines = ["# Decision timeline", ""];
+  for (let i = 0; i < 20; i++) {
+    const at = MINUTE + i * 60_000, waited = i === 19 && { at: MINUTE - 3_600_000, actedAt: at };
+    store.appendMessage(threadId, { role: "bot", kind: "text", at: at - 1_000, text: `Which ${i}?` });
+    const { id } = store.appendMessage(threadId, { role: "user", kind: "text", at, text: `option ${i}`, ...waited });
+    lines.push(`## 2026-11-17 10:${String(i).padStart(2, "0")} | Item ${i} | current`, `- Picked: ${i}`, `- Said: "option ${i}"`, `- At: ${at}`, ...i ? [] : [`<!-- Actual ${JSON.stringify({ text: "It loads well now", who: "person", messageId: id, at: at + 1_000 })} -->`], "");
+  }
+  writeFileSync(file, lines.join("\n"));
+  const cold = new Store(() => ({ instanceId: "fixture", model: "fixture", mode: "automatic" }));
+  const whole = (await read(cold)).body.entries;
+  expect(whole.at(-1)!.at).toBe(MINUTE + 19 * 60_000);
+  expect((await read(cold, true)).body).toEqual({ name: "decisions.md", entries: whole.slice(-16), more: true, lanes: true });
+  expect((await read(cold)).body.entries).toEqual(whole);
+  store.appendMessage(threadId, { role: "user", kind: "text", at: MINUTE + 5 * 60_000, text: "other words" });
+  expect((await read(new Store(() => ({ instanceId: "fixture", model: "fixture", mode: "automatic" })))).body.entries[5]!.at).toBeUndefined();
 });
 
 it("returns 500 for a decisions.md read error and 200 for a fresh bot", async () => {

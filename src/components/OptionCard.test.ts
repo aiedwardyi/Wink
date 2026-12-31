@@ -106,7 +106,6 @@ describe("OptionCard language", () => {
       card: { title: "Your bot has a question", subtitle: "which file?", options: ["a.ts", "b.ts"], requestId: "req-2" },
     });
     const text = render(question, "ko").text;
-    expect(text).toContain("Your bot has a question");
     expect(text).toContain("which file?");
     expect(text).toContain("a.ts");
     expect(text).toContain("b.ts");

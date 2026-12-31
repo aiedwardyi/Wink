@@ -1,20 +1,23 @@
 // Provider maintenance and update flow. See NOTICE.
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, rmSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 import { userPathLines } from "../electron/user-path.mjs";
 import { providerVersion, type FirstInstall, type ProviderUpdate, type UpdateFailure, type UpdateProgress } from "../shared/provider-update.ts";
+import { ownGitDirs } from "../shared/windows-path.mjs";
 import { scrubbedEnv } from "./config.ts";
 import { cliNotFound, type EngineInstall, type ProviderInstance } from "./contracts.ts";
 import type { KeptLauncher } from "./engine-restore.ts";
 import { augmentedPath, cliLauncher, findCliCandidates, resetCliPath, useUpdatedCli } from "./env-path.ts";
 import { grokChannel } from "./grok-channel.ts";
-import { endInstaller, failureReason, shownLines, watchInstall, windowsProcesses, type InstallWatch } from "./install-watch.ts";
+import { endInstaller, failureReason, memoryMoves, shownLines, watchInstall, windowsProcesses, type InstallWatch } from "./install-watch.ts";
 import { clearVersionCache, cliVersion, killCliTree, resolveCli } from "./procs.ts";
 import { scrubSnagText } from "./team-snags.ts";
 import { copyNote, copyStands, updateNotes, type UpdateNotes } from "./update-notes.ts";
+import { GIT_RELEASE, UnknownList, editPath, onceFree, putOnUserPath, windowsInstaller, type WindowsJob } from "./windows-installs.ts";
 
 const feeds = new Map([
   ["codex", "https://releases.openai.com/codex/channels/latest"],
@@ -22,8 +25,6 @@ const feeds = new Map([
   ["grokAgent", "https://x.ai/cli/"],
   ["museAgent", "https://api.meta.ai/muse-code/channels/muse-stable"],
 ]);
-/** Git installs from here; it has no updates in Wink, so it is no feed. */
-const GIT_RELEASE = "https://api.github.com/repos/git-for-windows/git/releases/latest";
 const os = process.platform === "win32" ? "windows" : process.platform;
 const arch = process.arch === "x64" ? "amd64" : process.arch;
 if (arch === "arm64" || arch === "amd64") {
@@ -276,7 +277,7 @@ export class ProviderUpdates {
       const outcome: InstallOutcome = await this.deps.install(kind, command, run)
         .then((done) => done ?? { code: 0, output: "" }, (error) => ({ output: String(error), ...error }));
       lines = shownLines(outcome.output);
-      if (outcome.unstarted) return { status: "window", lines };
+      if (outcome.unstarted && !outcome.reason) return { status: "window", lines };
       // One that was stopped may still be writing.
       await outcome.exited;
       // What answers counts, not the exit code.
@@ -506,18 +507,30 @@ export async function removeHalf(kind: string, { id, at, ended }: { id: string; 
   await removeAll(own);
 }
 
-const watches = new Map<string, InstallWatch>();
+const watches = new Map<string, Pick<InstallWatch, "progress" | "shown">>();
 export const installProgress = (kind: string) => watches.get(kind)?.progress();
 export const installShown = (kind: string) => watches.get(kind)?.shown();
 
-let pathEdits = Promise.resolve();
+const localAppData = () => process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local");
+const online = (kind: string) => fetch(feeds.get(kind) ?? GIT_RELEASE, { signal: AbortSignal.timeout(8000) })
+  .then((response) => { void response.body?.cancel(); return true; });
+
+/** Where the AIs that install without a script put their program. */
+function windowsBin(kind: string) {
+  const programs = join(localAppData(), "Programs");
+  const dirs = { claudeAgent: [join(homedir(), ".local", "bin")], codex: [join(programs, "OpenAI", "Codex", "bin")], antigravityAgent: [join(localAppData(), "agy", "bin")],
+    git: [...ownGitDirs(), join(programs, "Git", "cmd")] }[kind];
+  return dirs?.find((dir) => existsSync(kind === "git" ? join(dir, "git.exe") : dir));
+}
+
 /** The installers only tell the person to add their folder. Hidden, so nothing says when it cannot be added. */
 export function addToUserPath(kind: string): Promise<void> {
   if (process.env.VITEST) throw new Error("Tests must never write the user PATH");
-  const lines = process.platform === "win32" ? userPathLines(kind, "en") : [];
+  const bin = process.platform === "win32" && windowsBin(kind);
+  if (bin) return putOnUserPath(bin).catch(() => {});
+  const lines = process.platform === "win32" && ["grokAgent", "museAgent"].includes(kind) ? userPathLines(kind, "en") : [];
   if (!lines.length) return Promise.resolve();
-  // Each reads the whole PATH and writes it back: two at once would drop one entry.
-  return pathEdits = pathEdits.then(() => new Promise((resolve) => {
+  return editPath(() => new Promise((resolve) => {
     execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", lines.join("\n")], { windowsHide: true }, () => resolve());
   }));
 }
@@ -541,6 +554,74 @@ export function stopInstallers() {
   for (const stop of stops) stop();
 }
 
+/** Installs with the maker's own program and no script; null when only his script knows the way. */
+export async function installOnWindows(kind: string, install: (job: WindowsJob) => Promise<void>, env: NodeJS.ProcessEnv, first?: FirstRun): Promise<InstallOutcome | null> {
+  const closing = new AbortController();
+  const signal = first ? AbortSignal.any([first.signal, closing.signal]) : closing.signal;
+  const halves = new Set<string>();
+  let output = "", progress: UpdateProgress = {}, download: FirstInstall["download"], missing: number | null = null;
+  let child: ChildProcess | undefined;
+  const job: WindowsJob = {
+    id: first?.id ?? randomUUID(), signal, halves, env, home: homedir(), local: localAppData(), temp: tmpdir(), stall: STALL_MS, hold: HOLD_MS, unseen: 15_000,
+    // An x64 Wink on an ARM PC is told x64 by everything but the name of its processor.
+    arm: process.arch === "arm64" || /^ARM/i.test(env.PROCESSOR_IDENTIFIER ?? ""),
+    say(line) { output += line + "\n"; },
+    show(now, part, left) {
+      progress = { ...now, ...(now.percent !== undefined && { percent: Math.max(now.percent, progress.percent ?? 0) }) };
+      download = part;
+      missing = left ?? null;
+    },
+    addPath: (dir) => putOnUserPath(dir, /\\(?:\.bun|node_modules|npm)\\/.test(findCliCandidates(kind)[0] ?? "") ? "always" : "new").catch(() => {}),
+    async run(program, args, how) {
+      signal.throwIfAborted();
+      const before = output;
+      const own = await onceFree(job, program, () => new Promise<ChildProcess>((resolve, reject) => {
+        const started = child = spawn(program, args, { env, cwd: homedir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...how });
+        started.once("spawn", () => resolve(started)).once("error", (error) => reject(Object.assign(error, { unstarted: true })));
+      }));
+      const end = () => killCliTree(own);
+      signal.addEventListener("abort", end, { once: true });
+      if (signal.aborted) end();
+      try {
+        return (await waitForInstaller(own, { start: watchInstall("", { work: memoryMoves() }).start, printed: (text) => { output = before + text; } })).output;
+      } finally {
+        signal.removeEventListener("abort", end);
+      }
+    },
+  };
+  const stop = () => {
+    if (child?.pid && child.exitCode === null) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+    closing.abort(new Error("Wink is closing"));
+    for (const half of halves) try { rmSync(half, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next install clears it */ }
+  };
+  stops.add(stop);
+  process.once("exit", stop);
+  watches.set(kind, { progress: () => ({ ...progress }), shown: () => ({ ...progress, ...(download && { download }), lines: shownLines(output) }) });
+  try {
+    await install(job);
+    return { code: 0, output };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (error instanceof UnknownList) {
+      console.warn(`[install] ${kind}: ${error.message}. The maker's own script goes on.`);
+      return null;
+    }
+    // SAFETY: only read, and waitForInstaller, Node and the installers here give these fields when they give them at all.
+    const { stalled = false, reason, cause, code, exited, unstarted } = error as Partial<InstallOutcome> & { cause?: unknown; code?: number | string | null };
+    if (exited) void exited.then(() => removeAll([...halves]));
+    const said = [output + String(error), ...[error, cause].flatMap((one) => one instanceof Error && "code" in one ? ["wink-error " + one.code + " " + one.message] : [])].join("\n");
+    const why = reason ?? await failureReason({ output: said, stalled, stage: progress.stage, missing, online: () => online(kind) });
+    // His script goes through each proxy that Windows knows, Node through none.
+    if (why === "offline") return null;
+    throw Object.assign(new Error("Provider installation failed", { cause: error }), { code: Number.isInteger(code) ? code : null, output: said, stalled, exited, unstarted, reason: why });
+  } finally {
+    await removeAll([...halves]);
+    stops.delete(stop);
+    process.off("exit", stop);
+    watches.delete(kind);
+  }
+}
+
 export async function installProvider(kind: string, command: string, first?: FirstRun): Promise<InstallOutcome> {
   if (process.env.VITEST) throw new Error("Tests must supply a fake installer");
   if (kind === "museAgent" && process.platform === "win32") await museTurn(first?.signal);
@@ -554,13 +635,19 @@ export async function installProvider(kind: string, command: string, first?: Fir
   if (first) env.WINK_INSTALL = first.id;
   delete env.GROK_DEPLOYMENT_KEY;
   if (kind === "grokAgent") env.GROK_CHANNEL = grokChannel() ?? undefined;
+  // A command nobody here wrote is run as it stands.
+  const install = process.platform === "win32" && (kind !== "git" || command === GIT_INSTALL || command === GIT_BESIDE)
+    ? windowsInstaller(kind, { first: Boolean(first), beside: command === GIT_BESIDE }) : undefined;
+  const done = install && await installOnWindows(kind, install, env, first);
+  if (done) return done;
+  first?.signal.throwIfAborted();
   // The bootstrap script exits when agy exists. Use the same in-place
   // updater as antigravity-auth-cli, without starting its sign-in flow.
   const launch = kind === "antigravityAgent" && !first ? resolveCli("agy", ["update"])
     : process.platform === "win32"
       ? { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", windowsInstall(kind === "museAgent" && !first ? inConsole(command) : command)] }
       : { command: "/bin/bash", args: ["-o", "pipefail", "-c", command] };
-  const watch = watchInstall(kind);
+  const watch = watchInstall(kind, kind === "antigravityAgent" && process.platform === "win32" ? { work: memoryMoves() } : {});
   watches.set(kind, watch);
   const began = Date.now();
   // No interactive prompt or terminal. Keep the engine held until the
@@ -599,7 +686,7 @@ export async function installProvider(kind: string, command: string, first?: Fir
     if (first?.signal.aborted) throw error;
     outcome.reason = await failureReason({
       output: outcome.output, stalled: Boolean(outcome.stalled), stage: watch.progress().stage, missing: watch.missing(),
-      online: () => fetch(feeds.get(kind) ?? GIT_RELEASE, { signal: AbortSignal.timeout(8000) }).then((response) => { void response.body?.cancel(); return true; }),
+      online: () => online(kind),
     });
     throw error;
   } finally {
@@ -611,6 +698,8 @@ export async function installProvider(kind: string, command: string, first?: Fir
 
 /** Nothing moved for this long: the install is stuck. One that still moves may take as long as it needs. */
 const STALL_MS = 300_000;
+/** How long a virus scanner may look at a new program before the install gives up. */
+const HOLD_MS = 60_000;
 const OUTPUT_CHARS = 8192;
 
 export function waitForInstaller(child: ChildProcess, watch?: Pick<InstallWatch, "start"> & Partial<Pick<InstallWatch, "printed">>) {

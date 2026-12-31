@@ -241,7 +241,7 @@ describe("startup timing", () => {
     expect(startup.beforeRequest("PUT", "/api/internal/terminal-bridge")).toBeUndefined();
     expect(startup.beforeRequest("POST", "/api/attachments")).toBeUndefined();
     expect(startup.beforeRequest("PATCH", "/api/bots/b1")).toBeUndefined();
-    for (const path of ["bots/b1/messages", "bots/b1/prewarm", "bots/b1/read", "groups/g1/messages", "groups/g1/prewarm", "groups/g1/read", "bots/b1/interrupt", "groups/g1/interrupt", "joined/rooms/r1/stop", "joined/rooms/r1/read", "team/active", "diag/chat-switch"]) {
+    for (const path of ["bots/b1/messages", "bots/b1/prewarm", "bots/b1/read", "bots/b1/tasks/t1/resume", "groups/g1/messages", "groups/g1/prewarm", "groups/g1/read", "bots/b1/interrupt", "groups/g1/interrupt", "joined/rooms/r1/stop", "joined/rooms/r1/read", "team/active", "diag/chat-switch"]) {
       expect(startup.beforeRequest("POST", `/api/${path}`), path).toBeUndefined();
     }
     expect(startup.beforeRequest("DELETE", "/api/bots/b1/queue/send-1")).toBeUndefined();

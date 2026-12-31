@@ -22,10 +22,10 @@ import { z } from "zod";
 
 import { openedPath, sharedFileUrl } from "@/lib/chat-media";
 import { useCopyText } from "@/lib/clipboard";
-import { useI18n, type MessageKey } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
-import { fileOpen, openFile, openInApp, openLate, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
+import { FILE_LINK_MESSAGES, fileOpen, openFile, openInApp, openLate, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
 import { elsewhereSrc, linkedFileSrc, linkedFolder, showFolder, showKind, showName, takeTurn } from "@/lib/show-pane";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { usePictureRetry } from "@/lib/use-picture-retry";
@@ -365,6 +365,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, closed, components }: 
 });
 
 function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: string; importOffer?: boolean }) {
+  const { t } = useI18n();
   const copyText = useCopyText();
   const streaming = useContext(StreamingContext);
   const [html, setHtml] = useState<string | null>(() => (streaming ? null : highlightCache.get(highlightKey(code, lang)) ?? null));
@@ -428,7 +429,7 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
         <button
           onClick={() => void copy()}
           className="rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink"
-          title="Copy code"
+          title={t("chat.copyCode")}
         >
           {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
         </button>
@@ -446,7 +447,7 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
           <button
             onClick={() => void copy()}
             className="rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink"
-            title="Copy code"
+            title={t("chat.copyCode")}
           >
             {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
           </button>
@@ -479,20 +480,6 @@ async function otherPc(deviceId: string | undefined): Promise<{ name: string; ho
   return device ? { name: device.name, host: device.host, offline: device.offline === true } : null;
 }
 
-// Texts from the desktop app's file opening, shown in the active language.
-// Anything not listed shows as it came.
-const FILE_LINK_MESSAGES = new Map<string, MessageKey>([
-  ["Files open in the desktop app", "chat.fileLink.desktopOnly"],
-  ["Your PC is offline", "chat.fileLink.pcOffline"],
-  ["Opening files needs a newer version of the desktop app", "chat.fileLink.needsUpdate"],
-  ["That file path is invalid", "chat.fileLink.invalidPath"],
-  ["That file no longer exists", "chat.fileLink.missing"],
-  ["That file is outside the bot's folder", "chat.fileLink.outsideFolder"],
-  ["That path is not a file", "chat.fileLink.notAFile"],
-  ["That file could not be opened", "chat.fileLink.fileFailed"],
-  ["That folder could not be opened", "chat.fileLink.folderFailed"],
-]);
-
 // A local file link renders as a button that asks the shell to open the file,
 // not an anchor. An absolute path in an href resolves against the page origin
 // (http://127.0.0.1:8799<path>, a second chat UI in the browser), and an
@@ -512,6 +499,9 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   // No bridge at all means a phone or browser, not an outdated desktop app.
   const desktop = Boolean(window.ogb);
   const reasonKey = FILE_LINK_MESSAGES.get(reason);
+  const asCard = card && !inline ? threadId : undefined;
+  // A card's menu also takes a file the bot's folder only links to.
+  const menuBase = asCard ? undefined : base;
   // A link alone on its line is the one the Terminal skin draws as `⎿ path`.
   useLayoutEffect(() => {
     if (!terminal) return;
@@ -558,12 +548,12 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   };
 
   const linePath = withoutLine(filePath);
-  const open = async (hands?: FileHands, here = takeTurn(), path = filePath) => {
+  const open = async (hands?: FileHands, here = takeTurn(), path = filePath, within: string | null = base ?? null) => {
     try {
       setReason("");
       setOnPc("");
       if (pictureSrc) return openFile({ threadId, path: filePath, src: pictureSrc, picture: true });
-      await openInApp(path, base);
+      await openInApp(path, within ?? undefined);
     } catch (error) {
       const message = error instanceof Error ? error.message : "That file could not be opened";
       // A plain path is invalid where another kind of PC wrote it, or for its line number.
@@ -576,16 +566,19 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
   const menu = (event: MouseEvent<HTMLElement>) => {
     if (!window.ogb?.openFile) return;
     event.preventDefault();
+    if (asCard) event.stopPropagation();
     setReason("");
+    setOnPc("");
     setMenuAt({ x: event.clientX, y: event.clientY, opener: event.currentTarget });
   };
 
   // A file this PC doesn't have would only fail in the pane or viewer; the desktop opens it the link's way instead.
   const tap = async (thread: string, hands: FileHands) => {
     const here = takeTurn();
+    setReason("");
+    setOnPc("");
     if (pictureSrc) return openFile({ threadId: thread, path: filePath, src: pictureSrc, picture: true }, hands);
     if (desktop && linePath === filePath && fileOpen(filePath) === "download") return open(undefined, here);
-    setReason("");
     const src = linkedFileSrc(thread, filePath);
     const res = await fetch(src, { headers: { Range: "bytes=0-0" } }).catch(() => null);
     if (!desktop && pcOffline(res)) return setReason("Your PC is offline");
@@ -596,7 +589,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
 
   return (
     <>
-      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline ? <ShowCard threadId={threadId} path={filePath} note={note} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
+      {playing ? <InlineAudio src={playing} autoPlay /> : asCard ? <ShowCard threadId={asCard} path={filePath} note={note} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(asCard, hands)} onMenu={menu} /> : <button
         ref={ref}
         type="button"
         onClick={(event) => {
@@ -610,7 +603,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
       >
         {children}
       </button>}
-      <FileMenu at={menuAt} path={filePath} base={base} src={pictureSrc} onOpen={() => void open()} onError={setReason} onClose={() => setMenuAt(null)} />
+      <FileMenu at={menuAt} path={filePath} base={menuBase} src={pictureSrc} onOpen={() => void open(undefined, undefined, undefined, menuBase ?? null)} onError={setReason} onClose={() => setMenuAt(null)} />
       {onPc
         ? <span data-file-on-pc className="block break-keep [overflow-wrap:anywhere]">{t("chat.fileLink.onOtherPc", { name: onPc })}</span>
         : reason && <span className={`ml-1.5 text-[12px] ${desktop ? "text-danger" : "text-ink-secondary"}`}>{reasonKey ? t(reasonKey) : reason}</span>}
@@ -773,7 +766,7 @@ function LocalFileLink({
   const linked = inline && !pictured && !streaming && (pictureSrc || showKind(filePath) === "image");
   useEffect(() => (linked ? picture?.({ path: filePath, src: pictureSrc }) : undefined), [linked, picture, filePath, pictureSrc]);
   if (!window.ogb && !streaming && threadId && pictureSrc && !inline && !pictured) {
-    return <SavedMarkdownPicture src={pictureSrc} data-phone-media="image" />;
+    return <SavedMarkdownPicture src={pictureSrc} name={showName(filePath)} data-phone-media="image" />;
   }
   if (!pictureSrc && !window.ogb && !streaming && threadId) return <PhoneFile filePath={filePath} threadId={threadId} note={note} inline={inline} pictured={pictured}>{children}</PhoneFile>;
   return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} note={note} card={Boolean(threadId && (pictureSrc || (window.ogb && (showKind(filePath) || cardFile(filePath)))))} pictureSrc={pictureSrc} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
@@ -790,7 +783,7 @@ function SharedFileLink({ file, base, threadId, note, inline, children }: { file
   useEffect(() => (drawn ? picture?.({ path: file.name, src: room.src, room: true }) : undefined), [drawn, picture, file.name, room.src]);
   if (playing) return <InlineAudio src={playing} autoPlay />;
   if (!window.ogb) {
-    if (open === "picture" && !inline) return <ReadableImage src={room.src} alt="" data-phone-media="image" className="rounded-lg border border-hairline/30" />;
+    if (open === "picture" && !inline) return <ReadableImage src={room.src} name={file.name} alt="" data-phone-media="image" className="rounded-lg border border-hairline/30" />;
     if (open === "audio") return <InlineAudio src={room.src} />;
     if (open === "video") return <PhoneVideo src={room.src} />;
   }
@@ -803,10 +796,10 @@ function SharedFileLink({ file, base, threadId, note, inline, children }: { file
 }
 
 /** A picture embedded by file path. Its file is only served once the reply is a saved message, so it waits for the stream to end. */
-function LocalPicture({ src, alt }: { src: string; alt?: string }) {
+function LocalPicture({ src, name, alt }: { src: string; name?: string; alt?: string }) {
   const streaming = useContext(StreamingContext);
   if (streaming) return <>{alt}</>;
-  return <ReadableImage src={src} alt={alt ?? ""} loading="lazy" className="rounded-lg border border-hairline/30" />;
+  return <ReadableImage src={src} name={name} alt={alt ?? ""} loading="lazy" className="rounded-lg border border-hairline/30" />;
 }
 
 function SavedMarkdownPicture({ src, ...props }: Omit<React.ComponentProps<typeof ReadableImage>, "src" | "displaySrc" | "onError"> & { src: string }) {
@@ -828,7 +821,7 @@ function LinkedPicture({ threadId, path, src, room }: LinkedPictureTarget & { th
   const badge = <span className={`${BADGE} right-1.5 top-1.5`}><PanelRight data-show-icon size={11} aria-hidden="true" /></span>;
   return (
     <div data-linked-picture onContextMenu={menu}>
-      {src ? <SavedMarkdownPicture src={src} badge={badge} /> : <ReadableImage src={linkedFileSrc(threadId, path)} loading="lazy"
+      {src ? <SavedMarkdownPicture src={src} name={showName(path)} badge={badge} /> : <ReadableImage src={linkedFileSrc(threadId, path)} loading="lazy"
         className="rounded-lg border border-hairline/30" onError={() => setFailed(true)} badge={badge} />}
       <FileMenu at={menuAt} path={path} src={src} onOpen={() => src ? openFile({ threadId, path, src, picture: true }) : void openInApp(path).catch(() => {})} onClose={() => setMenuAt(null)} />
     </div>
@@ -841,6 +834,7 @@ function LinkedPicture({ threadId, path, src, room }: LinkedPictureTarget & { th
 // Display only: the stored markdown, exports, and the model's own context
 // all keep the raw ~~text~~.
 function Spoiler({ children }: { children?: ReactNode }) {
+  const { t } = useI18n();
   const [revealed, setRevealed] = useState(false);
   if (!revealed) {
     return (
@@ -853,8 +847,8 @@ function Spoiler({ children }: { children?: ReactNode }) {
         </span>
         <button
           type="button"
-          aria-label="Reveal spoiler"
-          title="Reveal spoiler"
+          aria-label={t("chat.revealSpoiler")}
+          title={t("chat.revealSpoiler")}
           onClick={() => setRevealed(true)}
           className="absolute inset-0 rounded bg-raised/90"
         />
@@ -866,8 +860,8 @@ function Spoiler({ children }: { children?: ReactNode }) {
       {children}
       <button
         type="button"
-        aria-label="Hide spoiler"
-        title="Hide spoiler"
+        aria-label={t("chat.hideSpoiler")}
+        title={t("chat.hideSpoiler")}
         onClick={() => setRevealed(false)}
         className="ml-1 rounded px-0.5 text-[11px] text-ink-secondary hover:text-ink"
       >
@@ -1015,9 +1009,9 @@ function ChatMarkdownComponent({
     },
     img({ src, alt }: { src?: string; alt?: string }) {
       const name = src && (savedPictureName(savedPictures, src) ?? attachmentPictureName(src));
-      if (name) return <SavedMarkdownPicture src={`/api/attachments/${name}`} alt={alt} />;
+      if (name) return <SavedMarkdownPicture src={`/api/attachments/${name}`} name={showName(decodeHref(src.replace(/[#?].*$/, "")))} alt={alt} />;
       const shared = src && roomBase && roomLinks && Object.hasOwn(roomLinks, src) ? roomLinks[src] : undefined;
-      if (shared) return <LocalPicture src={sharedFileUrl(roomBase!, shared)} alt={alt} />;
+      if (shared) return <LocalPicture src={sharedFileUrl(roomBase!, shared)} name={shared.name} alt={alt} />;
       const local = src ? fileTarget(src, baseDir, localLinks, true) : "web";
       const linked = local !== "web" && local.path && threadId ? linkedFileSrc(threadId, local.path) : null;
       if (local !== "web") return linked ? <LocalPicture src={linked} alt={alt} /> : <>{alt}</>;

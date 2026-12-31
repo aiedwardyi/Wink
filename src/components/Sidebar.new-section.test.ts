@@ -122,6 +122,25 @@ afterEach(() => {
 });
 
 describe("bot list new section", () => {
+  it("closes New or share on Escape and gives focus back to the +", async () => {
+    stubFetch([], [bot("a")]);
+    const { host, root } = await renderSidebar();
+    try {
+      const plus = plusButton(host);
+      await act(async () => plus.click());
+      const first = host.querySelector<HTMLButtonElement>("[data-new-menu] button")!;
+      first.focus();
+      const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      await act(async () => first.dispatchEvent(escape));
+      await vi.waitFor(() => expect(Boolean(host.querySelector("[data-new-menu]"))).toBe(false));
+      expect(escape.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(plus);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("offers New section in the + menu and creates it empty at the top on Enter", async () => {
     stubFetch([], [bot("a")]);
     const { host, root } = await renderSidebar();
@@ -161,6 +180,7 @@ describe("bot list new section", () => {
         input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
       expect(host.querySelector("[data-new-menu] input")).toBeNull();
+      expect(Boolean(host.querySelector("[data-new-menu]:not([data-closing])"))).toBe(true);
       expect(host.querySelector('[data-sidebar-section-id="section:Fresh"]')).toBeNull();
       expect(window.localStorage.getItem(SIDEBAR_EXTRA_SECTIONS_KEY)).toBeNull();
     } finally {

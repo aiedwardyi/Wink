@@ -23,7 +23,7 @@ export const PICTURE_MAX_BYTES = IMAGE_MAX_BYTES;
 export const PICTURE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const LEDGER_FILE = "picture-sync.json";
-const ATTACHED_IMAGE = /<attached-image\s+path="([^"]*)"\s*\/?>/g;
+const ATTACHED_IMAGE = /<attached-image\s+path="([^"]*)"(?:\s+[a-z]+="[^"]*")*\s*\/?>/g;
 const ATTACHED_FILE = /<attached-file\s[^>]*>/g;
 const FILE_NAME = /\s(?:path|preview)="(?:[^"]*[\\/])?([^"\\/]+)"/g;
 

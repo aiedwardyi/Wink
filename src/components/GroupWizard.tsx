@@ -218,6 +218,7 @@ export function GroupWizard({
 
   return createPortal(
     <div
+      data-one-press=""
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
@@ -251,7 +252,7 @@ export function GroupWizard({
             className="mb-3 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
           />
 
-          <BotPickerList bots={bots} picked={picked} onToggle={toggle} emptyHint="" ordered />
+          <BotPickerList bots={bots} picked={picked} onToggle={toggle} emptyHint="" ordered className="box-content -mb-2 pb-2" />
 
           {rows.map((row, rowIndex) => (
             <NewBotRow

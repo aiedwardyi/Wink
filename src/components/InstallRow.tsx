@@ -42,7 +42,7 @@ export function InstallRow({ instance, run, git, onTryAgain }: { instance: Insta
   const { t } = useI18n();
   const { driverKind, displayName: name } = instance;
   if (run.status === "installing") return (
-    <div className={INSTALL_ROW}>
+    <div data-one-press="" className={INSTALL_ROW}>
       <InstallRowText kind={driverKind} state="working" title={t("engineConnect.installing", { name })}
         line={t(git?.status === "installing" ? "engineConnect.takesWithGit" : "engineConnect.takes", { name })} end={run.percent === undefined ? undefined : `${run.percent}%`} />
       <button type="button" disabled={cancelling(driverKind)} onClick={() => void cancelFirstInstall(instance)}
@@ -52,7 +52,7 @@ export function InstallRow({ instance, run, git, onTryAgain }: { instance: Insta
   );
   const next = run.reason === "offline" ? "engineConnect.goOnline" : run.reason === "space" ? "engineConnect.freeSpace" : undefined;
   return <>
-    <button type="button" onClick={onTryAgain} className={cn(INSTALL_ROW, "border-danger/45 bg-danger/8 hover:bg-danger/12")}>
+    <button type="button" data-one-press="" onClick={onTryAgain} className={cn(INSTALL_ROW, "border-danger/45 bg-danger/8 hover:bg-danger/12")}>
       <InstallRowText kind={driverKind} state="failed" title={name} line={t(run.reason ? UPDATE_REASONS[run.reason] : "engineConnect.notFinished")} end={t("engineConnect.tryAgain")} />
     </button>
     {next && <Below>{t(next)}</Below>}

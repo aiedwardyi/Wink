@@ -1,4 +1,5 @@
 // The one rule for what a tap on a file does, so a file opens the same way from every surface, desktop and phone.
+import type { MessageKey } from "./i18n";
 import type { PreviewImage } from "./media-viewer";
 import { linkedFileSrc, showItem, showKind, showName, type PaneKind } from "./show-pane";
 
@@ -105,6 +106,18 @@ export function saveFile(src: string, name: string, path?: string, page?: string
   if (page) void freshPage(src, page).then(download);
   else download(src);
 }
+
+export const FILE_LINK_MESSAGES = new Map<string, MessageKey>([
+  ["Files open in the desktop app", "chat.fileLink.desktopOnly"],
+  ["Your PC is offline", "chat.fileLink.pcOffline"],
+  ["Opening files needs a newer version of the desktop app", "chat.fileLink.needsUpdate"],
+  ["That file path is invalid", "chat.fileLink.invalidPath"],
+  ["That file no longer exists", "chat.fileLink.missing"],
+  ["That file is outside the bot's folder", "chat.fileLink.outsideFolder"],
+  ["That path is not a file", "chat.fileLink.notAFile"],
+  ["That file could not be opened", "chat.fileLink.fileFailed"],
+  ["That folder could not be opened", "chat.fileLink.folderFailed"],
+]);
 
 /** The desktop app hands a local file to its own app, rejecting with a reason a link can say. */
 export function openInApp(path: string, base?: string): Promise<void> {

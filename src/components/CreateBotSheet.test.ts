@@ -24,6 +24,7 @@ vi.mock("@/state/store", async (importOriginal) => {
     ...actual,
     api: (path: string, init?: RequestInit) => (mockApi.override ? mockApi.override(path, init) : actual.api(path, init)),
     useStoreDispatch: () => mockDispatch,
+    useStoreRead: () => () => mockState.value,
     useStore: () => ({
       state: mockState.value,
       dispatch: mockDispatch,
@@ -115,6 +116,7 @@ function stubPostBot() {
     "fetch",
     vi.fn(async (url: string, init?: { body?: string }) => {
       if (url === "/api/bot-trash") return new Response(JSON.stringify({ bots: [] }));
+      if (url === "/api/about-you") return new Response(JSON.stringify({}));
       calls.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
       return new Response(JSON.stringify({ bot: { id: "b1" } }), { status: 201 });
     }),
@@ -224,6 +226,20 @@ describe("CreateBotSheet submit", () => {
     }
   });
 
+  it.each([["en", "That folder doesn't exist."], ["ko", "그 폴더가 없어요."]] as const)("says that the folder does not exist, as Settings does (%s)", async (locale, words) => {
+    applyLocale(locale);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots" ? Response.json({ error: "no such folder: C:/projet", code: "FOLDER_MISSING" }, { status: 400 }) : Response.json({ bots: [] })));
+    const { host, root } = await renderSheet();
+    try {
+      await act(async () => submitButton(host).click());
+      await flush();
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(words);
+    } finally {
+      applyLocale("en");
+      await act(async () => root.unmount());
+    }
+  });
+
   it("sends name and folder with no job", async () => {
     const calls = stubPostBot();
     const { host, root } = await renderSheet();
@@ -285,7 +301,7 @@ describe("CreateBotSheet submit", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(
-        () =>
+        async (url: string) => url === "/api/about-you" ? new Response("{}") :
           new Promise<Response>((resolve) => {
             resolvePost = resolve;
           }),

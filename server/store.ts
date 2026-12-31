@@ -741,6 +741,8 @@ export interface BotRecord {
   /** When unread last cleared; rows count replies after it. */
   readAt?: number;
   unreadFromId?: string;
+  /** The last line when the person marked the chat unread, "" in an empty one. */
+  unreadAfterId?: string;
   readThrough?: string | null;
   modelSelection: ModelSelection;
   /** Picked mid-reply; becomes modelSelection when the bot goes idle. */
@@ -2289,7 +2291,7 @@ export class Store {
   dismissOnboardingCard(threadId: string): Message | null {
     // A hosted room can receive many user lines while loaded. Look for a quiz
     // through the same options index as a cold chat instead of walking the log.
-    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.otherOptionRows(threadId);
+    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.quizRows(threadId);
     const card = rows.find(
       (message) =>
         message.kind === "options" && message.card && !message.card.requestId && !message.card.askUser && !message.card.dismissed,
@@ -2577,6 +2579,7 @@ export class Store {
     const clearingCwd = Object.prototype.hasOwnProperty.call(patch, "cwd") && patch.cwd == null;
     saveChanges([bot], () => {
       if (patch.unread === false || patch.readAt !== undefined) delete bot.unreadFromId;
+      if (patch.unread !== undefined || patch.readAt !== undefined) delete bot.unreadAfterId;
       if (patch.readAt !== undefined) delete bot.readThrough;
       else if (patch.unread === false) {
         bot.readAt = Date.now();

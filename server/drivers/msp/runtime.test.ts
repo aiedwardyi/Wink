@@ -148,6 +148,8 @@ describe("MSP turns (fake host)", () => {
     delete process.env.FAKE_MSP_ITEMS;
     delete process.env.FAKE_MSP_GATE_FILE;
     delete process.env.FAKE_MSP_VERSION;
+    delete process.env.FAKE_MSP_MODE_REFUSED;
+    delete process.env.FAKE_MSP_TOOL;
     delete process.env.FAKE_MSP_CONTRIBUTOR;
     delete process.env.FAKE_MSP_SESSION_ID;
     delete process.env.META_API_KEY;
@@ -167,6 +169,99 @@ describe("MSP turns (fake host)", () => {
     await instance.adapter.sendTurn({ threadId: "t-serve-args", text: "hi" });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual([...argv, "--contributor-mode", "off"]);
+  });
+
+  describe.runIf(process.platform === "win32")("on Windows, where Muse's own sandbox runs nothing", () => {
+    let dump: string;
+    const argv = () => JSON.parse(readFileSync(dump, "utf8")).argv as string[];
+    // SAFETY: the fake writes every recorded call with its method name.
+    const calls = () => JSON.parse(readFileSync(`${dump}.config.json`, "utf8")) as Array<{ method: string; params?: object }>;
+    const asking = { approvalMode: "promptUnmatched", permissionProfile: ":ask-me" };
+    const first = (turnId: string) => recorder.until((e) => (e.type === "request.opened" || e.type === "turn.completed") && e.turnId === turnId);
+    const denied = async (turn: Partial<SendTurnInput>) => {
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-open", text: "hi", ...turn });
+      const opened = await first(turnId);
+      expect(opened).toMatchObject({ type: "request.opened", requestType: "permission" });
+      if (opened.type !== "request.opened") return;
+      expect(await instance.adapter.respondToRequest("t-open", opened.requestId!, { behavior: "deny" })).toBe("rejected");
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(JSON.parse(readFileSync(`${dump}.decide.json`, "utf8")).at(-1).params).toMatchObject({ choiceId: "deny" });
+    };
+    beforeEach(() => {
+      dump = join(scratch, "muse-open.json");
+      process.env.FAKE_MSP_DUMP = dump;
+      process.env.FAKE_MSP_VERSION = "Muse Code 1.5.5 (1.5.5-R11585.1)";
+    });
+
+    it.each<[string, Partial<SendTurnInput>]>([
+      ["an Ask bot", { approval: "ask" }],
+      ["an Auto bot", { approval: "auto" }],
+      ["a routine", { approval: "ask", attended: false }],
+      ["a webhook", { approval: "auto", webhook: true }],
+      ["a group member's request", { approval: "ask", hosted: true }],
+    ])("leaves the command of %s to Wink", async (_who, turn) => {
+      await create("approval-judged");
+      await denied(turn);
+      expect(argv()).toContain("--disable-sandbox");
+    });
+
+    it("asks on the host an Auto turn left warm", async () => {
+      await create("approval-judged");
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-open", text: "hi", approval: "auto" });
+      const opened = await first(turnId);
+      if (opened.type === "request.opened") await instance.adapter.respondToRequest("t-open", opened.requestId!, { behavior: "allow" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      await denied({ approval: "ask", resumeCursor: "project:fake-msp-session" });
+    });
+
+    it("asks in a chat that began under the sandbox", async () => {
+      await create("approval-judged");
+      await denied({ resumeCursor: "project:old" });
+      expect(calls()).toMatchObject([
+        { method: "session/resume", params: { sessionId: "old", permissionProfile: ":ask-me" } },
+        { method: "session/setApprovalMode", params: { sessionId: "old", mode: "promptUnmatched" } },
+      ]);
+    });
+
+    it("starts a session that asks when the resumed one can't", async () => {
+      process.env.FAKE_MSP_MODE_REFUSED = "1";
+      await create("approval-judged");
+      await denied({ resumeCursor: "project:old" });
+      expect(calls().at(-1)).toMatchObject({ method: "session/start", ...asking });
+    });
+
+    it("starts a session that asks after poisoned history", async () => {
+      await create("resume-poisoned");
+      await instance.adapter.sendTurn({ threadId: "t-open", text: "hi", resumeCursor: "project:old" });
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(calls().at(-1)).toMatchObject({ method: "session/start", ...asking });
+    });
+
+    it.each<[string, string, Partial<SendTurnInput>]>([
+      ["a read-only turn", "1.5.5", { readOnly: true }],
+      ["the App maker turn", "1.5.5", { ephemeral: true }],
+      ["an older Muse", "1.5.4", {}],
+    ])("starts %s as before", async (_what, version, turn) => {
+      process.env.FAKE_MSP_VERSION = `Muse Code ${version}`;
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-open", text: "hi", ...turn });
+      expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+      expect(argv()).not.toContain("--disable-sandbox");
+      expect(calls()).toEqual([{ method: "session/start", modelId: null }]);
+    });
+
+    it.each([
+      ["mcp__agents__react", {}, "turn.completed"],
+      ["mcp__agents__react", { webhook: true }, "request.opened"],
+      ["mcp__agents__create_bot", {}, "request.opened"],
+      ["mcp__phone__status", {}, "request.opened"],
+    ])("%s %j ends in %s", async (tool, turn, type) => {
+      process.env.FAKE_MSP_TOOL = tool;
+      await create("approval-judged");
+      const agents = { command: "agents-cmd", args: [], env: {} };
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-open", text: "hi", approval: "ask", integrations: { agents }, ...turn });
+      expect(await first(turnId)).toMatchObject({ type });
+    });
   });
 
   it("keeps the App maker turn out of the session log", async () => {

@@ -46,7 +46,7 @@ function PairingRow({ owner, onPaired, mobilePc, onPc, on, signIn }: {
       control={mobilePc || (onPc && !on) ? null : getCode}>
       {mobilePc && getCode}
       <Fold open={pair.open} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
-        <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} onPaired={onPaired} onClose={closePairing} /></div>
+        <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} bot={null} onPaired={onPaired} onClose={closePairing} /></div>
       </Fold>
     </DeviceRow>
   );

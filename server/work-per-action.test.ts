@@ -40,9 +40,13 @@ async function codeLabels(helpers: number): Promise<Work> {
     write(this: EventEmitter, data: string) { this.emit("snapshot", JSON.parse(data.slice(6))); },
   });
   const shown = async (act: () => unknown): Promise<MapSnapshot> => {
-    const next = once(res, "snapshot");
+    const next = async (): Promise<MapSnapshot> => {
+      const [data]: MapSnapshot[] = await once(res, "snapshot");
+      return data.reading ? next() : data;
+    };
+    const read = next();
     await act();
-    return (await next)[0];
+    return read;
   };
   const map = createWorkerMap(store, () => ({ url: "https://fixture.invalid", token: "fixture" }));
   try {

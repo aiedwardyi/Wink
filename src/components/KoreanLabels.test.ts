@@ -159,7 +159,7 @@ const SPOKEN = /^(?:sayThenListen|consentOf)$/;
 const LABEL = /^(?:aria-label|title|alt|placeholder|label)$/;
 
 /** Fixed English a person would see: text between tags, a label, or a sentence anywhere else in the file. */
-function fixedEnglish(file: string) {
+function fixedEnglish(file: string, scope: "all" | "jsx" = "all") {
   const source = ts.createSourceFile(file, readFileSync(`src/components/${file}`, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const found: string[] = [];
   const visit = (node: ts.Node, label: boolean): void => {
@@ -169,10 +169,12 @@ function fixedEnglish(file: string) {
     if (ts.isPropertyAssignment(node) && node.name.getText(source) === "message") return;
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === "choices") return;
     if (ts.isJsxAttribute(node)) label = LABEL.test(node.name.getText(source));
+    if (scope === "jsx" && ts.isJsxExpression(node) && ts.isJsxElement(node.parent)) label = true;
+    if (scope === "jsx" && ts.isBinaryExpression(node)) label = false;
     if (ts.isPropertyAssignment(node) && LABEL.test(node.name.getText(source))) label = true;
     if (ts.isCallExpression(node)) label = false;
     const text = ts.isJsxText(node) || ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node) ? node.text.trim() : "";
-    if (english(text) && (ts.isJsxText(node) || label || /^[A-Z][a-z]+[ '’].*[a-z]/.test(text))) found.push(text);
+    if (english(text) && (ts.isJsxText(node) || label || (scope === "all" && /^[A-Z][a-z]+[ '’].*[a-z]/.test(text)))) found.push(text);
     ts.forEachChild(node, (child) => visit(child, label));
   };
   visit(source, false);
@@ -181,4 +183,17 @@ function fixedEnglish(file: string) {
 
 it.each(["Avatar.tsx", "CallView.tsx", "InspectorPanel.tsx", "SidebarPhoneButton.tsx", "VoiceSettings.tsx"])("keeps fixed English labels out of %s", (file) => {
   expect(fixedEnglish(file)).toEqual([]);
+});
+
+it.each([
+  ["PluginsPanel.tsx", ["Marketplace", "Connected", "Open settings"]],
+  ["ChatMarkdown.tsx", ["Hide"]],
+  ["AttachmentPreview.tsx", []],
+  ["GroupCallView.tsx", [
+    "Release Control + Option to send…", "Say a name, say “everyone,” or just talk to the group…",
+    "You’ll hear each response in turn.", "Try microphone again", "Interrupt",
+    "Hold Control + Option to talk · Say a member’s name to direct the turn · Space interrupts · Esc hangs up",
+  ]],
+] as const)("keeps new English labels out of %s", (file, remaining) => {
+  expect(fixedEnglish(file, "jsx")).toEqual(remaining);
 });

@@ -310,7 +310,7 @@ describe("Sidebar row time", () => {
   });
 
   it.each(["en", "ko"] as const)("follows the %s UI language like the chat", async (locale) => {
-    const at = Date.UTC(2026, 8, 12, 16, 36);
+    const at = new Date().setHours(1, 36, 0, 0);
     const a = { ...bot("a"), messages: [{ id: "m", role: "bot", kind: "text", text: "hi", at }], activeLeafId: "m" };
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (path: string) =>
@@ -1855,7 +1855,8 @@ describe("Sidebar group avatar overflow", () => {
 });
 
 describe("Sidebar group avatar slot", () => {
-  it.each([2, 3, 4, 7])("keeps the stacked avatars of a %s-member group inside the slot", async (count) => {
+  it.each([[2, false], [3, false], [4, false], [7, false], [2, true], [3, true], [4, true], [7, true]])("keeps the stacked avatars of a %s-member group inside the slot (narrow list: %s)", async (count, narrow) => {
+    if (narrow) localStorage.setItem(SIDEBAR_COLLAPSED_KEY, "1");
     const members = Array.from({ length: count }, (_, index) => ({ ...bot(`m${index}`), color: "green" as const }));
     const group = { id: "stack", threadId: "stack-thread", name: "Stack", memberIds: members.map((member) => member.id), messages: [] };
     vi.stubGlobal("EventSource", FakeEventSource);
@@ -1887,9 +1888,13 @@ describe("Sidebar group avatar slot", () => {
       const overlap = 12;
       const stack = [...faces, ...(badge ? [badge] : [])];
       const used = stack.reduce((sum, width) => sum + width, 0) - overlap * (stack.length - 1);
-      expect(faces).toHaveLength(3 - (count === 2 ? 1 : 0));
-      expect(used).toBeLessThanOrEqual(slot.className.includes("min-w-[84px]") ? 84 : 48);
+      const shown = count === 2 || (narrow && count > 3) ? 2 : 3;
+      expect(faces).toHaveLength(shown);
+      expect(slot.textContent).toBe(count > shown ? `+${count - shown}` : "");
+      expect(used).toBeLessThanOrEqual(!narrow && slot.className.includes("min-w-[84px]") ? 84 : 48);
+      if (narrow) expect(slot.className).not.toContain("min-w-");
     } finally {
+      localStorage.removeItem(SIDEBAR_COLLAPSED_KEY);
       await act(async () => root.unmount());
       host.remove();
     }

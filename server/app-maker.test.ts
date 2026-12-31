@@ -2,7 +2,7 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { appMakerLine, appMakerId, isAppMakerSend } from "../shared/start-cards.ts";
+import { appMakerLine, appMakerId, isAppMakerSend, makeLine } from "../shared/app-maker.ts";
 import { appMakerNames, withAppMakerNames } from "./app-maker.ts";
 import { DATA_DIR } from "./config.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -107,4 +107,12 @@ it.each(["en", "ko"] as const)("keeps %s names out of the saved line, trace and 
   expect(isAppMakerSend({ text, sendId })).toBe(true);
   expect(isAppMakerSend({ text, sendId: crypto.randomUUID() })).toBe(false);
   expect(isAppMakerSend({ text: "next", sendId })).toBe(false);
+});
+
+it("starts its own session with the history that stands in the text, or with none", () => {
+  const nativeHistory = { before: "", lines: [{ role: "user" as const, text: "User: hello" }] };
+  const names = { desktop: [], downloads: [] };
+  const resumed = { threadId: "t", text: makeLine.en, resumeCursor: "old", resumeFallback: { text: "User: hello\n\n" + makeLine.en }, nativeHistory };
+  expect(withAppMakerNames(resumed, names).nativeHistory).toBeUndefined();
+  expect(withAppMakerNames({ threadId: "t", text: "User: hello\n\n" + makeLine.en, nativeHistory }, names).nativeHistory).toBe(nativeHistory);
 });

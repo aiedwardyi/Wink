@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { z } from "zod";
 import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
@@ -8,7 +8,8 @@ import { trackScreen } from "./usage-stats";
 import { isVoiceLine } from "../../shared/live-call";
 import { fileTarget } from "../../shared/markdown-file-target";
 import { markdownPictureTargets } from "../../shared/markdown-pictures";
-import { isAppMakerSend } from "../../shared/start-cards";
+import { appMakerPick } from "../../shared/app-maker";
+import { onlyLooks } from "../../shared/tool-verb";
 
 export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, rowOf, showKind, showName, type ShowKind } from "./chat-media";
 
@@ -339,11 +340,11 @@ function openItem(next: ShowItem): boolean {
   return true;
 }
 
-const fileViews = new Map<string, () => void>();
+const fileViews = new Map<string, (alone?: boolean) => void>();
 const viewKey = (item: ShowItem) => `${item.threadId}\n${tabKey(item)}`;
 
 /** A mounted preview can be reopened from Code or chat even while another tab is in front. */
-export function watchFile(item: ShowItem, refresh: () => void) {
+export function watchFile(item: ShowItem, refresh: (alone?: boolean) => void) {
   const key = viewKey(item);
   fileViews.set(key, refresh);
   return () => {
@@ -721,6 +722,8 @@ export interface AutoShow {
   seen: ReadonlySet<string> | null;
   /** the turn the user closed the pane in */
   closedTurn?: string;
+  /** the newest message when a linked page did not open */
+  missedAt?: string;
 }
 
 export interface AutoShowStep {
@@ -730,25 +733,31 @@ export interface AutoShowStep {
 
 const turnOf = (messages: readonly Message[]) => messages.findLast(message => message.role === "user" && !isVoiceLine(message))?.id ?? "";
 
-function firstAppPage(messages: readonly Message[], index: number, folder?: string | null) {
-  const start = messages.findLastIndex((m) => m.role === "user" && !m.answersCard && !isVoiceLine(m));
-  if (start < 0 || start >= index || !isAppMakerSend(messages[start]!)) return;
+function firstAppPage(messages: readonly Message[], index: number, folder?: string | null, missedAt?: string) {
+  const start = messages.indexOf(appMakerPick(messages)!);
+  if (start < 0) return;
+  const missed = messages.findIndex((m) => m.id === missedAt);
+  let wrote: string | undefined;
+  let made: boolean | undefined;
   for (let i = start + 1; i <= index; i++) {
     const reply = messages[i]!;
-    if (reply.role !== "bot" || reply.kind !== "text" || !reply.text || reply.stopped) continue;
-    if (reply.replySource && reply.replySource !== "answer" && reply.replySource !== "final_answer") continue;
+    if (reply.tool) made ||= !onlyLooks(reply.tool.name);
+    if (reply.tool?.ok && reply.tool.name === "Write") wrote ??= reply.tool.writes?.find((path) => showKind(path) === "page");
+    if (i <= missed || made === false || reply.role !== "bot" || reply.kind !== "text" || !reply.text || reply.stopped || reply.replySource === "partial_answer") continue;
     for (const { href, image } of markdownPictureTargets(reply.text)) {
       if (image) continue;
       const target = fileTarget(href, folder, true);
       if (target !== "web" && target.path && showKind(target.path) === "page") return i === index ? target.path : undefined;
     }
+    // An engine's short version of a line can leave its link out.
+    if (reply.replySource === "summary" && wrote) return i === index ? wrote : undefined;
   }
 }
 
-/** Only the newest PDF or App maker's first finished page opens on arrival. */
+/** Only the newest PDF or App maker's first page opens on arrival. */
 export function autoShowStep(state: AutoShow, threadId: string, messages: readonly Message[], closed: boolean, folder?: string | null): AutoShowStep {
   if (state.threadId !== threadId) state = { threadId, seen: null };
-  if (closed) state = { ...state, closedTurn: turnOf(messages) };
+  if (closed) state = { ...state, closedTurn: turnOf(messages), missedAt: undefined };
   if (!state.seen) return { state: messages.length ? { ...state, seen: new Set(messages.map(message => message.id)) } : state, item: null };
   const seen = new Set(state.seen);
   let path: string | undefined;
@@ -757,7 +766,7 @@ export function autoShowStep(state: AutoShow, threadId: string, messages: readon
     const message = messages[i]!;
     seen.add(message.id);
     if (path || message.role !== "bot" || message.kind !== "text" || !message.text) continue;
-    if (message.text.includes("]")) path = firstAppPage(messages, i, folder);
+    if (message.text.includes("]") || message.replySource === "summary") path = firstAppPage(messages, i, folder, state.missedAt);
     path ??= showableLinks(message.text).findLast((link) => showKind(link) === "pdf");
   }
   const next = { ...state, seen };
@@ -765,7 +774,7 @@ export function autoShowStep(state: AutoShow, threadId: string, messages: readon
 }
 
 /** `free`: nothing else holds the right slot, so opening on its own never closes what the user is looking at. */
-export function useAutoShow(threadId: string | undefined, messages: readonly Message[], free: boolean, { folder, narrow }: { folder?: string | null; narrow?: boolean } = {}) {
+export function useAutoShow(threadId: string | undefined, messages: readonly Message[], free: boolean, { folder, narrow, busy }: { folder?: string | null; narrow?: boolean; busy?: boolean } = {}) {
   const shown = useShowItem();
   const automatic = useRef<number>(undefined);
   const available = () => Boolean(threadId && (showing?.threadId === threadId && automatic.current === turn || !paneOpen(threadId) && checking !== threadId));
@@ -773,28 +782,52 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
   const state = useRef<AutoShow>({ seen: null });
   const was = useRef(shown);
   const probe = useRef<AbortController>(undefined);
+  /** The first app while its bot still works on it, with the page as it was when it opened. */
+  const app = useRef<{ item: ShowItem; text?: string }>(undefined);
+  const idea = useMemo(() => appMakerPick(messages), [messages]);
+  /** The ideas whose page was in front once. */
+  const seenApps = useRef(new Set<string>());
   // A probe still out when the user picks another tab or file, or a newer file arrives, is stale.
-  useEffect(() => () => probe.current?.abort(), [threadId, shown, free, ready, narrow]);
+  useEffect(() => () => probe.current?.abort(), [threadId, shown, free, ready, narrow, idea?.id]);
   useEffect(() => {
     const closed = Boolean(was.current && !shown && was.current.threadId === threadId);
     was.current = shown;
     if (!threadId) return;
+    if (idea && shown?.kind === "page" && shown.threadId === threadId) seenApps.current.add(idea.id);
+    const back = state.current.threadId !== threadId || !state.current.seen;
     const step = autoShowStep(state.current, threadId, messages, closed, folder);
     state.current = step.state;
     const item = step.item;
+    // Until it opens, also while another chat was in front: the next line that names the page tries again.
+    if (item?.kind === "page" || (back && busy && idea && !seenApps.current.has(idea.id))) state.current = { ...step.state, missedAt: messages.at(-1)?.id };
     // A file this PC can't serve would open a dead pane; its link still opens it in the browser.
     if (item && free && ready && (item.kind === "page" ? !shown : !narrow)) {
       probe.current?.abort();
       const { signal } = probe.current = new AbortController();
-      fetch(linkedFileSrc(item.threadId, item.path), { headers: { Range: "bytes=0-0" }, signal })
-        .then((res) => {
+      const page = item.kind === "page";
+      const opening: typeof app.current = page && busy ? { item } : undefined;
+      if (opening) app.current = opening;
+      fetch(linkedFileSrc(item.threadId, item.path), { headers: page ? undefined : { Range: "bytes=0-0" }, signal })
+        .then(async (res) => {
+          if (page && (!res.ok || Number.parseInt(res.headers.get("x-file-mark") ?? "") < (idea!.card?.answeredAt ?? idea!.at))) return;
+          if (opening) opening.text = await res.text();
           if (signal.aborted || !available() || !(res.ok || res.status === 416)) return;
           // Nobody tapped, so a tap still waiting for its answer keeps its turn.
           const kept = turn;
           openItem(item);
+          state.current = { ...state.current, missedAt: undefined };
           turn = kept;
           automatic.current = kept;
-        }, () => {});
+        }).catch(() => {});
     }
   }, [threadId, messages, shown, free, ready, folder, narrow]);
+  // Its mark is a write's time, so a page written again unchanged is told by its text.
+  useEffect(() => {
+    if (busy || !app.current || app.current.item.threadId !== threadId) return;
+    const { item, text } = app.current;
+    app.current = undefined;
+    fetch(linkedFileSrc(item.threadId, item.path)).then(async (res) => {
+      if (res.ok && await res.text() !== text) fileViews.get(viewKey(item))?.(true);
+    }).catch(() => {});
+  }, [threadId, busy]);
 }

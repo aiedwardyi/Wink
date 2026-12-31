@@ -53,11 +53,14 @@ import { OrbitMark } from "@/components/OrbitMark";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { firstLaunchConnectInstances, hasInstalledEngine, isEmptyEngineLaunch, isFriendsEngine, supportedForSetup } from "@/lib/engine-rail";
 import { defaultModelSelection } from "@/lib/default-engine";
+import { keepNoAiYet, noAiYet } from "@/lib/no-ai-yet";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { chatFolder, projectFolder } from "@/lib/folder-row-drop";
+import { useRowsToPage } from "@/lib/thread-stream";
+import { hydrationTurnThread } from "@/lib/turn-stage";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, paneTabs, type PaneHop, PANE_TOOLS, setFront, takeTurn, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
@@ -114,6 +117,16 @@ function BootFallback({
       <Loader2 size={20} className="animate-spin" />
       {label ? <div className="flex items-center gap-2 text-[14px]">{mark ? <OrbitMark size={20} shadow="tight" /> : null}{label}</div> : null}
     </main>
+  );
+}
+
+/** index.html's connecting page, so nothing empty shows between it and setup's first card. */
+function Connecting() {
+  const { t } = useI18n();
+  return (
+    <div className="orbit-inset-aware fixed inset-0 z-50 flex items-center justify-center gap-2 bg-app text-[15px] text-ink-secondary">
+      <OrbitMark size={20} shadow="tight" />{t("chrome.connecting")}
+    </div>
   );
 }
 
@@ -420,8 +433,13 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
   const emptyLaunch = isEmptyEngineLaunch(state.instances);
-  const connectForBot = firstSignIn || (emptyLaunch && firstLaunchConnectInstances(state.instances).some(supportedForSetup));
-  const noEngines = state.connected && (emptyLaunch || (installSigningIn && firstBot) || firstSignIn);
+  const skipped = noAiYet(state.instances);
+  const answers = Boolean(defaultModelSelection(state.instances));
+  useEffect(() => {
+    if (answers) keepNoAiYet(false);
+  }, [answers]);
+  const connectForBot = !skipped && (firstSignIn || (emptyLaunch && firstLaunchConnectInstances(state.instances).some(supportedForSetup)));
+  const noEngines = !skipped && state.connected && (emptyLaunch || (installSigningIn && firstBot) || firstSignIn);
 
   const modalOpen =
     paletteOpen ||
@@ -497,9 +515,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // The desktop app never calls setFront, so what opens over or beside the chat ends a waiting tap's turn here.
   useEffect(() => void takeTurn(), [modalOpen, state.settingsOpen, state.inspectorOpen]);
   const paneFree = !watch && !drawerOpen && !terminalCovers && slotPanels.every((panel) => panel === "show");
-  useAutoShow(room ? undefined : watchChat?.threadId, chatMessages, paneFree, {
+  useAutoShow(room ? undefined : watchChat?.threadId, useRowsToPage(chatMessages, watchChat?.threadId), paneFree, {
     narrow: phoneMenuVisible,
     folder: bot && !group ? chatFolder(bot) : undefined,
+    busy: Boolean(bot && !group && hydrationTurnThread(bot) === bot.threadId),
   });
   const paneOpen = watchShown.mounted && !watchShown.closing;
   const slotShown = !phoneMenuVisible && Boolean(paneOpen || state.settingsOpen && Boolean(bot || group || joinedId) || bot && state.inspectorOpen || terminalOpen);
@@ -698,7 +717,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const target = pushOpenTarget.current;
     if (!target || !hydratedBots) return;
     pushOpenTarget.current = null;
-    window.history.replaceState(window.history.state, "", window.location.pathname);
+    const cleanAddress = () => window.history.replaceState(window.history.state, "", window.location.pathname);
+    if (backNavigation.current) backNavigation.current.onFirstEntry(cleanAddress);
+    else cleanAddress();
     openNotificationTarget(dispatch, target, readStore(), true);
     answerFromStore(readStore(), { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current, ringId: pushOpenRing.current });
   }, [dispatch, hydratedBots]);
@@ -803,7 +824,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const botsUnreadable = state.botsUnreadable && sidebarChats.bots.length === 0;
   // Keep the chosen provider list even if a cloud login finishes while naming the bot.
   const providerKind = typeof state.createBotOpen === "string" ? state.createBotOpen : undefined;
-  const createBotRequired = !providerKind && !noEngines && hasInstalledEngine(state.instances) && sidebarChats.bots.length === 0 && !botsUnreadable && !forum && !group && !joinedId;
+  const createBotRequired = !providerKind && !noEngines && (skipped || hasInstalledEngine(state.instances)) && sidebarChats.bots.length === 0 && !botsUnreadable && !forum && !group && !joinedId;
   const roomSheet = useRoomSheet();
   const windowOpen = drawerOpen || paletteOpen || state.appSettingsOpen || state.pluginsOpen || Boolean(sidebarOverlay || roomSheet);
   // A late answer about the AIs never closes an open sheet: its typed words would go with it.
@@ -814,6 +835,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     : sheetFor === "asked" && state.createBotOpen || sheetFor === "first" && firstBot ? sheetFor : null;
   if (sheet !== sheetFor) setSheetFor(sheet);
   const createBotSheetOpen = sheet !== null;
+  const createBotSheet = usePresence(createBotSheetOpen && { required: createBotRequired, providerKind });
   const newBotWaits = state.createBotOpen === true && !createBotSheetOpen;
   const showConnect = noEngines && !botsUnreadable && (installSigningIn && firstBot || newBotWaits || !forum && !room && !joinedId);
   const showForum = forum && !showConnect && !botsUnreadable;
@@ -1165,13 +1187,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           </LazyView>
         )}
       </Presence>
-      <Presence open={createBotSheetOpen}>
-        {(closing) => (
-          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
-            <CreateBotSheet required={createBotRequired} providerKind={providerKind} closing={closing} onClose={() => setSheetFor(null)} />
-          </LazyView>
-        )}
-      </Presence>
+      {createBotSheet.mounted && createBotSheet.value && (
+        <LazyView overlay fallback={<OverlayCover closing={createBotSheet.closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
+          <CreateBotSheet {...createBotSheet.value} closing={createBotSheet.closing} onClose={() => setSheetFor(null)} />
+        </LazyView>
+      )}
       {/* mounted after the modals: same z-50 tier, so DOM order keeps the
           palette on top when one of them is open underneath */}
       <LazyView overlay>
@@ -1228,7 +1248,7 @@ export default function App() {
       <StoreProvider>
         <Shell onboardingOpen={onboardingOpen} />
         {onboardingOpen ? (
-          <LazyView overlay fallback={window.ogb ? <div className="orbit-inset-aware fixed inset-0 z-50 bg-app" /> : null}>
+          <LazyView overlay fallback={window.ogb ? <Connecting /> : null}>
             <Onboarding
               onDone={() => {
                 setOnboardingDone();

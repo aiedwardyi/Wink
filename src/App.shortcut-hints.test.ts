@@ -44,6 +44,19 @@ const mount = async (platform = "Win32") => {
 afterEach(() => persistPreference("en"));
 
 describe("shortcut hints", () => {
+  it.each([
+    ["Korean", "ㅏ", "KeyK", "ㅓ", "KeyJ"],
+    ["Dvorak", "k", "KeyV", "t", "KeyK"],
+  ])("opens the command palette on %s Cmd+K", async (_layout, key, code, otherKey, otherCode) => {
+    const f = await mount("MacIntel");
+    try {
+      await act(async () => vi.dynamicImportSettled());
+      expect((await f.press({ key: otherKey, code: otherCode, metaKey: true })).defaultPrevented).toBe(false);
+      expect((await f.press({ key, code, metaKey: true })).defaultPrevented).toBe(true);
+      await vi.waitFor(() => expect(Boolean(f.host.querySelector('[role="dialog"] input'))).toBe(true));
+    } finally { await f.unmount(); }
+  });
+
   it.each<["en" | "ko", string]>([["en", "Win32"], ["ko", "Win32"], ["en", "MacIntel"]])("hovers each Settings tab with the key that opens it (%s, %s)", async (locale, platform) => {
     persistPreference(locale);
     const f = await mount(platform);

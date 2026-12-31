@@ -2,6 +2,7 @@ import { useMemo } from "react";
 
 import { useStreamSelect, type Message } from "@/state/store";
 import { sameTyped, typedText } from "./peer-typed";
+import { appMakerPick } from "../../shared/app-maker";
 import { liveReply, sameLiveReply, sameThreadTurn, threadTurn, type LiveReply, type ThreadTurn } from "./turn-stage";
 
 export function useThreadTurn(threadId: string, lastMessageId?: string): ThreadTurn {
@@ -20,6 +21,15 @@ const blank = (reply: LiveReply | null) => reply && !reply.text.trim();
 export function useLiveRow(row: Message | null, threadId: string): Message | null {
   const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.parentId ?? undefined) : null), (a, b) => blank(a) === blank(b));
   return useMemo(() => (row && reply ? { ...row, text: reply.text } : null), [row, reply]);
+}
+
+const TO_PAGE_LINK = /^[^]*?\]\(<?[^\n\]]*?\.html?>?\)/i;
+
+/** A chat's rows and its first app's running reply up to the page link: Gemini saves its lines only when the turn ends. */
+export function useRowsToPage(rows: readonly Message[], threadId = ""): readonly Message[] {
+  const maker = useMemo(() => appMakerPick(rows)?.id, [rows]);
+  const text = useStreamSelect((stream) => maker && TO_PAGE_LINK.exec(stream.streaming[threadId] ?? "")?.[0]);
+  return useMemo(() => text ? [...rows, { id: `live-${maker}`, role: "bot", kind: "text", text, at: 0 }] : rows, [rows, maker, text]);
 }
 
 export const useTypedLines = (threadId: string) => useStreamSelect((stream) => stream.beside?.[threadId], sameTyped);

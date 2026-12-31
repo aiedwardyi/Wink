@@ -7,6 +7,7 @@ import type { Bot } from "@/state/store";
 import { api, useStoreDispatch, visibleMessages } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { readTerminalMatch, terminalTheme, TERMINAL_APPEARANCE_EVENT } from "@/lib/terminal-appearance";
+import { terminalComposition } from "@/lib/terminal-composition";
 import { createTerminalLineTracker } from "@/lib/terminal-input";
 import { loadWebTerminalFonts, terminalInputPieces, webTerminalFonts, type LiveOutput, type TerminalBridge } from "@/lib/web-terminal-bridge";
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
@@ -15,6 +16,7 @@ import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns }
 import { paneActivity, watchWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
+import { shortcutLetter } from "@/lib/shortcuts";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -44,7 +46,7 @@ function samePath(a: string | null | undefined, b: string | null | undefined): b
 }
 
 // Docked beside the chat, Ctrl+F opens the chat's search instead of reaching the shell.
-const chatFindKey = (event: KeyboardEvent, el: Element) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && el.closest("[data-side]") !== null;
+const chatFindKey = (event: KeyboardEvent, el: Element) => (event.ctrlKey || event.metaKey) && !event.altKey && shortcutLetter(event, "find") && el.closest("[data-side]") !== null;
 
 // Live output queues of mounted overlays (read by tests).
 export const terminalLiveQueues: { id: string; data: string; seq: number }[][] = [];
@@ -97,8 +99,6 @@ export function TerminalWorkspace({
   const resizeRef = useRef<((reopen?: boolean) => void) | null>(null);
   const dropPendingReplayRef = useRef<(() => void) | null>(null);
   const replacingRef = useRef(false);
-  const forwardInputRef = useRef<(data: string) => void>(() => {});
-  const composingRef = useRef(false);
   const lineInputsRef = useRef(new Map<string, ReturnType<typeof createTerminalLineTracker>>());
   const workers = useMemo(
     () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore }), bot.workerPermissions),
@@ -424,8 +424,8 @@ export function TerminalWorkspace({
       };
       void (paste && !pasting ? paste.then(send) : send()).catch(report);
     };
-    forwardInputRef.current = forwardInput;
-    const input = terminal.onData((data) => forwardInput(data));
+    const composition = terminalComposition(terminal, host);
+    const input = terminal.onData((data) => { if (data) forwardInput(data); });
     const inputBinary = terminal.onBinary((data) => forwardInput(data, false));
     // Windows Terminal copy/paste. xterm maps Ctrl+C/V to raw control bytes
     // (^C/^V) and leaves Shift+Insert dead, so claim them here. False claims.
@@ -454,16 +454,20 @@ export function TerminalWorkspace({
       const target = id;
       const pending = Promise.all([paste, readClipboardText()]).then(([, text]) => {
         if (!alive || !target || id !== target || !text || terminal.options.disableStdin || exits.has(target)) return;
+        const lines = text.replace(/\r?\n/g, "\r");
         pasting = true;
-        try { terminal.paste(text); } finally { pasting = false; }
+        // Not terminal.paste: it empties the textarea, and with it a syllable begun while the clipboard was read.
+        try { terminal.input(terminal.modes.bracketedPasteMode ? `\x1b[200~${lines}\x1b[201~` : lines); } finally { pasting = false; }
       }).catch(report);
       paste = pending;
       void pending.then(() => { if (paste === pending) paste = undefined; });
     };
+    const mac = /Mac/i.test(globalThis.navigator?.platform ?? "");
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
+      if (!composition.keydown(event)) return false;
       if (chatFindKey(event, host)) return false;
-      if (event.metaKey || event.altKey) return true;
+      if (event.metaKey || event.altKey || (mac && event.ctrlKey && !event.shiftKey)) return true;
       if (terminal.options.disableStdin || (id !== null && exits.has(id))) return true;
       const key = (event.key ?? "").toLowerCase();
       const isCopyKey = key === "c" || event.keyCode === 67;
@@ -733,6 +737,7 @@ export function TerminalWorkspace({
     if (visibleRef.current) openShell(false);
 
     return () => {
+      composition.dispose();
       alive = false;
       if (bridge.cancelOpen) void bridge.cancelOpen(bot.id).catch(() => {});
       openShellRef.current = null;
@@ -752,7 +757,6 @@ export function TerminalWorkspace({
       inputBinary.dispose();
       links.dispose();
       host.removeAttribute("title");
-      forwardInputRef.current = () => {};
       terminal.dispose();
       terminalRef.current = null;
       fitRef.current = null;
@@ -996,26 +1000,7 @@ export function TerminalWorkspace({
       <div
         data-orbit-terminal
         className="min-h-0 flex-1 p-4"
-        onKeyDownCapture={(event) => {
-          if (
-            event.key !== "Enter" ||
-            event.shiftKey ||
-            event.altKey ||
-            event.ctrlKey ||
-            event.metaKey ||
-            event.nativeEvent.isComposing ||
-            composingRef.current ||
-            event.keyCode === 229 ||
-            event.nativeEvent.keyCode === 229 ||
-            event.repeat
-          ) return;
-          event.preventDefault();
-          event.stopPropagation();
-          forwardInputRef.current("\r");
-        }}
         onKeyDown={(event) => { if (!chatFindKey(event.nativeEvent, event.currentTarget)) event.stopPropagation(); }}
-        onCompositionStart={() => { composingRef.current = true; }}
-        onCompositionEnd={() => { composingRef.current = false; }}
         onWheelCapture={onTerminalWheel}
       >
         <div ref={hostRef} className="h-full w-full" />

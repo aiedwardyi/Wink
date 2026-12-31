@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RoomTitle } from "@/components/RoomTitle";
 import { arrivalNonce, resetArrivalGlow } from "@/lib/arrival-glow";
@@ -238,7 +238,7 @@ const away = async (messages: Message[], fields: Partial<Bot> = {}) => {
   await (await page("t-a")).answer(answer(chat, 20));
   await (await nextList()).answer(list(20, 1, { bots: [chat, bot("b", 1)] }));
 };
-const byHand = (reply: Message) => ({ unread: true, readAt: reply.at! - 1, unreadFromId: reply.id });
+const byHand = (reply: Message, last = reply.id) => ({ unread: true, readAt: reply.at! - 1, unreadFromId: reply.id, unreadAfterId: last });
 const question = (n: number) => row("t-a", n, { kind: "options", text: undefined, card: { title: "Which one?", subtitle: "", options: ["1", "2"] } });
 
 const routine = (status: "waiting" | "completed", finishedAt?: number) => row("t-a", 0, { kind: "routine.run", routineRun: { runId: "r", routineId: "r", routineName: "Tide", status, finishedAt } });
@@ -287,6 +287,92 @@ it("keeps a chat you marked unread when its badges come again", async () => {
   await send({ kind: "bot", bot: { ...answer(chat, 12).chat, ...byHand(reply) } }, 12);
   expect(store.state.bots[0].unread).toBe(true);
   expect(reads()).toEqual([{ unread: false, readAt: reply.at }, byHand(reply)]);
+});
+
+it.each<[string, Partial<Message>[]]>([
+  ["an answer", []],
+  ["a question below the answer", [question(2)]],
+])("keeps your own mark on the open chat that ends in %s, also after the window was away", async (_name, below) => {
+  const { chat, reply, reads, mine, whole } = await replyOnPage();
+  const read = { ...chat, messages: [...chat.messages, ...below] as Message[], activeLeafId: "t-a" + (1 + below.length), unread: false };
+  await mine.answer(answer(read, 12));
+  await whole.answer(list(12, 1, { bots: [read, bot("b", 1)] }));
+  const mark = byHand(reply, read.activeLeafId);
+  await act(async () => store.dispatch({ type: "markUnread", botId: "a" }));
+  await send({ kind: "bot", bot: { ...answer(read, 13).chat, ...mark } }, 13);
+  expect(store.state.bots[0].unread).toBe(true);
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await act(async () => store.dispatch({ type: "select", id: "b" }));
+  expect(store.state.bots[0].unread).toBe(true);
+  expect(reads()).toEqual([mark]);
+  await act(async () => store.dispatch({ type: "select", id: "a" }));
+  expect(store.state.bots[0].unread).toBe(false);
+  expect(reads()).toEqual([mark, { unread: false }]);
+});
+
+const snag = (n: number) => row("t-a", n, { kind: "activity", text: undefined, tool: { name: "error: no room", ok: false } });
+describe.each<[string, Partial<Bot>]>([
+  ["nothing", { messages: [], activeLeafId: undefined }],
+  ["only your line", { messages: [row("t-a", 0, { role: "user" })] }],
+  ["an error", { messages: [row("t-a", 0), snag(1)], activeLeafId: "t-a1" }],
+  ["an answer, with a newer version beside it", { messages: [row("t-a", 0), row("t-a", 1, { parentId: null })], activeLeafId: "t-a0" }],
+])("your own mark on a chat that ends in %s", (_name, fields) => {
+  const chat = bot("a", 1, { unread: false, ...fields });
+  const load = async (mark: object, selected = "a") => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const marked = { ...chat, ...mark } as typeof chat;
+    sessionStorage.clear();
+    await open(selected, list(0, 1, { bots: [marked, bot("b", 1)] }));
+    await hello(10);
+    await (await page("t-" + selected)).answer(answer(selected === "a" ? marked : bot("b", 1), 10));
+    await (await nextList()).answer(list(10, 1, { bots: [marked, bot("b", 1)] }));
+  };
+  const reads = () => vi.mocked(fetch).mock.calls.flatMap(([path, init]) => path === "/api/bots/a" && init?.method === "PATCH" ? [JSON.parse(String(init.body))] : []);
+  const look = () => act(async () => void window.dispatchEvent(new Event("focus")));
+  const unread = () => store.state.bots[0].unread;
+  const mark = async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await load({});
+    await act(async () => store.dispatch({ type: "markUnread", botId: "a" }));
+    return reads()[0];
+  };
+
+  it("stays, here and on the other PC that has it open, until the chat is opened", async () => {
+    const saved = await mark();
+    await send({ kind: "bot", bot: { ...answer(chat, 11).chat, ...saved } }, 11);
+    await look();
+    expect(unread()).toBe(true);
+    await act(async () => root.unmount());
+    await load({});
+    await send({ kind: "bot", bot: { ...answer(chat, 11).chat, ...saved } }, 11);
+    await look();
+    expect(unread()).toBe(true);
+    expect(reads()).toEqual([]);
+    await act(async () => store.dispatch({ type: "select", id: "a" }));
+    expect(unread()).toBe(false);
+    await send({ kind: "bot", bot: answer(chat, 12).chat }, 12);
+    expect(unread()).toBe(false);
+  });
+
+  it("goes when a page loads with the chat in front, at the first look", async () => {
+    const saved = await mark();
+    await act(async () => root.unmount());
+    await load(saved);
+    expect(unread()).toBe(false);
+    expect(reads()).toEqual([{ unread: false }]);
+    await act(async () => root.unmount());
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    await load(saved);
+    expect(unread()).toBe(true);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    await look();
+    expect(unread()).toBe(false);
+    await act(async () => root.unmount());
+    await load(saved, "b");
+    await look();
+    expect(unread()).toBe(true);
+    expect(reads()).toEqual([]);
+  });
 });
 
 it("counts every reply missed after a line from a PC whose clock runs ahead", async () => {

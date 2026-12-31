@@ -132,6 +132,31 @@ describe("BackNavigation", () => {
     expect(closeChat).toHaveBeenCalledOnce();
   });
 
+  it("changes the first entry before it pushes the rest again, also with a rewind in flight", () => {
+    const history = fakeHistory();
+    const navigation = new BackNavigation(history);
+    const [chat, drawer, other] = ["chat:a", "drawer", "chat:b"].map((key) => ({ key, close: vi.fn() }));
+    const changedAt: number[] = [];
+    const change = () => void changedAt.push(history.index);
+    navigation.onFirstEntry(change);
+    expect(changedAt).toEqual([0]);
+
+    navigation.sync([chat, drawer]);
+    navigation.onFirstEntry(change);
+    navigation.sync([other]);
+    history.deliver(navigation);
+    expect(changedAt).toEqual([0, 0]);
+    expect(history.entries).toEqual([null, { orbitBack: "chat:b", depth: 1 }]);
+
+    navigation.sync([other, chat, drawer]);
+    navigation.sync([other, chat]);
+    navigation.onFirstEntry(change);
+    history.deliver(navigation);
+    expect(changedAt).toEqual([0, 0, 0]);
+    expect(history.index).toBe(2);
+    for (const layer of [chat, drawer, other]) expect(layer.close).not.toHaveBeenCalled();
+  });
+
   it("rewinds to the first entry before leaving", () => {
     const history = fakeHistory();
     const navigation = new BackNavigation(history);

@@ -814,7 +814,7 @@ function launchFingerprint(cli: string, args: string[], cwd: string, env: NodeJS
 }
 
 const credentialStore = (env = antigravityEnvironment()) => antigravityCredentialStore(env, {
-  read: readAntigravityKeyring,
+  read: (timeout) => readAntigravityKeyring(undefined, undefined, timeout),
   forget: forgetAntigravitySignIn,
 });
 
@@ -1846,7 +1846,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       const account = authenticated ? (files ? await files.currentAccount(config.cli, env(), Boolean(opts?.refresh || opts?.rescan)) : credentials().account()) : undefined;
       // a sign-in made outside Wink changes agy's account under the idle standbys
       if ([...standbyOf.values()].some((standby) => standby.account !== account)) void retireStandbys("account changed", input.account?.id);
-      return { state: "available", version, authenticated, account,
+      return { state: "available", version, authenticated, account, ...(signIn.pending() && { signInPending: true }),
         ...(account && files?.consumer() === account && { billing: "subscription" }),
         ...(input.account && { accountAuthenticated: authenticated, accountIdentity: account && antigravityIdentity(account) }) };
     };

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { councilView, type Council, type CouncilVote, type LiveCouncil } from "../../shared/council";
 import { applyLocale } from "@/lib/i18n";
 import { CouncilCard } from "./CouncilCard";
+import { QuestionChoiceCard } from "./QuestionChoiceCard";
+import { VerdictCard } from "./VerdictCard";
 
 const NAMES = ["Atlas", "Juno", "Lyra", "Vega", "Orion", "Mira", "Nova", "Cleo"];
 const pick = (decision: string, reason = `Why ${decision}.`): CouncilVote => ({ pick: decision.toLowerCase(), decision, reason, model: "m" });
@@ -26,6 +28,8 @@ function render(votes: (CouncilVote | undefined)[], { live, opened, ...council }
     seats: [...host.querySelectorAll<HTMLElement>("[data-seat]")].map((el) => el.dataset.seat),
   };
 }
+const NAMED: Record<string, number> = { lg: 18, xl: 20, "2xl": 24, "3xl": 30 };
+const sizes = (host: Element) => [...host.innerHTML.matchAll(/text-(?:\[([\d.]+)px\]|(lg|xl|2xl|3xl)\b)/g)].map((size) => size[1] ? Number(size[1]) : NAMED[size[2]!]!);
 const waiting = (...names: string[]) => ({ seats: Object.fromEntries(names.map((name) => [name, "asked" as const])) });
 
 describe("a question's card", () => {
@@ -83,8 +87,24 @@ describe("a question's card", () => {
 
   it("lets a five-seat phone row grow for a wrapped status", () => {
     const card = render([pick("Wait"), {}, pick("Wait"), pick("Go"), pick("Go")]);
-    expect(card.seat("Juno").classList.contains("min-h-[76px]")).toBe(true);
-    expect(card.seat("Juno").classList.contains("h-[76px]")).toBe(false);
+    expect(card.seat("Juno").classList.contains("min-h-[60px]")).toBe(true);
+    expect(card.seat("Juno").classList.contains("h-[60px]")).toBe(false);
+  });
+
+  it("writes nothing bigger than the question card it stands beside", () => {
+    const question = document.createElement("div");
+    question.innerHTML = renderToStaticMarkup(createElement(QuestionChoiceCard, { question: "Which one?", options: ["Wait", "Buy"], onPick: () => {} }));
+    const title = Math.max(...sizes(question.querySelector("h2")!.parentElement!));
+    const old = document.createElement("div");
+    old.innerHTML = renderToStaticMarkup(createElement(VerdictCard, { eligibleIds: ["1", "2", "3"], answers: [{ id: "a", decision: "Wait", reason: "Why." }, { id: "b", decision: "Buy", reason: "Why." }], votes: [{ respondentId: "1", answerId: "a" }, { respondentId: "2", answerId: "a" }, { respondentId: "3", answerId: "b" }] }));
+    const cards = [
+      render([undefined, undefined], { live: waiting("Atlas", "Juno") }).host,
+      render([pick("Wait"), undefined], { live: waiting("Juno") }).host,
+      render([pick("Wait"), pick("Wait"), pick("Buy")]).host,
+      render([pick("Red"), pick("Blue"), pick("Green"), {}, pick("Sky")]).host,
+      old,
+    ];
+    for (const card of cards) expect(Math.max(...sizes(card))).toBeLessThanOrEqual(title);
   });
 
   it("says in the seat why there is no pick and lets the others decide", () => {

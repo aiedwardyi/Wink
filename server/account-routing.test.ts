@@ -1223,6 +1223,19 @@ describe("account removal drain", () => {
     expect(await look()).toMatchObject({ state: "available", authenticated: true });
   });
 
+  it("tells the page that a Main account whose login ended is stopped while its AI still answers", async () => {
+    const f = await fixture();
+    const main = f.added[0];
+    await f.useDefault(main.id);
+    f.registry.get(main.id)!.snapshot = async () => ({ state: "available", authenticated: false });
+    await f.registry.describe({ refresh: true });
+    await vi.waitFor(() => expect(f.accounts.get(main.id)?.state).toBe("stopped"));
+    const { bots } = f.controller;
+    const rows = bots!.pickerInstances(bots!.accountInstances(await f.registry.describeCached()));
+    expect(rows.find((row) => row.instanceId === "claude")).toMatchObject({ snapshot: { state: "available" }, pickerSnapshot: { state: "unavailable", reason: undefined } });
+    expect(rows.find((row) => row.instanceId === main.id)).toMatchObject({ accountOf: "claude", accountMain: true, accountState: "stopped" });
+  });
+
   it("projects Checking to the model picker while a saved Main account is blocked for restore", async () => {
     const f = await fixture();
     const main = f.added[0];

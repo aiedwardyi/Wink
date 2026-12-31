@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { conversationPreview, roomConversationPreview, transcriptIdleAfterOnboarding } from "./conversation-preview";
 import { localLinks } from "./chat-media";
-import { t, translate, type Translate } from "@/lib/i18n";
+import { applyLocale, t, translate, type Translate } from "@/lib/i18n";
 import { initialState, previewMessages, reducer, visibleMessages, type Bot, type Group, type Message, type OptionCardData } from "@/state/store";
 
 const quizCard = {
@@ -77,6 +77,16 @@ describe("conversationPreview after first-turn ignore", () => {
     expect(conversationPreview(bot([greeting, dismissed]))).toBe("Hey — I'm Nova.");
   });
 
+  it.each([["en", "Your bot has a question"], ["ko", "Nova님의 질문"]] as const)("heads a bot's question in the person's language (%s)", (locale, heading) => {
+    const asked: Message = { id: "ask", role: "bot", kind: "options", at: 3, card: { title: "Your bot has a question", subtitle: "Which?", options: ["A", "B"], askUser: true } };
+    applyLocale(locale);
+    try {
+      expect(conversationPreview({ ...bot([asked]), name: "Nova" })).toBe(heading);
+      expect(roomConversationPreview({ messages: [{ ...asked, from: { botId: "nova", name: "Nova", color: "blue" } }] }, [], false)).toBe(`Nova: ${heading}`);
+    } finally {
+      applyLocale("en");
+    }
+  });
   it("still previews a live approval after ignore is not involved", () => {
     const ask: Message = {
       id: "ask",

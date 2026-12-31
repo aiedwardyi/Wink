@@ -209,5 +209,5 @@ function create(api: SceneApi) {
 }
 
 // A turn can run for minutes, so it also rests while the window is in the background.
-const neonGrid: ChatSceneModule = { pauseOnBlur: true, create };
+const neonGrid: ChatSceneModule = { pauseOnBlur: true, shaders: [VERT, FRAG], create };
 export default neonGrid;

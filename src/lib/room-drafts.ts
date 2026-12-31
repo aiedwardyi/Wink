@@ -4,6 +4,7 @@ import { uploadAttachment, type Attachment, type UploadAttachment } from "./comp
 import { confirmUnconfirmedSend, draftRevision, keepUnconfirmedSend, restoreReplyDraft, settleRoomSend, takeRestoredSendId, type FailedComposerSend } from "./drafts";
 import { holdReload } from "./reload-hold";
 import { sendToRoom } from "./team-rooms";
+import { forgetTrayMedia, trayMedia } from "./tray-media";
 import { trackButton } from "./usage-stats";
 
 // File handles survive navigation; after a reload the stored chip needs a re-pick.
@@ -18,9 +19,12 @@ const watch = (watcher: () => void) => {
 };
 const publish = () => { for (const watcher of [...watchers]) watcher(); };
 
-export const roomFile = (chipId: string) => handles.get(chipId);
+export const roomFile = (chipId: string) => [handles.get(chipId), trayMedia(chipId)].find((file) => file instanceof File);
 
-export const dropRoomFile = (chipId: string) => void handles.delete(chipId);
+export const dropRoomFile = (chipId: string) => void (handles.delete(chipId) || forgetTrayMedia(chipId));
+
+/** A bot's copy on this PC never reaches people: its chip stands for the picked file again. */
+export const roomChip = (chip: Attachment): Attachment => chip.kind === "paste" || chip.kind === "upload" ? chip : { kind: "upload", id: chip.id, name: chip.name, size: chip.size, type: (chip.kind === "image" ? chip.mime : chip.type) ?? "", lastModified: 0, sent: 0, state: "repick" };
 
 export function holdRoomFiles(picked: readonly File[], replace?: string): UploadAttachment[] {
   if (replace) handles.delete(replace);

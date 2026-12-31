@@ -1,11 +1,12 @@
 import { join } from "node:path";
 
+import { coldPickRows } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { attachedImages, eligibleRow, quotes, userTyping } from "./memory-pass.ts";
 import { pickOutcome, type PickOutcome } from "./pick-results.ts";
 import { holdSources, replyTurns, sharedSources, validatePickBinding } from "./pick-sources.ts";
 import { entryTime, type PickEntry } from "./picks.ts";
-import type { BotRecord, Message, Store } from "./store.ts";
+import { usesRoomOrder, type BotRecord, type Message, type Store } from "./store.ts";
 
 type Match = { thread: string; message: Message };
 
@@ -18,10 +19,8 @@ const pictureClaim = ({ path, caption }: { path: string; caption?: string }) => 
 
 type TimelineEntry = PickEntry & PickOutcome & { project?: string };
 
-export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<Store, "groups" | "messagesFor">): TimelineEntry[] {
+function sought(entries: PickEntry[], bot: BotRecord, groups: Store["groups"]) {
   const pending = entries.filter((entry) => entry.binding === "unbound" || (!entry.binding && (takesSource(entry) || entry.at !== undefined)));
-  if (!pending.length) return soleSources(entries, bot, store.groups);
-
   const precise = pending.filter((entry) => entry.binding !== "unbound" && exactTime(entry) !== undefined);
   const loose = pending.filter((entry) => minuteOf(entry) !== undefined);
   const times = new Set(precise.map(exactTime));
@@ -30,12 +29,34 @@ export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<
   if ([...precise, ...loose].some(({ thread }) => !thread)) {
     threads.add(bot.threadId);
     for (const task of bot.tasks ?? []) threads.add(task.threadId);
-    for (const room of store.groups) {
+    for (const room of groups) {
       if (!room.memberIds.includes(bot.id)) continue;
       threads.add(room.threadId);
       for (const task of room.tasks ?? []) threads.add(task.threadId);
     }
   }
+  return { pending, times, minutes, threads };
+}
+
+/** The Timeline's picks, their lines read off the server thread in chats nobody has loaded. `newest` brings the last 16, with what they replaced, and `more` unless that is all. */
+export async function readTimelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<Store, "groups" | "groupByThread" | "messagesFor" | "loaded">, newest: boolean) {
+  const all = new Set(entries.map(({ id }) => id));
+  const heads = entries.filter(({ replacedBy }) => !replacedBy || !all.has(replacedBy)).reverse().sort((a, b) => entryTime(b) - entryTime(a)).slice(0, 16);
+  const ids = new Set(heads.map(({ id }) => id));
+  for (const { id, replacedBy } of [...entries].reverse()) if (replacedBy && ids.has(replacedBy)) ids.add(id);
+  const asked = newest ? entries.filter(({ id, binding }) => ids.has(id) || binding === "verified") : entries; // a saved pick can hold the message another one names
+  const { pending, threads } = sought(asked, bot, store.groups);
+  const sent = (list: PickEntry[]) => list.map((entry) => exactTime(entry) ?? minuteOf(entry) ?? NaN);
+  const read = { times: sent(pending), turns: sent(pending.filter((entry) => entry.questionId || hasPictures(entry))), from: newest && heads.length ? entryTime(heads.at(-1)!) : 0, attachments: join(DATA_DIR, "attachments") };
+  const cold = new Map(await Promise.all([...threads].map(async (thread) => [thread, await coldPickRows(store, thread, { ...read, room: usesRoomOrder(store.groupByThread(thread), thread) })] as const)));
+  // a write during the read loaded the chat, and its newest rows may not be saved yet
+  const held = (thread: string) => store.loaded(thread) ? null : cold.get(thread);
+  const picks = timelinePicks(asked, bot, { groups: store.groups, messagesFor: (thread) => held(thread)?.rows ?? store.messagesFor(thread) }, (thread) => held(thread)?.turns);
+  return newest ? { entries: picks.filter(({ id }) => ids.has(id)), more: ids.size < all.size || [...cold.values()].some(Boolean), lanes: entries.some((each) => Object.keys(pickOutcome(each)).length > 0) } : { entries: picks };
+}
+
+export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<Store, "groups" | "messagesFor">, turnsOf?: (thread: string) => ReturnType<typeof replyTurns> | undefined): TimelineEntry[] {
+  const { pending, times, minutes, threads } = sought(entries, bot, store.groups);
   const byTime = new Map<string, Match | null>();
   const byId = new Map<string, Match | null>();
   const byMinute = new Map<string, Match | null>();
@@ -82,7 +103,7 @@ export function timelinePicks(entries: PickEntry[], bot: BotRecord, store: Pick<
     }
     return match;
   });
-  const turns = new Map([...replies].map(([thread, ids]) => [thread, replyTurns(rows.get(thread)!, ids, join(DATA_DIR, "attachments"))]));
+  const turns = new Map([...replies].map(([thread, ids]) => [thread, turnsOf?.(thread) ?? replyTurns(rows.get(thread)!, ids, join(DATA_DIR, "attachments"))]));
   for (const [i, entry] of pending.entries()) {
     const match = matches[i];
     const unique = match && (!takesSource(entry) || !duplicate.has(sourceKey(match.thread, match.message.id)));

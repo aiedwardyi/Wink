@@ -66,11 +66,11 @@ export function callStatus(name: string, busy: boolean, messages: readonly Row[]
 }
 
 /** The first approval or key card still open, as one line to say aloud. */
-export function firstNeed(messages: readonly Row[]): { id: string; short: string } | undefined {
+export function firstNeed(messages: readonly Row[], heading?: string): { id: string; short: string } | undefined {
   for (const row of messages) {
     const card = row.card;
     if (row.kind === "options" && card?.requestId && !card.answered && !card.dismissed) {
-      const head = card.title || card.tool || "a question";
+      const head = !card.tool && heading || card.title || card.tool || "a question";
       return { id: row.id, short: card.subtitle?.trim() ? `${head}: ${clip(card.subtitle, QUESTION_CHARS)}` : head };
     }
     const secret = row.secret;

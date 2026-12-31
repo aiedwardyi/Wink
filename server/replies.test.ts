@@ -35,6 +35,7 @@ it("leaves a half out of replay once a later reply of its turn begins with it", 
 describe("flat replies", () => {
   it("bounds and cleans quoted attachment text", () => {
     expect(replyExcerpt('<attached-image path="/tmp/shot.png" />  hello\nworld')).toBe("[image] hello world");
+    expect(replyExcerpt('<attached-image path="/tmp/shot.png" name="shop.png" />  hello')).toBe("[image] hello");
     expect(replyExcerpt("x".repeat(1_000), 20)).toHaveLength(20);
   });
 

@@ -131,7 +131,7 @@ export function createStartupTiming(options: {
       // Stop and the cancel of a send go to a turn that may still wait for its engine.
       if (method === "POST" ? /^\/api\/(?:(?:bots|groups)\/[\w-]+\/interrupt|joined\/rooms\/[\w-]+\/stop)$/.test(path) : method === "DELETE" && /^\/api\/bots\/[\w-]+\/queue\/[\w-]+$/.test(path)) return;
       // A send is saved and answered first. A turn and a prewarm wait for their own bot's engine; the rest here judge by no account.
-      if (method === "POST" && /^\/api\/(?:(?:bots|groups)\/[\w-]+\/(?:messages|prewarm|read)|joined\/rooms\/[\w-]+\/read|team\/active|diag\/chat-switch)$/.test(path)) return;
+      if (method === "POST" && /^\/api\/(?:(?:bots|groups)\/[\w-]+\/(?:messages|prewarm|read)|bots\/[\w-]+\/tasks\/[\w-]+\/resume|joined\/rooms\/[\w-]+\/read|team\/active|diag\/chat-switch)$/.test(path)) return;
       return waits("accounts", "models");
     },
     close(): void {

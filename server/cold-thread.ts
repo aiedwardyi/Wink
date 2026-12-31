@@ -4,8 +4,9 @@ import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
 import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
-import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
+import type { MediaPage, PickRead, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
 import { committedRead, indexEmptyMedia, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { inPieces } from "./context-steps.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
 import { isReply } from "../src/lib/shown-message.ts";
@@ -16,6 +17,7 @@ import { fullBlocks, searchIndexFile } from "./search-index.ts";
 import { startupTiming } from "./startup-timing.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars, stampOf } from "./thread-cache.ts";
+import { saidSteps } from "./typed-values.ts";
 import { committedWorkerPage } from "./worker-permissions.ts";
 
 type Read = <R extends TailRead>(request: R) => Promise<TailReply<R>>;
@@ -268,6 +270,27 @@ async function committed(): Promise<void> {
   if (ended) await ended;
 }
 
+/** The note a mailbox delivery was saved as, read on the scan worker. */
+export async function coldMailboxNote(key: string): Promise<string | undefined> {
+  await committed();
+  return (await (scans ??= startReader())({ mailboxKey: key })).id;
+}
+
+/** A chat's notes for its reports, read on the scan worker, or null when the store must answer. */
+async function coldNotes<R extends { threadId: string } & ({ reports: true; repos?: boolean } | { reportTimes: true })>(store: Pick<Store, "loaded">, request: R): Promise<TailReply<R> | null> {
+  await committed();
+  if (store.loaded(request.threadId)) return null;
+  try {
+    return await (scans ??= startReader())(request);
+  } catch (error) {
+    console.error("cold report read failed; the store answers", request.threadId, error);
+    return null;
+  }
+}
+
+export const coldReports = (store: Pick<Store, "loaded">, threadId: string, repos = false) => coldNotes(store, { threadId, reports: true, repos });
+export const coldReportTimes = (store: Pick<Store, "loaded">, threadId: string) => coldNotes(store, { threadId, reportTimes: true });
+
 export async function coldOpenCredentialCards() {
   await committed();
   return (scans ??= startReader())({ openCredentials: true });
@@ -291,6 +314,25 @@ export async function coldWriteRows(store: Pick<Store, "loaded">, threadId: stri
   }
   // a write during the read loaded the chat, and its newest rows may not be saved yet
   return store.loaded(threadId) ? null : rows;
+}
+
+/** The last whole read of each chat, for as long as the chat stays as it is. */
+const pickReads = new Map<string, { key: string; read: Promise<TailReply<{ threadId: string; picks: PickRead }> | null> }>();
+
+/** The lines picks stand on and what they answered, or null when the store must answer. The newest take few rows, so they never wait behind a scan. */
+export async function coldPickRows(store: Pick<Store, "loaded">, threadId: string, picks: PickRead) {
+  await committed();
+  const version = threadVersion(threadId);
+  if (store.loaded(threadId) || version === undefined) return null;
+  const key = JSON.stringify([version, picks]), kept = pickReads.get(threadId);
+  if (kept?.key === key) return kept.read;
+  const read = (picks.from ? reader ??= startReader() : scans ??= startReader())({ threadId, picks }).catch((error: Error) => {
+    console.error("cold pick rows read failed; the store answers", threadId, error);
+    pickReads.delete(threadId);
+    return null;
+  });
+  if (!picks.from) pickReads.set(threadId, { key, read });
+  return read;
 }
 
 type FindOptions = { chips?: boolean; skip: ReadonlySet<string> };
@@ -809,6 +851,8 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
         for (const row of page) {
           take(row.message);
           chars += row.chars;
+          // the first look at the chat checks its summaries against every typed line
+          if (row.message.role === "user") await inPieces(saidSteps(row.message));
           // a page of long rows is more than one turn's work
           if (performance.now() - since > 20) {
             await new Promise((resolve) => setImmediate(resolve));

@@ -2,11 +2,13 @@ import { statSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { answerPrefix, askStates, isAskUserCard } from "../shared/open-question.ts";
+import { settledAsk } from "./ask-user.ts";
 import { startBootReads } from "./boot-reads.ts";
 import { coldListRows } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import * as mdb from "./message-db.ts";
 import { applySyncedRows, fillRowLists, messageDatabase, optionRows } from "./message-db.ts";
+import { plainlyOpen } from "./open-cards.ts";
 import { Store, type Message } from "./store.ts";
 import { countRows } from "./testing/count-rows.ts";
 import { removeRows } from "./testing/remove-rows.ts";
@@ -113,6 +115,30 @@ it("finds what the shown path says, and what the first search said, in 600 made-
   expect(open).toBeGreaterThan(200);
 }, 120_000);
 
+it("calls a card open from its own rows only where the whole chat does, in 600 made-up chats", () => {
+  const store = fresh();
+  const bot = store.createBot({}, { seedMessages: false });
+  const wrong: string[] = [];
+  let told = 0, open = 0;
+  for (let seed = 1; seed <= 600; seed++) {
+    const { threadId } = store.createTask(bot.id, "", false)!;
+    save(threadId, seed);
+    const [cold, whole] = [fresh(), fresh()];
+    const [rows, path] = [whole.messagesFor(threadId), whole.activePath(threadId)];
+    for (const { id } of rows.filter(isAskUserCard)) {
+      const waits = path.some((row) => row.id === id) && settledAsk(rows, id, path) === null;
+      const plain = plainlyOpen(threadId, cold.activeLeaf(threadId), id);
+      if (plain && !waits) wrong.push(`${seed} ${id}`);
+      open += Number(waits);
+      told += Number(plain);
+    }
+    expect(cold.loaded(threadId)).toBe(false);
+    store.deleteTask(bot.id, threadId);
+  }
+  expect(wrong).toEqual([]);
+  expect(told / open).toBeGreaterThan(0.8);
+}, 120_000);
+
 it("finds what the shown path says where hundreds of cards came later", () => {
   const store = fresh();
   const bot = store.createBot({}, { seedMessages: false });
@@ -171,6 +197,23 @@ it("reads a few rows for three old cards, however long the chat below them is", 
   count.rows = 0;
   expect(titles()).toEqual(["Ship it?"]);
   expect(count.rows).toBeLessThan(200);
+});
+
+it("asks the database no more for a chat another PC's rows left in hundreds of pieces", () => {
+  const store = fresh();
+  const bot = store.createBot({}, { seedMessages: false });
+  const { threadId } = store.createTask(bot.id, "", false)!;
+  const titles = Array.from({ length: 10 }, (_, i) => `Trip ${i}?`);
+  const rows = Array.from({ length: 2_000 }, (_, i): Message => ({ id: `m${i}`, at: i + 1, parentId: i ? `m${i - 1}` : null, role: "bot", kind: "text", text: "ok",
+    ...(i < titles.length && { kind: "options", card: { title: "Question", subtitle: titles[i]!, options: ["Yes", "No"], askUser: true, staysOpen: true } }) }));
+  for (let i = 100; i < rows.length - 1; i += 5) [rows[i], rows[i + 1]] = [rows[i + 1]!, rows[i]!];
+  applySyncedRows(threadId, rows, "m1999");
+  const count = countRows();
+  expect([...mdb.stretchesUp(threadId, "m1999", 1)].length).toBeGreaterThan(500);
+  const walk = count.statements;
+  count.statements = 0;
+  expect(store.otherChatCards(bot.id, bot.threadId)!.map(({ card }) => card.card!.subtitle)).toEqual(titles);
+  expect(count.statements - walk).toBeLessThan(200);
 });
 
 it.each([[["A", "B"]], [[]]])("reads no more once hundreds of cards were asked and answered since (choices: %s)", (options) => {

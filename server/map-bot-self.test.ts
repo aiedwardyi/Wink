@@ -84,6 +84,7 @@ async function open(messages: Message[], cwd?: string, task?: { cwd?: string | n
       if (end >= 0) {
         const data: MapSnapshot = JSON.parse(buffered.slice(6, end));
         buffered = buffered.slice(end + 2);
+        if (data.reading) continue;
         if (check(data)) return data;
       } else {
         const { value, done } = await reader.read();

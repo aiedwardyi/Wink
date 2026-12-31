@@ -89,7 +89,7 @@ const unescaped = (value: string) => value.replaceAll("&quot;", "\"").replaceAll
 
 export const attachmentLabels = (text: string, image = "[image]", file = (name: string) => `[file: ${name}]`) =>
   text
-    .replace(/<attached-image\s+path="[^"]*"\s*\/>/g, image)
+    .replace(/<attached-image\s+path="[^"]*"(?:\s+[a-z]+="[^"]*")*\s*\/>/g, image)
     .replace(/<attached-file\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g, (_tag, path: string, attrs: string) =>
       file(unescaped(/\sname="([^"]*)"/.exec(attrs)?.[1] ?? path.split(/[\\/]/).pop() ?? "")));
 

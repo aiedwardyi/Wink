@@ -96,7 +96,14 @@ function useSnapshot(url: string, active: boolean, project?: string | null) {
       stream = new EventSource(url);
       stream.onmessage = event => {
         try {
-          const data: MapSnapshot = keepUnchanged(snapshots.get(key)?.shown, JSON.parse(event.data));
+          const last = snapshots.get(key)?.shown;
+          const next: MapSnapshot = JSON.parse(event.data);
+          // After Wink restarts, a row stays as it last was until it is read again.
+          next.workers = next.workers.map(worker => worker.reading ? { ...last?.workers.find(({ id }) => id === worker.id) ?? worker, reading: true } : worker);
+          if (last && !last.reading && last.workers.length === next.workers.length && next.workers.every(({ id }) => last.workers.some(worker => worker.id === id))) delete next.reading;
+          // The last visit stays until the whole answer is there: a first opening fills in row by row.
+          if (next.reading && last && !last.reading) return;
+          const data = keepUnchanged(last, next);
           if (!data.error) snapshots.set(key, data);
           setSnapshot(data);
           setFailed(Boolean(data.error));
@@ -167,14 +174,17 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
   const reading = active && live;
   const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
   const [picked, setPicked] = useState<string | null>(null);
-  const helper = workers.find(worker => worker.id === picked) ?? workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined);
-  if (live && helper && helper.id !== picked) setPicked(helper.id);
+  // Until it is known who wrote last, nobody stands on top.
+  const opening = Boolean(snapshot?.reading);
+  const helper = workers.find(worker => worker.id === picked) ?? (opening ? undefined : workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined));
+  if (live && !opening && helper && helper.id !== picked) setPicked(helper.id);
+  const ready = reading && (helper ? !helper.reading : !opening);
   const [page, setPage] = useState<CodePage | null>(null);
-  const { list, here, retry: retryPrs } = usePrs(base, threadId, helper?.id ?? "", reading, page ? page === "prs" : !helper, project);
+  const { list, here, retry: retryPrs } = usePrs(base, threadId, helper?.id ?? "", ready, page ? page === "prs" : !helper, project);
   const prs = failed && !here ? null : list?.shown;
   const waiting = Boolean(list && !list.confirmed && !list.shown.failed);
   // It opens on the list when no helper works, and stays where a live answer opened it.
-  const opensList = Boolean(prs?.total && snapshot && !failed && !helper);
+  const opensList = Boolean(prs?.total && snapshot && !failed && !helper && !opening);
   if (!page && live && !waiting && opensList) setPage("prs");
   const tab = page ?? (opensList ? "prs" : "changes");
   const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
@@ -186,8 +196,8 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
   const [, repick] = useState(0);
-  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
-  const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
+  const flow = useFlow(base, helper?.git ? helper.id : "", ready);
+  const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, ready);
   const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const clashes = useMemo(() => mapClashes(workers), [workers]);
   const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
@@ -220,12 +230,23 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
   });
 
   const listing = Boolean(prs) && tab === "prs";
-  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} inert={kept ? true : undefined} data-maximized={maximized || undefined} aria-busy={(reading ? waiting : active && !failed) || undefined}>
+  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} inert={kept ? true : undefined} data-maximized={maximized || undefined} aria-busy={(reading ? waiting || opening : active && !failed) || undefined}>
     {prs && <PrSwitch total={prs.total} page={tab} onPage={setPage} slot={phone ? null : viewSlot} />}
     {list && prs && listing && <PrPage list={list} chat={{ botId, threadId, botName, phone }} onRetry={retryPrs} />}
     {(helper || !listing) && <div className="code-changes" data-kept={listing || undefined}>{body}</div>}
   </section>;
   if (!helper) {
+    if (opening && !failed) return frame(
+      <>
+        <header className="code-bar">
+          <Picker workers={workers} color={color} runs={runs} onPick={worker => setPicked(worker.id)} />
+          <Pr flow={flow} />
+          <span className="verify-watch-grow" />
+          <FilesToggle on={files} onChange={setFiles} />
+        </header>
+        <div className="code-body"><div className="code-stream"><p className="code-empty">{t("code.loading")}</p></div></div>
+      </>,
+    );
     return frame(
       <p className="code-empty">
         {failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></>
@@ -241,7 +262,7 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
     cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, file.stamp ?? helper.revision ?? helper.editedAt]].join("\0"),
     also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
   }));
-  const note = !helper.git ? t("code.notGit")
+  const note = helper.reading && !helper.git ? t("code.loading") : !helper.git ? t("code.notGit")
     : helper.error || commit?.failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={helper.error ? retry : retryCommit}>{t("code.retry")}</button></>
       : sha && !commit ? t("code.loading")
         : !shown.length ? t("code.noChanges") : null;
@@ -290,7 +311,7 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading && !listing} root={stream} onOpen={path => tap(path, sha)} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={ready && !listing} root={stream} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (
@@ -298,7 +319,7 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading && !listing} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={ready && !listing} worker={helper} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {phone && note && <p className="code-empty">{note}</p>}
@@ -411,14 +432,14 @@ function AllFiles({ url, active, worker, marks, color, nick, onOpen }: { url: st
   );
 }
 
-function Picker({ workers, helper, color, runs, onPick }: { workers: readonly MapWorker[]; helper: MapWorker; color: (id: string) => string; runs: ReadonlyMap<string, ShownRun>; onPick: (worker: MapWorker) => void }) {
+function Picker({ workers, helper, color, runs, onPick }: { workers: readonly MapWorker[]; helper?: MapWorker; color: (id: string) => string; runs: ReadonlyMap<string, ShownRun>; onPick: (worker: MapWorker) => void }) {
   const { t } = useI18n();
   const pop = usePop();
   return (
     <>
       <button ref={pop.opener} type="button" className="code-pick hover:bg-raised/50" aria-haspopup="menu" aria-expanded={pop.at ? true : undefined} title={t("code.worker")} onClick={pop.toggle}>
-        <i style={{ background: color(helper.id) }} />
-        <b>{helper.nick}</b>
+        {helper && <i style={{ background: color(helper.id) }} />}
+        <b>{helper?.nick ?? t("code.worker")}</b>
         <ChevronDown size={14} aria-hidden />
       </button>
       {pop.at && createPortal(
@@ -427,12 +448,12 @@ function Picker({ workers, helper, color, runs, onPick }: { workers: readonly Ma
             const shown = runs.get(worker.id);
             const run = shown?.run;
             return (
-          <button key={worker.id} data-list-press={worker.id} type="button" role="menuitemradio" aria-checked={worker.id === helper.id} className={cn("code-pick-row", MENU_ITEM_HOVER)} onClick={() => { pop.close(); onPick(worker); }}>
+          <button key={worker.id} data-list-press={worker.id} type="button" role="menuitemradio" aria-checked={worker.id === helper?.id} className={cn("code-pick-row", MENU_ITEM_HOVER)} onClick={() => { pop.close(); onPick(worker); }}>
                 <i style={{ background: color(worker.id) }} />
                 <b>{worker.nick}</b>
                 <span className="code-model">{run?.model && [run.model, run.effort && chipEffortLabel(run.effort, t)].filter(Boolean).join(" · ")}</span>
                 {shown && <span className={cn("code-state", WORKER_STATUS[shown.state].text)}>{t(WORKER_STATUS[shown.state].key)}</span>}
-                {worker.id === helper.id ? <Check size={14} aria-hidden /> : <span className="code-pick-none" />}
+                {worker.id === helper?.id ? <Check size={14} aria-hidden /> : <span className="code-pick-none" />}
               </button>
             );
           })}

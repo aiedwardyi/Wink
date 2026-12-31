@@ -2053,19 +2053,18 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
   });
 
-  it("an installed CLI whose --version times out is not answering, not missing", async () => {
-    process.env.SLOW_VERSION_DELAY_MS = "20000";
+  it("waits for an installed CLI that needs 12 s to answer --version", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "12000";
     try {
       instance = await CodexDriver.create({
         instanceId: "codex-slow",
         displayName: undefined,
-        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        environment: { SLOW_VERSION_DELAY_MS: "12000" },
         enabled: true,
         config: { cli: SLOW_CLI, fullAuto: false },
       });
       const snap = await instance.snapshot();
-      expect(snap).toMatchObject({ state: "unavailable", reason: "Check timed out" });
-      expect(snap.cliMissing).toBe(false);
+      expect(snap).toMatchObject({ state: "available", version: "slow-cli 9.9.9" });
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;
     }

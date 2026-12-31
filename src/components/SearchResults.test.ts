@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { applyLocale } from "@/lib/i18n";
-import { StoreProvider, useStore, type Bot } from "@/state/store";
+import { applyLocale, localeTag } from "@/lib/i18n";
+import { formatTime, StoreProvider, useStore, type Bot } from "@/state/store";
 
 import { BotAvatar } from "./Avatar";
+import { DaySeparator } from "./DaySeparator";
 import { SearchResults } from "./SearchResults";
 
 class FakeEventSource {
@@ -333,6 +334,59 @@ describe("SearchResults row", () => {
       host.remove();
     }
   });
+});
+
+async function showHit(hit: object, beside?: ReactNode) {
+  const bot = { id: "scout", threadId: "scout-thread", name: "Scout", color: "blue", messages: [] };
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [] });
+    if (path.startsWith("/api/search")) return Response.json({ hits: [{
+      threadId: bot.threadId, messageId: "m1", botId: bot.id, name: bot.name, role: "bot", kind: "text", at: Date.now(),
+      snippet: "needle here", matchStart: 0, matchLength: 6, onActivePath: true, ...hit,
+    }] });
+    return Response.json({ error: "not in this test" }, { status: 404 });
+  }));
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(StoreProvider, null, beside, createElement(SearchResults, { query: "needle", onLanded: () => {} }))));
+  await act(async () => FakeEventSource.current!.onmessage?.({
+    data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }), lastEventId: "",
+  }));
+  await vi.waitFor(() => expect(host.textContent).toContain("needle here"));
+  return { host, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
+}
+
+it.each([
+  ["today", 0, "en"], ["yesterday", 1, "en"], ["an older day", 9, "en"], ["yesterday in Korean", 1, "ko"], ["an older day in Korean", 9, "ko"],
+] as const)("names the day of a hit from %s the way the chat does", async (_when, days, locale) => {
+  applyLocale(locale);
+  const day = new Date();
+  day.setHours(9, 5, 0, 0);
+  day.setDate(day.getDate() - days);
+  const at = day.getTime();
+  const { host, unmount } = await showHit({ at }, createElement(DaySeparator, { at }));
+  try {
+    const time = formatTime(at, localeTag(locale));
+    const shown = host.querySelector("[data-search-results] button .tabular-nums")!.textContent!;
+    if (days === 0) return expect(shown).toBe(time);
+    expect(shown).not.toContain(time);
+    expect(host.querySelector("[data-day-separator]")!.textContent).toBe(`${shown} ${time}`);
+  } finally {
+    await unmount();
+  }
+});
+
+it.each([["", "Scout· Design"], ["Launch", "Scout· Design · Launch"]])("names the group of a bot's line, also in a task (%s)", async (task, named) => {
+  const { host, unmount } = await showHit({ botId: undefined, groupId: "design", name: "Design", from: "Scout", task });
+  try {
+    const time = host.querySelector("[data-search-results] button .tabular-nums")!;
+    expect(time.parentElement!.textContent).toBe(named + time.textContent);
+  } finally {
+    await unmount();
+  }
 });
 
 describe("SearchResults in Korean", () => {

@@ -312,3 +312,13 @@ describe("after Skip for now with nothing installed", () => {
     expect(document.activeElement?.matches(installer)).toBe(true);
   });
 });
+
+it("closes the first sheet as it stood: no Cancel, Start chatting keeps its width", async () => {
+  await answer(ready);
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  const buttons = () => [...document.querySelector("#create-bot-name")!.closest("form")!.querySelectorAll("button")].map((button) => button.textContent);
+  const before = buttons();
+  await act(async () => store.dispatch!({ type: "botAdded", bot: { id: "nova", threadId: "thread-nova", name: "Nova", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model: "sonnet", mode: "pinned" } }, focusComposer: true }));
+  expect(document.querySelector("[data-closing] #create-bot-name")).not.toBeNull();
+  expect(buttons()).toEqual(before);
+});

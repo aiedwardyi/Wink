@@ -711,7 +711,7 @@ it("the sidebar button for Wink's ready update reopens the restart card", async 
   expect(host.textContent).not.toContain("is ready");
   const pill = host.querySelector<HTMLButtonElement>("[data-update-pill]")!;
   expect(pill.dataset.updatePill).toBe("wink");
-  expect(pill.title).toBe("Restart to update Wink to 1.0.347");
+  expect(pill.title).toBe("Update Wink to 1.0.347");
   expect(pill.querySelector(".lucide-refresh-cw")).not.toBeNull();
   await click(pill);
   expect(host.textContent).toContain("Wink 1.0.347 is ready");

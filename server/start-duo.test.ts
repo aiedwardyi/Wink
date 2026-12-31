@@ -9,24 +9,36 @@ import { roomResponders } from "../shared/room-routing.ts";
 import { createGroupRoutes, duoNote } from "./group-routes.ts";
 import { Store, type GroupRecord } from "./store.ts";
 
-it("creates one Scout and one group across overlapping requests, renames and a restart", async () => {
-  const selection = { instanceId: "test", model: "small", effort: "high" as const };
+const selection = { instanceId: "test", model: "small", effort: "high" as const };
+const startIn = async (store: Store, botId: string, locale: "en" | "ko") => {
+  const routes = createGroupRoutes({
+    store, checkedMemberIds: () => ({ ok: true, memberIds: [botId] }),
+    publicGroupState: (group: GroupRecord) => group,
+    groupWithThread: async (group: GroupRecord) => group,
+    checkedGroupResponder: () => ({ kind: "everyone" }),
+  } as unknown as Parameters<typeof createGroupRoutes>[0]);
+  const data = { name: "Bot duo", memberIds: [botId], duo: true, locale, setup: { bulletin: "", defaultResponder: { kind: "everyone" } } };
+  const res = { writeHead: vi.fn(), end: vi.fn() };
+  await routes.create(Readable.from([JSON.stringify(data)]) as unknown as IncomingMessage, res as unknown as ServerResponse);
+  return JSON.parse(res.end.mock.calls[0][0]);
+};
+
+it.each([["en", "Lyra"], ["ko", "라이라"]] as const)("brings in the bot the start page names, %s", async (locale, name) => {
+  const store = new Store(() => selection);
+  const bot = store.createBot({ name: "Milo", modelSelection: selection });
+  const { group, scout } = await startIn(store, bot.id, locale);
+  expect(scout).toBe(name);
+  expect(duoNote(group, group.threadId, duoLine(locale, bot.name, scout), store)).toContain(`${name} goes first.`);
+  expect(duoNote(group, group.threadId, duoLine(locale, bot.name, scout), store)).not.toContain("Scout");
+});
+
+it("creates one player and one group across overlapping requests, renames and a restart", async () => {
   let store = new Store(() => selection);
   const bot = store.createBot({ name: "Milo", modelSelection: selection });
-  store.createBot({ name: "Scout" });
-  store.createBot({ name: "scout 2" });
-  const start = async () => {
-    const routes = createGroupRoutes({
-      store, checkedMemberIds: () => ({ ok: true, memberIds: [bot.id] }),
-      publicGroupState: (group: GroupRecord) => group,
-      groupWithThread: async (group: GroupRecord) => group,
-      checkedGroupResponder: () => ({ kind: "everyone" }),
-    } as unknown as Parameters<typeof createGroupRoutes>[0]);
-    const data = { name: "Bot duo", memberIds: [bot.id], duo: true, locale: "ko", setup: { bulletin: "", defaultResponder: { kind: "everyone" } } };
-    const res = { writeHead: vi.fn(), end: vi.fn() };
-    await routes.create(Readable.from([JSON.stringify(data)]) as unknown as IncomingMessage, res as unknown as ServerResponse);
-    return JSON.parse(res.end.mock.calls[0][0]);
-  };
+  store.createBot({ name: "라이라" });
+  store.createBot({ name: "라이라 2" });
+  const bots = store.bots.length;
+  const start = () => startIn(store, bot.id, "ko");
   const pair = await Promise.all([start(), start()]);
   expect(pair[1].scout).toBe(pair[0].scout);
   expect(pair[1].game).toBe(pair[0].game);
@@ -35,7 +47,7 @@ it("creates one Scout and one group across overlapping requests, renames and a r
   const first = pair.find((result) => result.scout);
   const group = first.group;
   const scout = store.bot(group.memberIds[1])!;
-  expect(scout.name).toBe("Scout 3");
+  expect(scout.name).toBe("라이라 3");
   expect(scout.modelSelection).toEqual(selection);
   expect(group.memberIds).toEqual([bot.id, scout.id]);
   expect(group.setupCompletedAt).toBeTruthy();
@@ -63,6 +75,6 @@ it("creates one Scout and one group across overlapping requests, renames and a r
   expect(again.scout).toBeUndefined();
   expect(again.sendId).toBeUndefined();
   expect(readFileSync(first.game, "utf8")).toBe("improved");
-  expect(store.groups).toHaveLength(1);
-  expect(store.bots).toHaveLength(4);
+  expect(store.groups.filter((each) => each.duo?.lead === bot.id)).toHaveLength(1);
+  expect(store.bots).toHaveLength(bots + 1);
 });

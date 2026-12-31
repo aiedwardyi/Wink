@@ -93,6 +93,20 @@ describe("ComposerAttachments upload chip", () => {
 });
 
 describe("ComposerAttachments media previews", () => {
+  it("opens a picture in the box under its own file name", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(ComposerAttachments, {
+      items: [{ kind: "image", id: "i1", name: "shop.png", path: "C:\\data\\attachments\\5d09c0d0-2844-43b0-982e-88305df70570.png", size: 3, mime: "image/png" }],
+      onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, onNotice: () => {},
+    })));
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Preview shop.png"]')!.click());
+    expect(document.querySelector("[data-media-viewer]")!.getAttribute("aria-label")).toBe("Preview shop.png");
+    expect(document.querySelector("[data-viewer-download]")!.getAttribute("aria-label")).toBe("Download shop.png");
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
   it("names the picture preview in Korean", () => {
     persistPreference("ko");
     try {

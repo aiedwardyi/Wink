@@ -136,18 +136,18 @@ it("opens a picture by its own row", async () => {
 
 type Click = (routes: ReturnType<typeof botRoutes>, res: ServerResponse, botId: string, store: Store) => unknown;
 
-it.each<[string, Click, number?]>([
+it.each<[string, Click, number?, boolean?]>([
   ["a version", (routes, res, botId) => routes.activeBranch(post({ messageId: "old" }), res, ["", botId] as RegExpMatchArray)],
-  ["a card", (routes, res, botId) => routes.patchCard(post({ dismissed: true }), res, ["", botId, "m6"] as RegExpMatchArray)],
+  ["a card", (routes, res, botId) => routes.patchCard(post({ dismissed: true }), res, ["", botId, "m6"] as RegExpMatchArray), 200, false],
   ["an edited line", (routes, res, botId) => routes.edit(post({ text: "again" }), res, ["", botId, "m7"] as RegExpMatchArray), 202],
-])("a click on %s reads a long chat off the serving thread", async (_, click, status = 200) => {
+])("a click on %s reads a long chat off the serving thread", async (_, click, status = 200, loads = true) => {
   const { store, botId, threadId } = longChat(3_000);
   const { answer, res } = response();
   const count = countRows();
   await click(botRoutes(store), res, botId, store);
   expect(answer.status).toBe(status);
   expect(count.rows).toBeLessThan(50);
-  expect(store.loaded(threadId)).toBe(true);
+  expect(store.loaded(threadId)).toBe(loads);
 });
 
 it.each(["open", "switch", "rename"])("%s reads only the opening page and leaves the chat cold", async (action) => {

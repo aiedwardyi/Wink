@@ -1,12 +1,13 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
-import { accountReady } from "./accounts";
+import { accountReady, needsSignIn, signInAs, usageAccount } from "./accounts";
 import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { isRetiredEngineKind, needsPaidPlan, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { CODEX_ASTRA, currentModel, currentPinnedModel, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 export type PickerCell = { label: string; options: ModelOption[]; offList?: boolean };
-export type PickerRow = { instance: InstanceInfo; label: string; cells: PickerCell[] };
+/** `signIn` is what Sign In on this row signs in. */
+export type PickerRow = { instance: InstanceInfo; signIn: InstanceInfo; label: string; cells: PickerCell[] };
 
 const ENGINES = [
   ["claudeAgent", "Anthropic"],
@@ -40,14 +41,19 @@ export function baseInstances(instances: InstanceInfo[]): InstanceInfo[] {
 
 export function pickerInstances(instances: InstanceInfo[]): InstanceInfo[] {
   return baseInstances(instances)
-    .map((instance) => instance.pickerSnapshot ? { ...instance, snapshot: instance.pickerSnapshot, models: instance.pickerModels ?? instance.models } : instance);
+    .map((instance) => instance.pickerSnapshot ? { ...instance, snapshot: instance.pickerSnapshot, models: instance.pickerModels ?? instance.models, accountState: usageAccount(instances, instance.instanceId)?.accountState } : instance);
 }
+
+/** The server calls a Main account it can't use unavailable, also when it is only signed out. */
+const signedOutMain = (accounts: InstanceInfo[], { instanceId, snapshot, models }: InstanceInfo, model: string) => snapshot.state === "unavailable" &&
+  !models.options.some((option) => option.custom && option.id === model) &&
+  needsSignIn(usageAccount(accounts, instanceId), accounts.find((row) => row.instanceId === instanceId));
 
 export function pickerRows(instances: InstanceInfo[], current: ModelSelection, preview = current): PickerRow[] {
   const accounts = instances;
   instances = pickerInstances(accounts).map(instance => needsPaidPlan(instance.snapshot) &&
     accounts.some(row => row.accountOf === instance.instanceId && row.loginState !== "pending" && accountReady(row))
-    ? { ...instance, snapshot: { ...instance.snapshot, reason: undefined } } : instance);
+    ? { ...instance, snapshot: { ...instance.snapshot, reason: undefined } } : signedOutMain(accounts, instance, preview.model) ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
   const ordered: Array<{ instance: InstanceInfo; label: string }> = ENGINES.flatMap(([kind, label]) => instances
     .filter((instance) => instance.driverKind === kind)
     .map((instance) => ({ instance, label })));
@@ -107,7 +113,7 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
       const options = variants.some((model) => model.id === selection.model) ? variants : [option];
       cells.push({ label: option.label, options, offList: true });
     }
-    return { instance, label, cells };
+    return { instance, signIn: signInAs(accounts, instance), label, cells };
   });
 }
 

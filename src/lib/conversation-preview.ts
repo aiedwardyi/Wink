@@ -5,7 +5,7 @@
 import { isOnboardingCard, shouldHideOnboardingCard } from "@/components/OptionCard";
 import { activityVisibleInChat, localizeServerLine } from "@/lib/activity-runs";
 import { attachedFilePreview, linkWords } from "@/lib/composer-attachments";
-import { t, type Translate } from "@/lib/i18n";
+import { activeLocale, t, type Translate } from "@/lib/i18n";
 import { notePreview } from "@/lib/pane-note";
 import { cardOutcome } from "@/lib/routine-card";
 import { isLateNote, isShownMessage } from "@/lib/shown-message";
@@ -13,7 +13,7 @@ import { previewMessages, type Bot, type Group } from "@/state/store";
 import { parsePaneNote } from "../../shared/pane-note";
 import { visitorName } from "../../shared/visitors";
 
-export type PreviewBot = Pick<Bot, "activity" | "busy" | "messages" | "activeLeafId">;
+export type PreviewBot = Pick<Bot, "activity" | "busy" | "messages" | "activeLeafId"> & { name?: string };
 
 /** A seeded quiz nobody answered: nothing to show. Choosing sets answered. */
 function isIgnoredOnboardingCard(message: PreviewBot["messages"][number]): boolean {
@@ -30,13 +30,13 @@ export function transcriptIdleAfterOnboarding(messages: PreviewBot["messages"]):
 const withoutBoldMarks = (text: string) =>
   text.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1").replace(/(?<![\p{L}\p{N}_])__(?=[^\s_])(.+?)(?<=[^\s_])__(?![\p{L}\p{N}_])/gu, "$1");
 
-function messagePreview(last: PreviewBot["messages"][number], translate: Translate, showToolCalls: boolean): string {
+function messagePreview(last: PreviewBot["messages"][number], translate: Translate, showToolCalls: boolean, name = last.from?.name): string {
   if (!isShownMessage(last)) return "";
   if (last.kind === "options" && last.card) {
     if (shouldHideOnboardingCard(last)) return last.card.answered || "";
     const outcome = last.card.requestId && last.card.tool ? cardOutcome(last.card) : null;
     if (outcome) return translate(outcome.said);
-    return last.card.title;
+    return activeLocale() === "en" || !name || last.card.tool ? last.card.title : translate("ask.asks", { name });
   }
   if (last.kind === "activity" && last.tool) return activityVisibleInChat(last, showToolCalls) ? localizeServerLine(last.tool.name, translate) : "";
   if (last.kind === "screen") return showToolCalls ? translate("chrome.screenFrame") : "";
@@ -56,7 +56,7 @@ export function conversationPreview(
   if (bot.busy) return translate("chrome.working");
   const visible = previewMessages(bot);
   for (let i = visible.length - 1; i >= 0; i--) {
-    const text = messagePreview(visible[i], translate, showToolCalls);
+    const text = messagePreview(visible[i], translate, showToolCalls, bot.name);
     if (text && !isLateNote(visible, i)) return text;
   }
   return "";

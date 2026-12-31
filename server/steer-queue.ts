@@ -559,8 +559,9 @@ function oldFileBlocks(store: SteerStore, threadId: string): boolean {
 function dropSettledCards(store: Pick<SteerStore, "messagesFor" | "activePath" | "activePathBack">, key: string, entry: QueueEntry) {
   const items = entry.items.filter(item => {
     if (isRoomItem(item) || !item.answersCard) return true;
-    const rows = store.activePathBack?.(entry.threadId) ?? store.activePath?.(entry.threadId) ?? store.messagesFor(entry.threadId);
+    const rows = store.activePathBack?.(entry.threadId, { paneNotesDeliveredId: item.answersCard }) ?? store.activePath?.(entry.threadId).toReversed() ?? store.messagesFor(entry.threadId).toReversed();
     for (const row of rows) {
+      if (row.id === item.answersCard) break;
       if (row.id === item.rowId || row.answersCard !== item.answersCard || !answersQuestion(row) || showsQueued(row, item.messageId)) continue;
       item.releaseCard?.(item);
       return false;
@@ -588,7 +589,7 @@ function trackQueuedCard(store: CardStore, threadId: string, item: SteerItem) {
     if (!card) return;
     saveField(() => ownsAnswer(held, card.answered), true).settle(() => {
       let linked: Message | undefined;
-      for (const row of store.activePathBack(threadId)) {
+      for (const row of store.activePathBack(threadId, { paneNotesDeliveredId: id })) {
         if (row.id === id) break;
         if (row.id !== held.rowId && row.answersCard === id && answersQuestion(row)) linked = row;
       }

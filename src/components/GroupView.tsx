@@ -50,6 +50,7 @@ import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { isAskUserCard, needsYou, openRequests, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
+import { shortcutLetter } from "@/lib/shortcuts";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupPresenceResponder, groupResponseHint } from "@/lib/group-routing";
 import { mainRows, mainSpeakerId, worksInGroup } from "@/lib/group-speakers";
@@ -74,7 +75,7 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { rosterLabels, shownWorkers, workerRuns } from "@/lib/worker-runs";
+import { openPanes, rosterLabels, shownWorkers, workerRuns } from "@/lib/worker-runs";
 import { heldWorkerRuns, paneWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
@@ -144,6 +145,10 @@ import {
 } from "@/lib/transcript-window";
 import { useReplyDraft } from "@/lib/drafts";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
+import { lazyView } from "@/lib/stale-build";
+import { useStartFlow } from "@/lib/start-flow";
+
+const StartBar = lazyView(() => import("./StartBar"));
 
 /** One activity row in a room: the 1:1 rows, plus the room's folder fix and a still comm avatar. */
 export function RoomToolChip({
@@ -655,7 +660,7 @@ export const Transcript = memo(function Transcript({
                   {user ? (
                     <>
                       {attachedImages && attachedImages.images.length > 0 && (
-                        <AttachedImageGallery paths={attachedImages.images} />
+                        <AttachedImageGallery sent={attachedImages} />
                       )}
                       {roomBase && m.roomFiles && <AttachedImageGallery pictures={roomPictures(roomBase, m.roomFiles)} className={cn(!mine && "justify-start")} />}
                       <div className={cn(folded && USER_FOLD_CLASS)}>
@@ -1197,7 +1202,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   useEffect(() => {
     const onFind = (event: KeyboardEvent) => {
       if (preview || (phone && hidden)) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutLetter(event, "find")) {
         if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
         event.preventDefault();
         find.openFind();
@@ -1275,6 +1280,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return hosted ? { messages: withAcceptedMessages(group.messages, sends), streamBefore: undefined } : roomSendOrder(group.messages, sends, turn.replyTurnId);
   }, [hosted, group.messages, accepted, turn.replyTurnId]);
   const messages = ordered.messages;
+  const startFlow = useStartFlow(group.threadId);
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, stored, null, state.olderPatches[group.threadId], state.snapshots + state.pagesAhead, state.focusMessage);
   const older = state.olderPatches[group.threadId];
@@ -1287,13 +1293,16 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   }, [jump.messages, shown, messages]);
   const panes = state.terminalThreads?.[group.threadId];
   const panesKnown = Boolean(state.terminalThreads && !state.terminalThreadsPartial);
-  const livePanes = useMemo(() => panesKnown ? new Set(panes?.map(pane => pane.sessionId)) : null, [panesKnown, panes]);
+  const runs = useMemo(() => paneWorkerRuns(group.messages, group), [group.messages, group.pageHead, group.workerPermissions]);
+  const listedIds = useMemo(() => panesKnown ? new Set(panes?.map(pane => pane.sessionId)) : null, [panesKnown, panes]);
+  const rowRuns = useMemo(() => jump.messages ? workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]) : group.pageHead ? heldWorkerRuns(group.messages, group.workerPermissions) : runs, [group.messages, jump.messages, group.pageHead, group.workerPermissions, runs]);
+  const livePanes = useMemo(() => listedIds && openPanes(listedIds, rowRuns === runs ? runs : [...runs, ...rowRuns]), [listedIds, runs, rowRuns]);
   const paneLabels = useMemo(() => rosterLabels(panes), [panes]);
   const workers = useMemo(() => shownWorkers(heldWorkerRuns(group.messages, group.workerPermissions), livePanes), [group.messages, group.workerPermissions, livePanes]);
-  const headerWorkers = useMemo(() => group.pageHead ? shownWorkers(paneWorkerRuns(group.messages, group), livePanes) : workers, [group.messages, group.pageHead, group.workerPermissions, livePanes, workers]);
+  const headerWorkers = useMemo(() => group.pageHead ? shownWorkers(runs, livePanes) : workers, [group.pageHead, runs, livePanes, workers]);
   const picture = roomPictureUrl(groupPictureBase(group), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
-  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]), livePanes) : workers, [group.messages, jump.messages, workers, group.workerPermissions, livePanes]);
+  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(rowRuns, livePanes) : workers, [jump.messages, rowRuns, workers, livePanes]);
   const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
     terminal: flatTools, workers: runs, renders: (message) => messageVisible(message, showToolCalls, showActivities),
   }), [flatTools, showToolCalls, showActivities]);
@@ -1946,6 +1955,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             />
           )}
           {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
+          {startFlow?.bot && !preview && <StartBar threadId={group.threadId} flow={startFlow} botId={startFlow.bot} rows={messages} works={waiting} />}
           <Composer
             key={group.threadId}
             group={group}

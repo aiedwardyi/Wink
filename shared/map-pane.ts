@@ -23,11 +23,15 @@ export interface MapWorker {
   files: MapFile[];
   more?: number;
   error?: boolean;
+  /** Its folder is still being read for the first time: only the name is known. */
+  reading?: boolean;
 }
 
 export interface MapSnapshot {
   workers: MapWorker[];
   error?: boolean;
+  /** Code just opened and who wrote last is not known yet. */
+  reading?: boolean;
   folder?: string;
 }
 

@@ -53,12 +53,12 @@ function Thumbnail({ image, onPreview }: { image: PreviewImage; onPreview: (open
   );
 }
 
-export function AttachedImageGallery({ paths, pictures, className }: { paths?: string[]; pictures?: PreviewImage[]; className?: string }) {
+export function AttachedImageGallery({ sent, pictures, className }: { sent?: { images: string[]; names: Record<string, string> }; pictures?: PreviewImage[]; className?: string }) {
   const viewer = useMediaViewer();
-  const images = useMemo(() => pictures ?? (paths ?? []).flatMap((path) => {
-    const image = previewImage(path);
+  const images = useMemo(() => pictures ?? (sent?.images ?? []).flatMap((path) => {
+    const image = previewImage(path, sent?.names[path]);
     return image ? [image] : [];
-  }), [paths, pictures]);
+  }), [sent, pictures]);
   const [selected, setSelected] = useState<PreviewImage | null>(null);
   const preview = usePresence(selected);
   if (images.length === 0) return null;

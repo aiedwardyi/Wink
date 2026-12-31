@@ -294,6 +294,42 @@ describe.skipIf(!process.env.PLAYWRIGHT)("the question card in a real layout", {
     await page.close();
   });
 
+  it("held halfway down lies over all it covers in every theme, and the chat comes down with it and goes back", async () => {
+    const page = await open(392);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.evaluate(() => window.stampSkin("github-dimmed"));
+    const look = () => page.evaluate(() => {
+      const card = document.querySelector("[data-pending-question]:has([data-question-body])");
+      const box = card.getBoundingClientRect();
+      const over = [];
+      for (let y = box.top + 10; y < Math.min(box.bottom, innerHeight) - 4; y += 9) for (let x = box.left + 16; x < box.right - 16; x += 23) if (!card.contains(document.elementFromPoint(x, y))) over.push([x, y]);
+      const gap = Math.round(box.top - document.querySelector("[data-orbit-transcript]").getBoundingClientRect().bottom);
+      return { top: Math.round(box.top), gap, over: over.length };
+    });
+    await page.evaluate(still);
+    const rest = await look();
+    expect(rest.over).toBe(0);
+    const cdp = await page.context().newCDPSession(page);
+    const finger = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 190, y }] });
+    const by = Math.round((await page.locator("[data-pending-question]").last().boundingBox()).height / 2);
+    await finger("touchStart", rest.top + 20);
+    for (let step = 1; step <= 6; step++) await finger("touchMove", rest.top + 20 + by * step / 6);
+    await page.evaluate(still);
+    expect(await look()).toEqual({ ...rest, top: rest.top + by });
+    expect(await page.evaluate(() => {
+      const card = document.querySelector("[data-pending-question]:has([data-question-body])");
+      const clear = window.skins.filter((skin) => { window.stampSkin(skin); return !/^rgb\(/.test(getComputedStyle(card).backgroundColor); });
+      window.stampSkin("github-dimmed");
+      return clear;
+    })).toEqual([]);
+    for (let step = 5; step >= 0; step--) await finger("touchMove", rest.top + 20 + by * step / 6);
+    await finger("touchEnd");
+    await page.waitForFunction(() => !document.querySelector("[data-sheet-moving]"));
+    await page.evaluate(still);
+    expect(await look()).toEqual(rest);
+    await page.close();
+  });
+
   const pages = [[360, 320], [360, 400], [392, 436], [1440, 760]].flatMap(([width, height]) => ["en", "ko"].flatMap((locale) => [1, 3].map((windows) => [width, height, locale, windows])));
   it.each(pages)("at %i x %i in %s with %i usage windows keeps the bar, the question, the pictures, the text and Send apart and in sight", async (width, height, locale, windows) => {
     const page = await open(width, undefined, { locale, windows });

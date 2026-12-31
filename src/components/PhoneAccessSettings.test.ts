@@ -371,7 +371,7 @@ describe("PhoneAccessSettings", () => {
   });
 
   it.each(["phone", "friend"])("offers Devices in chat when %s cannot connect", async (kind) => {
-    const starter = { kind, ready: vi.fn(), close: vi.fn() };
+    const starter = { kind, ready: vi.fn(), left: () => false, close: vi.fn() };
     const onNoRelay = vi.fn();
     serve({ "GET /api/phone-relay/status": () => status({ enabled: false, configured: false, available: false, state: "off" }) });
     const { root } = await renderView({ starter, onNoRelay });
@@ -381,9 +381,44 @@ describe("PhoneAccessSettings", () => {
     await act(async () => root.unmount());
   });
 
+  it.each([["phone", "signed-in"], ["friend", "signed-in"], ["phone", "signed-out"], ["friend", "signed-out"]])("turns on for %s at once on a %s PC, and only Google asks", async (kind, state) => {
+    const starter = { kind, ready: vi.fn(), left: () => false, close: vi.fn(), waiting: () => null };
+    const order: string[] = [];
+    let google = state;
+    vi.stubGlobal("ogb", { platform: "win32", googleAccount: { signIn: async () => { order.push("google"); google = "signed-in"; return { ok: true }; }, finish: async () => {} } });
+    let relay = status({ enabled: false, state: "off" });
+    serve({
+      "GET /api/phone-relay/status": () => relay,
+      "GET /api/google-account": () => ({ state: google }),
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "PUT /api/phone-relay": () => { order.push("on"); return relay = status(); },
+    });
+    const { root } = await renderView({ starter });
+    await vi.waitFor(() => expect(starter.ready).toHaveBeenCalled());
+    expect(order).toEqual(state === "signed-out" ? ["google", "on"] : ["on"]);
+    expect(starter.close).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+  });
+
+  it("opens no login for a start card that was left before the account was read", async () => {
+    const signIn = vi.fn();
+    vi.stubGlobal("ogb", { platform: "win32", googleAccount: { signIn, cancel: vi.fn(), finish: vi.fn() } });
+    let read: (google: object) => void = () => {};
+    const account = new Promise<object>((resolve) => { read = resolve; });
+    serve({
+      "GET /api/phone-relay/status": () => status({ enabled: false, state: "off" }),
+      "GET /api/google-account": () => account,
+      "GET /api/phone/devices": () => ({ phones: [] }),
+    });
+    const { root } = await renderView({ starter: { ready: vi.fn(), left: () => false, close: vi.fn(), waiting: () => null } });
+    await act(async () => root.unmount());
+    await act(async () => read({ state: "signed-out" }));
+    expect(signIn).not.toHaveBeenCalled();
+  });
+
   it.each(["phone", "friend"])("releases %s on a failed connection and waits through the first connection", async (kind) => {
     vi.useFakeTimers();
-    const starter = { kind, ready: vi.fn(), close: vi.fn() };
+    const starter = { kind, ready: vi.fn(), left: () => false, close: vi.fn() };
     let relay = status({ state: "reconnecting" });
     serve({ "GET /api/phone-relay/status": () => relay });
     const { root } = await renderView({ starter });

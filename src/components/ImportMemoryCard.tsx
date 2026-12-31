@@ -65,6 +65,20 @@ let dismissals = 0;
 type StartOffer = "show" | "closed" | "here";
 let startOffered: boolean | null = null;
 const closedThreads = new Set<string>();
+// Heard without an empty chat on screen too: the next one paints from startOffered.
+if (typeof window !== "undefined") window.addEventListener("orbit:start-card-closed", () => { startOffered = false; });
+
+function take(body: { startCard?: StartOffer; sources?: unknown[]; declined?: boolean } | undefined, dismissed = false) {
+  startOffered = !dismissed && body?.startCard === "show";
+  offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
+  return startOffered;
+}
+/** Whether the first chat will greet, asked while there is none yet: that chat then opens with its start page standing. */
+export async function askStartOffer(signal: AbortSignal) {
+  const asked = dismissals;
+  const body = await api("/api/about-you", { signal });
+  return dismissals === asked && take(body);
+}
 
 export type ImportOffer = { offer: boolean | null; start: boolean; close: () => void; dismiss: () => void };
 
@@ -91,12 +105,9 @@ export function useImportOffer(botId: string, threadId: string, fresh: boolean):
       if (document.hidden) return;
       void api(`/api/about-you?bot=${encodeURIComponent(botId)}`).then((body) => {
         if (gone || dismissals !== asked) return;
-        const card: StartOffer | undefined = body?.startCard;
-        startOffered = !dismissed && card === "show";
-        if (card === "here") closedThreads.add(threadId);
-        setStart(startOffered);
+        setStart(take(body, dismissed));
+        if (body?.startCard === "here") closedThreads.add(threadId);
         setClosed(closedThreads.has(threadId));
-        offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
         if (body?.imported === true) ownImport.add(botId);
         setOffer(chatDrafts.has(botId) || (offered && !ownImport.has(botId)));
       }).catch(() => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { engineBadge, installCommandFor, needsCli, needsSignIn, openInstallTerminalOrCopy, setupErrorAction } from "./EngineSetup";
+import { engineBadge, installCommandFor, needsCli, openInstallTerminalOrCopy, setupErrorAction } from "./EngineSetup";
+import { needsSignIn } from "@/lib/accounts";
 import type { InstanceInfo } from "@/state/store";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

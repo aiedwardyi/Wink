@@ -105,7 +105,7 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
   const preparedTurn = vi.fn();
   const observe = vi.fn();
   const reload = vi.fn(async () => {});
-  const startup = vi.fn(async () => {});
+  const startup = vi.fn(async (..._args: unknown[]) => {});
   const starting = vi.fn(() => false);
   const broadcast = vi.fn();
   const preparingSends = new Map<string, string>();
@@ -132,7 +132,7 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
     roomTaskThreads: () => new Set(), joinedRoomThreads: new Set(), turnAudience, roomBotIds: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
     holdOtherNotes, webhookWork, randomUUID, profileSyncSettings: { deviceId: "home" }, threadSyncV2: { letIn }, privateChat: { queuedSends: () => queued }, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
-    engineReady: () => startup(), isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
+    engineReady: (...args: unknown[]) => startup(...args), isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
     summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
   });
   await registry.load({ codex: { driver: "codex" } });
@@ -307,6 +307,77 @@ describe("a send's receipt", () => {
       expect(stored).not.toHaveBeenCalled();
       expect(f.store.messagesFor(f.threadId)).toEqual([]);
       expect(f.shownBusy()).toEqual([]);
+    } finally {
+      await f.dispose();
+    }
+  });
+});
+
+describe("a press on Resume", () => {
+  async function pressed(options = {}) {
+    const f = await fixture(alternate);
+    const gate = deferred<void>();
+    f.starting.mockReturnValue(true);
+    f.startup.mockImplementation(() => gate.promise);
+    const started = f.wake({ resumed: true, ...options });
+    await vi.waitFor(() => expect(f.startup).toHaveBeenCalled());
+    return { ...f, gate, started };
+  }
+
+  it("shows the bot at work before its turn is prepared", async () => {
+    const f = await pressed();
+    try {
+      expect(f.preparedTurn).not.toHaveBeenCalled();
+      expect(f.shownBusy()).toEqual([true]);
+      f.gate.resolve();
+      expect((await f.started).cancelled).toBeFalsy();
+      expect(f.preparedTurn).toHaveBeenCalledOnce();
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it.each([[true, true], [undefined, false]])("waits for its own bot's engine only when pressed: %s", async (resumed, own) => {
+    const f = await pressed({ resumed });
+    try {
+      expect(f.startup.mock.calls.at(-1)).toEqual([expect.objectContaining({ id: f.bot.id }), f.threadId, own]);
+      f.gate.resolve();
+      await f.started;
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it("gives the card back with the reason when the start fails", async () => {
+    const f = await pressed();
+    try {
+      f.gate.reject(new Error("no engine"));
+      await expect(f.started).rejects.toThrow("no engine");
+      expect(f.shownBusy()).toEqual([true, false]);
+      expect(f.turnStartClaims.size).toBe(0);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it("ends the working mark when Stop comes first", async () => {
+    const f = await pressed();
+    try {
+      f.stop();
+      f.gate.resolve();
+      expect((await f.started).cancelled).toBe(true);
+      expect(f.shownBusy()).toEqual([true, false]);
+    } finally {
+      await f.dispose();
+    }
+  });
+
+  it("is the only wake that shows before its turn", async () => {
+    const f = await pressed({ resumed: undefined });
+    try {
+      expect(f.shownBusy()).toEqual([]);
+      f.gate.resolve();
+      await f.started;
     } finally {
       await f.dispose();
     }

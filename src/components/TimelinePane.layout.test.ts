@@ -47,7 +47,7 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
       if (path === "/") return route.fulfill({ contentType: "text/html", body: `<!doctype html><meta name="viewport" content="width=device-width">
         <style>* { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; } body { font: 12px/1.5 sans-serif; }
         .verify-watch-frame { display: flex; flex-direction: column; width: ${frameWidth}px; height: 844px; } ${css}</style><main></main>` });
-      if (path.endsWith("/decisions.md")) return route.fulfill({ json: { entries } });
+      if (path.includes("/decisions.md")) return route.fulfill({ json: { entries } });
       if (path.endsWith("/linked-file")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="240"/>' });
       return route.abort();
     });

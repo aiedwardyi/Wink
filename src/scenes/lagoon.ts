@@ -274,5 +274,5 @@ function create(api: SceneApi) {
   } satisfies ReturnType<ChatSceneModule["create"]>;
 }
 
-const lagoon: ChatSceneModule = { pauseOnBlur: false, create };
+const lagoon: ChatSceneModule = { pauseOnBlur: false, shaders: [VERT, FRAG], create };
 export default lagoon;

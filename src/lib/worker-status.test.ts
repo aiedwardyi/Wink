@@ -40,6 +40,15 @@ it("counts an unmatched live pane in the active badge", () => {
   expect(sidebarWorkerStatus([], open(), t)).toBe("");
 });
 
+it("stops counting a helper whose launch row says it closed, until the pane opens again", () => {
+  const start = (id: string, at: number, open: boolean): Message => ({ ...launch(id, at, "REVIEW", "aaaaaaaa"), workerActivity: { state: open ? "working" : "ended", at, open } });
+  const panes = open(["aaaaaaaa-1", "REVIEW"]);
+  const next: Message = { ...launch("next", 1, "BUILD", "bbbbbbbb"), workerActivity: { state: "working", at: 1, open: true } };
+  expect(sidebarWorkerStatus([start("old", 1, false)], panes, t)).toBe("");
+  expect(sidebarWorkerStatus([start("old", 1, false), next], open(["aaaaaaaa-1", "REVIEW"], ["bbbbbbbb-1", "BUILD"]), t)).toBe("1 worker");
+  expect(sidebarWorkerStatus([start("old", 1, false), start("again", 2, true)], panes, t)).toBe("1 worker");
+});
+
 it("counts a reported helper while its turn goes on", () => {
   const start = (state: "working" | "ended", recorded = true): Message => ({ ...launch("start", 1, "REVIEW", "aaaaaaaa"), workerActivity: { state, at: 2, recorded } });
   const report = done("done", 3, "aaaaaaaa");

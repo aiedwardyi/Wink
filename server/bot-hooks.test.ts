@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import * as fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ATTACHMENTS_DIR } from "./attachments.ts";
@@ -14,6 +15,8 @@ import { createInternalRoutes } from "./internal-routes.ts";
 import type { BotRecord, Store } from "./store.ts";
 import { workspaceDir } from "./workspace.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { turnRegistry } from "./turn-registry.ts";
+import type { CommsSource } from "./webhook-sessions.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -163,6 +166,59 @@ describe("a bot's picture in a team room", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("a picture from any folder", () => {
+  const elsewhere = fileURLToPath(new URL("../build/icon.iconset/icon_16x16.png", import.meta.url));
+  type Turn = Parameters<typeof turnRegistry.start>[1];
+  const shows = async ({ turn, source, joined, deps }: { turn?: Partial<Turn>; source?: Partial<CommsSource>; joined?: () => void; deps?: object } = {}, picture = elsewhere) => {
+    const route = createInternalRoutes({
+      readOnlyTurn: () => false,
+      ownersChat: () => true,
+      cfg: {}, store,
+      connectorThread: () => ({}),
+      resolveCommsCaller: () => ({ botId: bot.id, threadId: bot.threadId, scope: { role: "owner" }, ...source }),
+      ...deps,
+    } as unknown as Parameters<typeof createInternalRoutes>[0]).showImage;
+    turnRegistry.start("run", { botId: bot.id, threadId: bot.threadId, owner: "user", depth: 0, ...turn });
+    try {
+      joined?.();
+      return (await call(route, { fromBotId: bot.id, fromThreadId: bot.threadId, path: picture })).status;
+    } finally {
+      turnRegistry.settle("run");
+    }
+  };
+
+  it.each<[string, Parameters<typeof shows>[0]]>([
+    ["the owner typed", { turn: { asOwner: true } }],
+    ["a helper's note joined", { turn: { asOwner: true }, joined: () => turnRegistry.dropOwner(bot.threadId) }],
+    ["another bot's words joined", { turn: { asOwner: true }, joined: () => turnRegistry.offer("run")(true) }],
+    ["an alarm or a helper's report started", {}],
+  ])("opens in the owner's own chat, in a turn %s", async (_, opts) => {
+    expect(await shows(opts)).toBe(201);
+    expect(await shows(opts, join(DATA_DIR, "private.png"))).toBe(404);
+    writeFileSync(join(DATA_DIR, "private.png"), pixels);
+    expect(await shows(opts, join(DATA_DIR, "private.png"))).toBe(403);
+    unlinkSync(join(DATA_DIR, "private.png"));
+  });
+
+  it.each<[string, Parameters<typeof shows>[0]]>([
+    ["a webhook's turn", { source: { webhook: true } }],
+    ["a turn that goes on from a webhook", { turn: { unshared: true } }],
+    ["what a webhook left running", { source: { webhook: true, backgroundKey: "webhook-1" } }],
+    ["another bot's turn", { turn: { owner: "peer", depth: 1 } }],
+    ["a turn that traces back to a guest", { turn: { limited: true } }],
+    ["a turn someone else started", { deps: { guestTurn: () => true } }],
+    ["an answer guests read", { deps: { readByGuests: () => true } }],
+    ["a member's ask", { source: { scope: { role: "member" } } }],
+    ["what goes on after a guest's private question", { source: { scope: { role: "owner", privateHelper: true } } }],
+    ["a routine's or a joined group's chat", { deps: { ownersChat: () => false } }],
+    ["a group a note joined", { deps: { connectorThread: () => ({ group: { id: "group" } }) } }],
+    ["a shared group", { turn: { asOwner: true }, deps: { connectorThread: () => ({ group: { id: "group" } }), captureRoomPicture: () => vi.fn() } }],
+  ])("stays shut in %s", async (_, opts) => {
+    expect(await shows(opts)).toBe(403);
+    expect(appendMessage).not.toHaveBeenCalled();
   });
 });
 

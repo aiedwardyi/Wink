@@ -40,6 +40,20 @@ describe("stoppedReplies", () => {
     expect({ saved: rows.filter(row => row.stopped).map(row => row.text), resumed: resume.split("\n").at(-1) }).toEqual({ saved: ["Orange"], resumed: "Orange" });
   });
 
+  it.each(["is stopped", "ends by itself"])("keeps a line sent while the answer was written below it when the answer %s", async (how) => {
+    const client = "../src/lib/send-accept.ts";
+    const { chatSendOrder }: { chatSendOrder(rows: Message[]): { messages: Message[] } } = await import(client);
+    const store = new Store(() => ({ instanceId: "stub", model: "sample" }));
+    const { threadId } = store.createBot({ name: "River" }, { seedMessages: false });
+    const tracker = stoppedReplies((id, row) => store.appendMessage(id, { role: "bot", kind: "text", ...row, stopped: true }));
+    const asked = store.appendMessage(threadId, { role: "user", kind: "text", text: "Tell me about pears", sendId: "s1", sendSeq: 1, sentAfterId: null });
+    tracker.observe(event("one", { threadId, type: "content.delta", streamKind: "assistant_text", delta: "Pears are" }), () => undefined);
+    const more = store.appendMessage(threadId, { role: "user", kind: "text", text: "And apples", steered: true, sendId: "s2", sendSeq: 2, sentAfterId: `stream:one:${asked.id}` });
+    if (how === "is stopped") tracker.observe(event("one", { threadId, type: "turn.completed", ok: false }), () => "cancelled");
+    else store.appendMessage(threadId, { role: "bot", kind: "text", text: "Pears are", replyTurnId: "one" });
+    expect(chatSendOrder(store.activePath(threadId)).messages.map((row) => row.text)).toEqual([asked.text, "Pears are", more.text]);
+  });
+
   it("saves only the new words when a restarted answer is stopped", () => {
     const saved: (string | undefined)[] = [];
     const replies = stoppedReplies((_thread, row) => { saved.push(row.text); });
@@ -80,7 +94,7 @@ describe("stoppedReplies", () => {
     feed(delta("a", "the answer"));
     feed(event("a", { type: "content.delta", streamKind: "reasoning_text", delta: "thinking" }));
     feed(done("a", false));
-    expect(saved).toEqual([{ threadId: "t1", text: "Half of the answer", engine: "claudeAgent" }]);
+    expect(saved).toEqual([{ threadId: "t1", text: "Half of the answer", engine: "claudeAgent", replyTurnId: "a" }]);
   });
 
   it("saves nothing when nothing streamed", () => {
@@ -128,12 +142,12 @@ describe("a group turn's stopped row", () => {
   };
 
   it("takes its bot, its line and how it ended from the turn", () => {
-    expect(cut({ from: pixel, turnLineId: "m1", ask: false }, "cancelled")).toEqual([{ text: "Half of the outline", engine: "claudeAgent", from: pixel, turnLineId: "m1", askEnd: "cancelled" }]);
+    expect(cut({ from: pixel, turnLineId: "m1", ask: false }, "cancelled")).toEqual([{ text: "Half of the outline", engine: "claudeAgent", replyTurnId: "a", from: pixel, turnLineId: "m1", askEnd: "cancelled" }]);
     expect(cut({ from: pixel, turnLineId: "m1", ask: false }, "failed")[0]).toMatchObject({ turnLineId: "m1", askEnd: "failed" });
   });
 
   it("of an ask takes no line or end: the ask's own end row ends it", () => {
-    expect(cut({ from: pixel, turnLineId: "m1", ask: true }, "cancelled")).toEqual([{ text: "Half of the outline", engine: "claudeAgent", from: pixel }]);
+    expect(cut({ from: pixel, turnLineId: "m1", ask: true }, "cancelled")).toEqual([{ text: "Half of the outline", engine: "claudeAgent", replyTurnId: "a", from: pixel }]);
   });
 
   it("takes a turn, never a bare speaker", () => {

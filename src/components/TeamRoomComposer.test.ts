@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { groupTasks } from "@/lib/group-tasks";
 import { applyLocale, translate, useI18n, type Translate } from "@/lib/i18n";
-import { uploadAttachment } from "@/lib/composer-attachments";
-import { clearReplyDraft, noteMentionPick, setMentionPicks, unconfirmedSends, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
+import { pasteAttachment, uploadAttachment } from "@/lib/composer-attachments";
+import { clearReplyDraft, noteMentionPick, setMentionPicks, unconfirmedSends, getDraft, getDraftAttachments, setDraft, setDraftAttachments, groupDraftId } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import * as usageStats from "@/lib/usage-stats";
 import type { JoinedView, TeamRoom } from "@/lib/team-rooms";
@@ -687,6 +687,21 @@ describe("room file drop", () => {
     expect(host.textContent).not.toContain("plan.txt");
   });
 
+  it("sends the picture that stood ready when the last bot left", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => reply(path.startsWith("/api/attachments") ? { path: "/pc/board.png", mime: "image/png", bytes: 5 } : path.includes("/files?") ? { file: { id: "uploaded" } } : { ok: true })));
+    const own = { id: "b1", threadId: "tb1", name: "Wink", color: "blue", messages: [], modelSelection: { instanceId: "i", model: "m" } } as unknown as Bot;
+    await act(async () => root.render(createElement(Composer, { group: { ...group, memberIds: [own.id] }, members: [own] })));
+    const photo = file("board.png", "image/png");
+    await drag("drop", [photo], ["Files"], host);
+    await vi.waitFor(() => expect(getDraftAttachments(localStorage, groupDraftId(group))).toMatchObject([{ kind: "image" }]));
+    await render();
+    await send();
+    const calls = vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith("/api/rooms/"));
+    expect(calls.map(([path]) => String(path).split("?")[0])).toEqual(["/api/rooms/r1/files", "/api/rooms/r1/send"]);
+    expect(calls[0]?.[1]?.body).toBe(photo);
+    expect(getDraftAttachments(localStorage, groupDraftId(group))).toEqual([]);
+  });
+
   it("attaches a file dropped on the joined room header", async () => {
     await render("joined");
     await drag("drop", [file("joined.txt")], ["Files"], host.querySelector("main > div")!);
@@ -909,7 +924,37 @@ describe("room drafts", () => {
     if (edited) await type("New draft");
     await act(async () => finish(reply({ ok: true })));
     expect(box().value).toBe(edited ? "New draft" : "");
-    expect(getDraft(localStorage, "g1")).toBe(edited ? "New draft" : "");
+    expect(getDraft(localStorage, "group:g1:t1")).toBe(edited ? "New draft" : "");
+  });
+
+  it("shows and sends what was written after the last bot left, with its own file, not the older draft", async () => {
+    setDraft(localStorage, "group:g1:t1", "Cancel the trip");
+    setDraftAttachments(localStorage, "group:g1:t1", [uploadAttachment(file("old.txt"))]);
+    setDraft(localStorage, "g1", "The trip is on");
+    await render();
+    expect(box().value).toBe("The trip is on");
+    expect(host.textContent).not.toContain("old.txt");
+    expect(getDraft(localStorage, "g1")).toBe("");
+    await send();
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)![1]!.body)).text).toBe("The trip is on");
+  });
+
+  it("brings back the file added after the last bot left", async () => {
+    setDraft(localStorage, "group:g1:t1", "Discard the previous drawings");
+    setDraft(localStorage, "g1", "Use the final drawings");
+    setDraftAttachments(localStorage, "g1", [uploadAttachment(file("final.txt"))]);
+    await render();
+    expect(box().value).toBe("Use the final drawings");
+    expect(host.textContent).toContain("final.txt");
+  });
+
+  it("keeps a chip it cannot send, put there while the group had a bot", async () => {
+    setDraftAttachments(localStorage, "group:g1:t1", [pasteAttachment("a long pasted text")]);
+    await render();
+    await type("hello");
+    await send();
+    expect(vi.mocked(fetch)).toHaveBeenCalledOnce();
+    expect(getDraftAttachments(localStorage, "group:g1:t1")).toMatchObject([{ kind: "paste", text: "a long pasted text" }]);
   });
 
   it.each(["host", "joined"])("clears the %s box at send and puts it back only on failure", async (side) => {

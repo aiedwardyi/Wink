@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 
-import { parseWorkerLaunch, projectionSteps, workerRuns, WORKER_STATUS_LIMIT, type WorkerRun } from "../src/lib/worker-runs.ts";
+import { finish, parseWorkerLaunch, projectionSteps, workerRuns, WORKER_STATUS_LIMIT, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { finishedWorker } from "../src/lib/worker-state.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { activePathBack, committedRead, keyedRows, keyUnread, launchPane, messageDatabase, missingIndexes, onMessageChange, openLaunchChats, paneKey, readMessage, rowCursor, rowToMessage, stepParent, storedHeadOn, stretchesUp, workerPosition, workerReportFilter, workerTurnEndFilter } from "./message-db.ts";
@@ -268,30 +268,55 @@ export function openLaunches(threadId?: string, version?: string) {
 }
 
 /** Which of these places in a chat sit on the path up from `leaf`, in its order. Only steps that do not follow the row before them are read, from the first place on. */
-function placesOnPath(threadId: string, leaf: string, places: readonly number[], unfilled: boolean, from = Math.min(...places)): number[] {
+function* placesOnPath(threadId: string, leaf: string, places: readonly number[], unfilled: boolean, from = Math.min(...places)): Generator<undefined, number[]> {
   const newest = places.toSorted((a, b) => b - a);
   const found = new Set<number>();
-  for (const { top, bottom } of stretchesUp(threadId, leaf, from, unfilled)) for (const place of newest) if (place <= top && place >= bottom) found.add(place);
+  for (const { top, bottom } of stretchesUp(threadId, leaf, from, unfilled)) {
+    yield;
+    let next = 0;
+    for (let end = newest.length; next < end;) {
+      const middle = (next + end) >> 1;
+      if (newest[middle]! > top) next = middle + 1;
+      else end = middle;
+    }
+    for (; next < newest.length && newest[next]! >= bottom; next++) found.add(newest[next]!);
+  }
   // A synced row can be stored before its parent, so the path may come back up from below the first place.
-  return from && found.size < places.length ? placesOnPath(threadId, leaf, places, unfilled, 0) : [...found].reverse();
+  return from && found.size < places.length ? yield* placesOnPath(threadId, leaf, places, unfilled, 0) : [...found].reverse();
 }
 
 /** The rows of the path up from `leaf` that belong to one pane, all its last run can depend on. */
 export function paneRows(threadId: string, leaf: string | null, sessionId: string): Message[] {
-  if (!leaf) return [];
+  return leaf ? finish(panesRows(threadId, leaf, [sessionId]))[0]! : [];
+}
+
+/** paneRows of several panes, with one walk up the path for all of them. */
+function* panesRows(threadId: string, leaf: string, sessionIds: readonly string[]): Generator<undefined, Message[][]> {
   const db = messageDatabase();
   const unfilled = Boolean(db.prepare("SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?").get(threadId));
-  const key = paneKey(sessionId);
-  if (unfilled && (keyUnread(threadId, key, 0) || db.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?").get(threadId))) return [...activePathBack(threadId, leaf) ?? []].reverse();
-  const pane = sessionId.slice(0, 8);
-  const rows = db.prepare(unfilled
+  const unread = unfilled && Boolean(db.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?").get(threadId));
+  const launches = db.prepare(unfilled
     ? `SELECT s.position, m.json FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id
        WHERE s.thread_id = ? AND m.kind = 'launch' AND instr(m.json, ?)`
-    : `WITH prefixes(lo, hi) AS (VALUES (?2, ?2), ${padded}) ${paneSteps}`).all(threadId, pane).filter(row => parseWorkerLaunch(rowToMessage({ json: String(row.json) })).pane8 === pane);
-  rows.push(...keyedRows(threadId, key));
-  if (!rows.length) return [];
-  const stored = new Map(rows.map((row) => [Number(row.position), String(row.json)]));
-  return placesOnPath(threadId, leaf, [...stored.keys()], unfilled).map((place) => rowToMessage({ json: stored.get(place)! }));
+    : `WITH prefixes(lo, hi) AS (VALUES (?2, ?2), ${padded}) ${paneSteps}`);
+  const panes: Array<Map<number, string> | undefined> = [];
+  for (const sessionId of sessionIds) {
+    yield;
+    const key = paneKey(sessionId);
+    if (unread || (unfilled && keyUnread(threadId, key, 0))) {
+      panes.push(undefined);
+      continue;
+    }
+    const pane = sessionId.slice(0, 8);
+    const rows = launches.all(threadId, pane).filter(row => parseWorkerLaunch(rowToMessage({ json: String(row.json) })).pane8 === pane);
+    rows.push(...keyedRows(threadId, key));
+    panes.push(new Map(rows.map((row) => [Number(row.position), String(row.json)])));
+  }
+  const places = new Set(panes.flatMap((stored) => stored ? [...stored.keys()] : []));
+  const path = places.size ? yield* placesOnPath(threadId, leaf, [...places], unfilled) : [];
+  let whole: Message[] | undefined;
+  return panes.map((stored) => stored ? path.filter((place) => stored.has(place)).map((place) => rowToMessage({ json: stored.get(place)! }))
+    : whole ??= [...activePathBack(threadId, leaf) ?? []].reverse());
 }
 
 const SWEEP_ROWS = 256;
@@ -418,21 +443,16 @@ function* permissionSteps(threadId: string, leaf: string | null, most?: number, 
   const snapshot = [...(yield* projectionSteps(events.reverse(), undefined, settled)).filter((row) => row.kind !== "launch"), ...open];
   const reported = new Set(snapshot.filter((row) => row.kind === "note" && !row.workerPermission).map((row) => row.workerSessionId));
   // The walk ends at the newest reports, and an open pane's own can be older.
-  if (reported.size >= WORKER_STATUS_LIMIT) for (const row of open) {
-    const { sessionId } = parseWorkerLaunch(row);
-    if (!sessionId || reported.has(sessionId)) continue;
-    snapshot.push(...(yield* projectionSteps(paneRows(threadId, leaf, sessionId))).filter((note) => note.kind === "note" && !note.workerPermission));
+  if (reported.size >= WORKER_STATUS_LIMIT) {
+    const sessions = open.flatMap((row) => parseWorkerLaunch(row).sessionId ?? []).filter((sessionId) => !reported.has(sessionId));
+    for (const rows of yield* panesRows(threadId, leaf, sessions)) snapshot.push(...(yield* projectionSteps(rows)).filter((note) => note.kind === "note" && !note.workerPermission));
   }
   if (held && cursor !== undefined) held.last = { leaf, cursor, snapshot, settled, missing };
   return { snapshot, settled };
 }
 
 function permissionHistory(threadId: string, leaf: string | null, db = messageDatabase()): PermissionHistory {
-  const steps = permissionSteps(threadId, leaf, undefined, db);
-  for (;;) {
-    const step = steps.next();
-    if (step.done) return step.value;
-  }
+  return finish(permissionSteps(threadId, leaf, undefined, db));
 }
 
 /** workerPermissions a few ms at a time: call it until it answers. A changed row needs a new job. */

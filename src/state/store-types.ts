@@ -37,6 +37,9 @@ export interface OptionCardData {
   details?: string[];
   answered?: string;
   answeredBy?: string;
+  /** a provider question's answer; `answered` holds only "answer" */
+  answerText?: string;
+  answeredAt?: number;
   dismissed?: boolean;
   /** Present when this card is a live provider ask (approval/question). */
   requestId?: string;
@@ -134,6 +137,7 @@ export interface Message {
     summary?: string;
     durationMs?: number;
     detail?: ToolDetail;
+    writes?: string[];
     setup?: boolean;
     signIn?: boolean;
     accountRefused?: boolean;
@@ -442,6 +446,8 @@ export interface Bot {
   unread: boolean;
   readAt?: number;
   unreadFromId?: string;
+  /** The last line when the person marked the chat unread, "" in an empty one. */
+  unreadAfterId?: string;
   readThrough?: string | null;
   earlierReplies?: Group["earlierReplies"] & { unreadFromId?: string };
   busy?: boolean;
@@ -454,6 +460,8 @@ export interface Bot {
   modelSelection: ModelSelection;
   /** Picked mid-reply; the server applies it when the reply ends. */
   pendingModelSelection?: ModelSelection | null;
+  /** What the PC took last, while a newer pick shown here is on its way to it. */
+  modelTaken?: ModelSelection;
   /** Skip user skills, plugins and plugin MCP servers at startup. */
   leanStartup?: boolean;
   /** Notes file the bot keeps current; null once cleared. */
@@ -582,6 +590,8 @@ export interface RateLimitReport {
 /** One row of GET /api/instances - the model picker's data. */
 export interface InstanceInfo {
   loginState?: "pending" | "complete" | "failed" | "cancelled";
+  /** Which try `loginState` tells of; a later try has a higher number. Older servers send none. */
+  loginGeneration?: number;
   /** The pending sign-in opened its browser on the PC. */
   loginOpensBrowser?: boolean;
   loginError?: string;
@@ -701,7 +711,7 @@ export interface AppState {
   provisioning: Record<string, boolean>;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
    * same message be focused twice in a row */
-  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string } | null;
+  focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string; fromSearch?: true } | null;
   connected: boolean;
   hasConnected: boolean;
   /** The PC refused this Tailscale browser: it holds no sign-in. Over once a stream opens. */
@@ -933,7 +943,7 @@ export type Action =
   | { type: "sendWaiting"; threadId: string; botId?: string; send: AcceptedSend }
   /** `heard`: the PC says so, whoever took it back. */
   | { type: "cancelWaiting"; threadId: string; sendId: string; heard?: true }
-  | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean }
+  | { type: "sendSettled"; threadId: string; sendId: string; queued?: boolean; idleBot?: string }
   | { type: "sendRejected"; threadId: string; sendId: string; botId?: string }
   | { type: "editMessage"; botId: string; messageId: string; text: string; pasted?: PasteSpan[]; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "cancelEdit"; botId: string; messageId: string }
@@ -974,6 +984,7 @@ export type Action =
   | { type: "newBot"; providerKind?: ProviderKind }
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
+  | { type: "focusComposer"; botId: string }
   | { type: "composerFocused"; botId: string }
   | { type: "deleteBot"; botId: string; onDeleted?: () => void }
   | { type: "restoreBot"; botId: string; onRestored: () => void; onError: (cause: unknown) => void }
@@ -1008,15 +1019,15 @@ export type Action =
   | { type: "togglePlugins"; open?: boolean }
   | { type: "toggleInspector"; open?: boolean }
   | { type: "setWorkspaceOpen"; open: boolean }
-  | { type: "windowActivated" }
-  | { type: "focusMessage"; threadId: string; messageId: string; query?: string }
+  | { type: "windowActivated"; opened?: boolean }
+  | { type: "focusMessage"; threadId: string; messageId: string; query?: string; fromSearch?: true }
   | { type: "focusMessageConsumed"; nonce: number }
   | { type: "mascotMotionDone"; nonce: number }
   | { type: "toggleAppSettings"; open?: boolean; section?: AppSettingsSection; skins?: SkinId[]; shortcut?: MessageKey; storage?: boolean }
   | {
       type: "updateBot";
       botId: string;
-      patch: BotUpdatePatch;
+      patch: BotUpdatePatch & Pick<Bot, "modelTaken">;
       /** where the change is written down already */
       keptAs?: string;
       onError?: () => void;

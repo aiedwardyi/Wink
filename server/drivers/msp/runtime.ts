@@ -37,6 +37,7 @@ import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
 import { engineFailure, museLimit, planModelLimit } from "../engine-errors.ts";
+import { askPreallowedOps, BUILTIN_SERVERS } from "../builtin-ops.ts";
 import type { CliText, CliTextContext } from "../cli-text.ts";
 import { warmFingerprint, warmToolsKey, type WarmEligibilityInput } from "../acp/warm-eligibility.ts";
 import { finishNative } from "../native.ts";
@@ -89,6 +90,8 @@ export interface MspSupport {
   warmPool?: WarmPool;
   /** Extra `serve` argv for this CLI's `--version` line. */
   serveArgs?(version: string | null, wsl: boolean, model?: string | null): string[];
+  /** Whether chats start with the CLI's own shell sandbox off; every session on such a host must ask Wink. */
+  noSandbox?(version: string | null, wsl: boolean): boolean;
   /** The engine exe and env to start a host with, skipping the CLI's launcher; null keeps the launcher. */
   directHost?(cli: string, env: Record<string, string | undefined>): { command: string; version: string; env: Record<string, string | undefined> } | null;
   /** One-shot text for summaries, outside any MSP session. */
@@ -226,11 +229,19 @@ export const initializeHost = async (channel: MspChannel) => {
   channel.notify("initialized", {});
 };
 
-/** First approved-* choice for allow, first denied-* for deny, ends as fallback. */
+/** By default Muse's own judge approves calls, which only its sandbox makes safe. */
+const askingFor = (host: { noSandbox: boolean }): { approvalMode?: string; permissionProfile?: string } =>
+  host.noSandbox ? { approvalMode: "promptUnmatched", permissionProfile: ":ask-me" } : {};
+
+const isPreallowed = (tool: string, integrations: SendTurnInput["integrations"]): boolean =>
+  BUILTIN_SERVERS.some((server) => integrations?.[server] && askPreallowedOps(server).some((op) => tool === `mcp__${server}__${op}`));
+
+/** The one-time choice wherever Muse lists it, else the first approved-* or denied-*, ends as fallback. */
 const pickChoice = (choices: ApprovalChoice[], want: "allow" | "deny"): ApprovalChoice | null => {
   if (!choices.length) return null;
   const prefix = want === "allow" ? "approved" : "denied";
   return (
+    choices.find((c) => c.decision === prefix) ??
     choices.find((c) => typeof c.decision === "string" && c.decision.startsWith(prefix)) ??
     (want === "allow" ? choices[0] : choices[choices.length - 1])
   );
@@ -390,6 +401,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         /** Set while a turn adopts it: closing its old lease must not kill it. */
         detached: boolean;
         exited: boolean;
+        noSandbox: boolean;
         closed?: Promise<void>;
         ttl?: ReturnType<typeof setTimeout>;
         setupError?: unknown;
@@ -463,7 +475,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       };
       // The host's posture is fixed at spawn, so a read-only turn gets a host of its own and never a warm one.
       const spawnHost = (cwd: string, env: Record<string, string | undefined>, model?: string | null, readOnly = false, ephemeral = false): Host => {
-        const args = [...serveArgs(model), ...(ephemeral ? ["--no-session-log"] : []), ...(readOnly ? ["--disable-write", "--disable-shell"] : [])];
+        // Muse refuses the asking profile on a --no-session-log host, so that one keeps the sandbox.
+        const noSandbox = !readOnly && !ephemeral && support.noSandbox?.(cliVersion, isWslCli()) === true;
+        const args = [...serveArgs(model), ...(noSandbox ? ["--disable-sandbox"] : []), ...(ephemeral ? ["--no-session-log"] : []), ...(readOnly ? ["--disable-write", "--disable-shell"] : [])];
         const launch = (command: string, childEnv: typeof env) =>
           spawnCli(command, args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"] });
         // A failed direct start throws (bad image) or has no pid (ENOENT, EACCES); the launcher still runs.
@@ -495,6 +509,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           inUse: false,
           detached: false,
           exited: false,
+          noSandbox,
           alive: () =>
             !host.exited && child.exitCode === null && child.signalCode === null
             && !child.stdin?.destroyed && !child.stdout?.destroyed,
@@ -527,6 +542,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       ) => {
         let { model } = shape;
         if (model) model = currentModel(DRIVER_KIND, model);
+        const asking = askingFor(host);
         const opened = (result: any) => {
           host.sessionId = typeof result?.session?.sessionId === "string" ? result.session.sessionId : null;
           host.model = typeof result?.session?.modelId === "string" ? result.session.modelId : null;
@@ -542,9 +558,11 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           try {
             const resumed: any = await request(
               "session/resume",
-              { commandId: uuidv7(), sessionId, workspaceRoot: relocate ? sessionRoot : undefined, ...sessionConfig },
+              { commandId: uuidv7(), sessionId, workspaceRoot: relocate ? sessionRoot : undefined, ...sessionConfig, permissionProfile: asking.permissionProfile },
               SESSION_TIMEOUT,
             );
+            // resume takes no approvalMode; a refusal here starts a fresh session that asks
+            if (asking.approvalMode) await request("session/setApprovalMode", { commandId: uuidv7(), sessionId, mode: asking.approvalMode }, SESSION_TIMEOUT);
             host.sessionId = typeof resumed?.session?.sessionId === "string" ? resumed.session.sessionId : sessionId;
             host.model = typeof resumed?.session?.modelId === "string" ? resumed.session.modelId : null;
             host.resumedOk = true;
@@ -552,13 +570,13 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             if (planRefusal(err)) throw err;
             // --no-session-log hosts reject resume (-32601): start fresh
             // and replay the fallback text instead of the transcript.
-            opened(await request("session/start", { commandId: uuidv7(), workspaceRoot: sessionRoot, ...sessionConfig }, SESSION_TIMEOUT));
+            opened(await request("session/start", { commandId: uuidv7(), workspaceRoot: sessionRoot, ...sessionConfig, ...asking }, SESSION_TIMEOUT));
             host.fellBack = true;
           }
         } else {
           opened(await request(
             "session/start",
-            { commandId: uuidv7(), workspaceRoot: sessionRoot, ...(model ? { modelId: model } : {}), ...sessionConfig },
+            { commandId: uuidv7(), workspaceRoot: sessionRoot, ...(model ? { modelId: model } : {}), ...sessionConfig, ...asking },
             SESSION_TIMEOUT,
           ));
           // the fallback text carries the history the skipped resume would have
@@ -1001,6 +1019,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                 commandId: uuidv7(),
                 workspaceRoot: sessionRoot,
                 ...sessionConfig,
+                ...askingFor(turnHost),
                 ...(turn.model ? { modelId: currentModel(DRIVER_KIND, turn.model) } : {}),
               },
               SESSION_TIMEOUT,
@@ -1114,7 +1133,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             );
             return;
           }
-          if (config.fullAuto) {
+          if (config.fullAuto || (turnHost.noSandbox && !turn.webhook && isPreallowed(tool, turn.integrations))) {
             // No card: answer immediately with the allow choice, like the core.
             void decideApproval({ approvalId, requirementId: params?.currentRequirementId, choices }, "allow").catch(
               (err) => {

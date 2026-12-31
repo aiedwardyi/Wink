@@ -525,6 +525,7 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
       if (a.at !== undefined && a.at < text.length) anchored.push({ at: a.at, index: i, block });
       else parts.push(block);
     } else if (a.kind === "image") {
+      // 1.0.367 and older show a tag that carries more than the path as raw text
       parts.push(`<attached-image path="${escapeAttribute(a.path)}" />`);
     } else if (a.kind === "file") {
       const type = a.type ? ` type="${escapeAttribute(a.type)}"` : "";
@@ -574,6 +575,7 @@ function unescapeAttribute(value: string): string {
 export type AttachedFile = { path: string; name: string; size?: number; preview?: string };
 
 const ATTACHED_FILE = /<attached-file\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g;
+const ATTACHED_IMAGE = /<attached-image\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>(?:\s*\n)?/g;
 const PASTED_TEXT = /<pasted-text(?:\s+index="\d+")?(\s+encoding="xml")?>\n?([\s\S]*?)\n?<\/pasted-text>/g;
 
 function attachedFile(rawPath: string, rawAttributes: string): AttachedFile {
@@ -596,13 +598,16 @@ export function attachedFilePreview(text: string, label = (name: string) => name
   return splitAttachments(saidWords(text), label).display;
 }
 
+/** `names`: what each image was called, by its path. */
+type SplitMessage = { display: string; images: string[]; names: Record<string, string>; files: AttachedFile[]; tags: string[] };
+
 /** Split a stored user message into its display text and the images and
  * files it attached, for transcript rendering. Tags never show in the bubble. */
-export function splitAttachedImages(text: string): { display: string; images: string[]; files: AttachedFile[]; tags: string[] } {
+export function splitAttachedImages(text: string): SplitMessage {
   return splitAttachments(text);
 }
 
-function splitAttachments(text: string, label?: (name: string) => string): { display: string; images: string[]; files: AttachedFile[]; tags: string[] } {
+function splitAttachments(text: string, label?: (name: string) => string): SplitMessage {
   const pasted: string[] = [];
   let display = text.replace(
     PASTED_TEXT,
@@ -612,11 +617,15 @@ function splitAttachments(text: string, label?: (name: string) => string): { dis
     },
   );
   const images: string[] = [];
+  const names: Record<string, string> = {};
   const tags: string[] = [];
-  display = display.replace(/<attached-image\s+path="([^"]*)"\s*\/?>(?:\s*\n)?/g, (match, raw: string) => {
+  display = display.replace(ATTACHED_IMAGE, (match, raw: string, rest: string) => {
     tags.push(match.trim());
-    const path = unescapeAttribute(raw);
-    if (path) images.push(path);
+    const { path, name } = attachedFile(raw, rest);
+    if (path) {
+      images.push(path);
+      names[path] = name;
+    }
     return "";
   });
   const files: AttachedFile[] = [];
@@ -625,13 +634,14 @@ function splitAttachments(text: string, label?: (name: string) => string): { dis
     tags.push(match.trim());
     const file = attachedFile(path, rest);
     files.push(file);
+    if (file.preview && file.preview in names) names[file.preview] = file.name;
     if (label) return label(file.name);
     return "";
   });
   display = display.replace(/\0PASTE(\d+)\0/g, (_match, index: string) => pasted[Number(index)] ?? "");
   // a big picture's original shows as its smaller copy
   const shown = files.filter((file) => !file.preview || !images.includes(file.preview));
-  return { display: display.trim(), images, files: shown, tags };
+  return { display: display.trim(), images, names, files: shown, tags };
 }
 
 const onOwnLines = (text: string, at: number, length: number) =>
@@ -642,10 +652,10 @@ export function sentAttachments(text: string): { attachment: FileAttachment | Im
   const chips: { attachment: FileAttachment | ImageAttachment; tags: string[] }[] = [];
   splitAttachedImages(text).tags.forEach((tag, index) => {
     const id = `sent-${index}`;
-    const image = /^<attached-image\s+path="([^"]*)"/.exec(tag);
+    const image = new RegExp(ATTACHED_IMAGE.source).exec(tag);
     if (image) {
-      const path = unescapeAttribute(image[1]!);
-      chips.push({ attachment: { kind: "image", id, path, name: attachmentBasename(path), size: 0, mime: "" }, tags: [tag] });
+      const { path, name } = attachedFile(image[1]!, image[2] ?? "");
+      chips.push({ attachment: { kind: "image", id, path, name, size: 0, mime: "" }, tags: [tag] });
       return;
     }
     const match = new RegExp(ATTACHED_FILE.source).exec(tag);

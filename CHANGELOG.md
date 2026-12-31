@@ -2,6 +2,68 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.368] - 2027-01-01
+
+### Added
+- Skip in setup now leads to the start page. The first line you press asks which AI you use, installs it, signs you in and goes on by itself.
+- The start page shows in every empty chat until you close it with its X.
+- An emoji on a reply reaches a bot that is still working, at its next step.
+
+### Changed
+- The first app a new person gets looks like a designed page. It opens while the bot still works on it, and what you press in it stays.
+- The theme previews in Settings no longer catch while you scroll.
+- The verdict of several AIs stands in the chat in the same text sizes as every other card.
+- A press on a start line is the yes: Wink asks for no permission of its own there.
+
+### Fixed
+- After an update the chats show sooner, and Resume shows the bot at work at once.
+- Helpers open right after an update, without a restart of Wink.
+- The Code tab and the Timeline fill in at once, also with many helpers and in long chats.
+- A phone that scans the code on the start page opens the same chat, and stays in the chat you go to next.
+- A Google sign-in whose window was closed can be opened again or stopped.
+- Half a message, a photo or an answer stays where you left it: when a bot joins or leaves a group, while you visit another chat, and while an AI signs in.
+- Sign In shows wherever an AI is signed out, and a slow AI is waited for and can be asked again.
+- Bots on Meta's Muse run commands on Windows.
+- Korean and other composed text reaches the terminal once and whole.
+- Find, the command palette and undo work on a Korean keyboard.
+- The chat list and the search name the day of a message that is not from today.
+- The card in the lower left stands above the message box instead of over it.
+- A helper that closed leaves the Workers list at once.
+
+## [1.0.367] - 2026-12-31
+
+### Added
+- A new start page shows what Wink can do: six things to try, and one press starts the one you pick, on the PC and on the phone.
+- On a Korean Windows, the setup and uninstall windows are in Korean.
+
+### Fixed
+- The setup window stays on screen until Wink opens, and a first install is quicker.
+- The first chat opens in one go, and the letters you type there show as you type them.
+- A double click on the first steps does what one click does. It could install another AI or cancel an install or a sign-in.
+- Someone who is signed in no longer sees Sign In while a slow check still runs.
+- Sending a line in a big chat no longer makes Wink stand still while it looks through old questions.
+
+## [1.0.366] - 2026-12-31
+
+### Fixed
+- Big chats no longer make Wink stand still: sending a line, answering a card and a helper's report read only what they need. Restart to update closes Wink at once, and the daily backup gets made even when bots never rest.
+
+## [1.0.365] - 2026-12-31
+
+### Fixed
+- Program files stay the same from version to version on Windows, so AhnLab V3 asks about fewer of them.
+
+## [1.0.364] - 2026-12-31
+
+### Fixed
+- Wink installs and updates Claude, ChatGPT, Gemini and Git on Windows by itself and waits while a virus scanner checks the new files. With AhnLab V3 on, installing ChatGPT could stop half way.
+
+## [1.0.363] - 2026-12-31
+
+### Fixed
+- The chat you leave goes out of a closed section with your click, also while the mouse rests on the bot list.
+- A bot you bring back with Undo shows at once.
+
 ## [1.0.362] - 2026-12-31
 
 ### Added

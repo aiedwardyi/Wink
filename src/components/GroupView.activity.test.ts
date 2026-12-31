@@ -86,3 +86,28 @@ it("keeps Arcade lit while three bots answer in one card", async () => {
     expect(host.querySelector("[data-prompt-light]")).not.toBeNull();
   }
 });
+
+it("keeps the half message when a person or the first bot joins, and when that bot leaves", async () => {
+  const bot = { id: "fern", threadId: "t-fern", name: "Fern", color: "green", modelSelection: { instanceId: "inst", model: "m" }, busy: false, messages: [] };
+  localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [bot], groups: [group], selectedId: group.id }));
+  const box = () => host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await show(group);
+  await type("the boat leaves");
+  await show({ ...group, room: { ...room, people: [...room.people, { id: "second", name: "Mina" }] } });
+  expect(box().value).toBe("the boat leaves");
+  await show({ ...group, memberIds: [bot.id] });
+  expect(box().value).toBe("the boat leaves");
+  await type("the boat leaves at");
+  await show(group);
+  expect(box().value).toBe("the boat leaves at");
+});
+
+it.each([0, 1])("still shows a half message saved under the group alone, with %i local bots", async (count) => {
+  localStorage.setItem("omb-drafts", JSON.stringify({ [group.id]: "the boat leaves" }));
+  await show({ ...group, memberIds: count ? ["fern"] : [] });
+  expect(host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!.value).toBe("the boat leaves");
+});

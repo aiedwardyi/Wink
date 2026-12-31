@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { LiveFrame } from "@/lib/live-events";
 import { sectionIdFor } from "@/lib/sidebar-order";
-import { saveCollapsedSections } from "@/lib/sidebar-preferences";
 import { StoreProvider, useStoreDispatch, type Action, type Bot, type Group, type Message } from "@/state/store";
 
 import { Sidebar } from "./Sidebar";
@@ -345,20 +344,26 @@ it("keeps the last search hit in place when a rename removes the match", async (
   expect(row.isConnected).toBe(true);
 });
 
-it("keeps the space for a deleted selection inside a folded section", async () => {
-  saveCollapsedSections([sectionIdFor("A")]);
-  const { host, dispatch } = await mount();
-  await act(async () => {
-    for (const i of [1, 2]) dispatch({ type: "botPatched", bot: { ...bot(i), section: "A" } });
-    dispatch({ type: "select", id: "b1" });
+it("takes the chat you leave out of a closed section with the click, the mouse still on the list", async () => {
+  const { host, dispatch, emit } = await mount();
+  await act(async () => { for (const i of [1, 2]) dispatch({ type: "botPatched", bot: { ...bot(i), section: "A" } }); });
+  const shown = () => [1, 2].filter((i) => host.querySelector(`[data-sidebar-row-id="b${i}"]`));
+  const click = (selector: string) => act(async () => {
+    const target = host.querySelector<HTMLElement>(selector)!;
+    target.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    target.click();
   });
-  const row = host.querySelector<HTMLElement>('[data-sidebar-row-id="b1"]')!;
-  const section = row.closest("[data-sidebar-section-id]")!;
-  const count = section.childElementCount;
-  await act(async () => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
-  await act(async () => dispatch({ type: "deleteBot", botId: "b1" }));
-  expect(row.isConnected).toBe(false);
-  expect(section.childElementCount).toBe(count);
+  await click('[data-sidebar-row-id="b1"] [role="button"]');
+  await click(`[data-sidebar-section-id="${sectionIdFor("A")}"] [data-sidebar-section-header] button`);
+  expect(shown()).toEqual([1]);
+  await click('[data-sidebar-row-id="b5"] [role="button"]');
+  expect(shown()).toEqual([]);
+  await act(async () => dispatch({ type: "select", id: "b2" }));
+  expect(shown()).toEqual([2]);
+  const header = host.querySelector(`[data-sidebar-section-id="${sectionIdFor("A")}"] [data-sidebar-section-header]`)!;
+  expect(header.textContent).toContain("· 1");
+  await act(async () => emit({ kind: "bot.deleted", botId: "b2" } as LiveFrame));
+  expect(header.textContent).toContain("· 1");
 });
 
 it.each([["desktop", false], ["phone", true]])("shows live news on its row with the very frame that brings it, on a %s", async (_name, phone) => {

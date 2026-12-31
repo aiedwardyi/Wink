@@ -116,7 +116,7 @@ describe("chat catch-up on return", () => {
       const host = await mount(
         snapshot,
         createElement(TimelinePane, { botId: "b1", threadId: "t-b1", maximized: false, closing: false }),
-        async (url) => url.endsWith("/memory/topics/decisions.md") ? topic() : new Response(null, { status: 404 }),
+        async (url) => url.includes("/memory/topics/decisions.md") ? topic() : new Response(null, { status: 404 }),
       );
       await hello();
       expect(store.state.hydrated).toBe(true);

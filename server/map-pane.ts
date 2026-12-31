@@ -4,7 +4,7 @@ import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream";
-import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
+import type { MapFile, MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
 import type { Message, Store } from "./store.ts";
@@ -49,9 +49,14 @@ interface WatchedPane {
   timer?: NodeJS.Timeout;
   running: boolean;
   dirty: boolean;
-  path?: string;
+  /** What the watcher named since the last read. */
+  named?: Set<string>;
   /** Only git refs moved since the last read. */
   refsOnly?: boolean;
+  /** The launch commit its line ranges stand on. */
+  common?: string;
+  /** What Code shows until this one is read: the row it last saw, or only its name. */
+  before?: WatchedPane;
 }
 
 interface PassNotes { threadId?: string; reason?: ReturnType<typeof passReasons> }
@@ -98,6 +103,8 @@ function passReasons(messages: Message[], threadId: string) {
 export interface MapPaneDeps {
   /** threadId is the task that asks; without one it is the bot's open task. */
   panes(botId: string, threadId?: string): Promise<MapPaneRecord[]>;
+  /** The bot's own rows, apart because its chat can take longer than the helpers' names. */
+  own?(botId: string, threadId?: string): Promise<MapPaneRecord[]>;
   reason?(botId: string, pane: MapPaneRecord, editedAt: number, threadId?: string, notes?: PassNotes): Promise<string | undefined> | string | undefined;
   subscribe(botId: string, listener: () => void, disconnected?: () => void, threadId?: string): () => void;
   gh?: MapGh;
@@ -132,26 +139,40 @@ export function createMapPane(deps: MapPaneDeps) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" });
     res.socket?.setTimeout(0);
     let resend = true;
+    let opening = false;
+    /** Whether the bot's own row is known: there, or none. */
+    let told = true;
+    const rows = () => [...panes.values()].map(record => record.before ?? record);
+    const common = () => [...panes.values()].find(value => value.base)?.base ?? undefined;
     const send = (error = false) => {
       if (closed) return;
       resend = error;
       const folder = deps.folder?.(botId, threadId);
-      const snapshot: MapSnapshot = { workers: [...panes.values()].filter(shown).map(value => value.worker), ...folder && { folder } };
+      const snapshot: MapSnapshot = { workers: rows().filter(shown).map(value => value.worker), ...folder && { folder }, ...opening && (!told || rows().some(({ worker }) => worker.reading)) && { reading: true } };
       if (error) snapshot.error = true;
       else {
-        known.set(botId, panes);
+        // A row still being read keeps its last record: a file tab opened from it goes on.
+        const last = known.get(botId);
+        known.set(botId, new Map(rows().flatMap(record => {
+          const kept = record.worker.reading ? last?.get(record.pane.sessionId) : record;
+          return kept ? [[record.pane.sessionId, kept] as const] : [];
+        })));
         const roots = new Set([...known.values()].flatMap(seen => [...seen.values()].map(record => record.root)));
         for (const root of lists.keys()) if (!roots.has(root)) lists.delete(root);
       }
       write(snapshot);
     };
+    let sent = "";
     const write = (snapshot: MapSnapshot) => {
-      res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+      const text = JSON.stringify(snapshot);
+      if (text === sent) return;
+      sent = text;
+      res.write(`data: ${text}\n\n`);
       if (res.writableLength > 1024 * 1024) res.destroy();
     };
     const refresh = async (record: WatchedPane, quiet = false, refsOnly = false) => {
       if (closed || !record.watcher || panes.get(record.pane.sessionId) !== record) return;
-      if (record.running) { record.dirty = true; return; }
+      if (record.running || (opening && !quiet)) { record.dirty = true; return; }
       record.running = true;
       try {
         if (!record.base) {
@@ -168,17 +189,25 @@ export function createMapPane(deps: MapPaneDeps) {
         const fork = pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
         // A helper's commits and fetches change its diffs only when the commit they are compared against moves.
         if (refsOnly && fork === record.fork) return;
-        const common = [...panes.values()].find(value => value.base)?.base ?? undefined;
-        const { files, more, repoRevision } = await mapFiles(record.root, fork, common, pane.self);
+        record.common = common();
+        const { files, more, repoRevision } = await mapFiles(record.root, fork, record.common, pane.self);
         if (closed || !record.watcher) return;
         const revision = randomUUID();
         const newest = await latestMapFile(record.root, files, fork, revision);
-        const latest = record.path && files.some(file => file.path === record.path) ? { path: record.path, at: Date.now() } : newest;
+        // Windows names a file that was only read, too: it was edited now if its stamp moved, else the last edit stands.
+        const { worker: last, fork: since } = record.before ?? record;
+        const stamps = new Map((fork === since ? last.files : files).map(file => [file.path, file.stamp]));
+        const moved = (file: MapFile) => stamps.get(file.path) !== file.stamp;
+        const named = files.filter(file => record.named?.has(file.path));
+        const edited = named.find(moved);
+        const stands = (named.length || record.before) && last.editedAt > newest.at && files.some(file => file.path === last.path && !moved(file));
+        const latest = edited ? { path: edited.path, at: Date.now() } : stands ? { path: last.path, at: last.editedAt } : newest;
+        // An unmoved one may have changed after this read.
+        record.named = new Set(named.filter(file => !moved(file)).map(file => file.path));
         const reason = await deps.reason?.(botId, pane, latest.at, threadId);
         if (closed || !record.watcher || record.pane !== pane) return;
         record.fork = fork;
         record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision, repoRevision, editedAt: latest.at, path: latest.path, reason };
-        record.path = undefined;
         if (!quiet) send();
       } catch {
         const failed = record.worker.error;
@@ -191,7 +220,7 @@ export function createMapPane(deps: MapPaneDeps) {
     };
     const schedule = (record: WatchedPane, path?: string, refs = false) => {
       if (closed) return;
-      if (path) record.path = path;
+      if (path) (record.named ??= new Set()).add(path);
       record.refsOnly = refs && record.refsOnly !== false;
       clearTimeout(record.timer);
       record.timer = setTimeout(() => {
@@ -213,7 +242,14 @@ export function createMapPane(deps: MapPaneDeps) {
       if (syncing) { syncAgain = true; return; }
       syncing = true;
       try {
-        const live = (await deps.panes(botId, threadId)).filter(pane => !pane.main && !pane.exited);
+        const last = known.get(botId);
+        const first = !panes.size;
+        const helpers = (await deps.panes(botId, threadId)).filter(pane => !pane.main && !pane.exited);
+        if (closed) return;
+        const own = deps.own?.(botId, threadId);
+        // The bot's own row comes after the names, unless it stands there already.
+        const later = first && ![...last?.values() ?? []].some(({ pane }) => pane.self);
+        const live = later ? helpers : [...helpers, ...await own ?? []];
         if (closed) return;
         const ids = new Set(live.map(pane => pane.sessionId));
         let changed = resend;
@@ -235,34 +271,30 @@ export function createMapPane(deps: MapPaneDeps) {
           // a refresh during the read moved the edit time and set its own reason
           if (existing.worker.editedAt === editedAt && reason !== existing.worker.reason) { existing.worker = { ...existing.worker, reason }; changed = true; }
         }
-        const last = known.get(botId);
-        if (!panes.size && fresh.length && last) {
-          // Two tasks in the same checkout share a row id, but may have different writes.
-          const cached = fresh.flatMap(pane => {
-            const record = last.get(pane.sessionId);
-            return record && sameWrites(pane, record.pane) ? [record] : [];
-          });
-          if (cached.length === fresh.length) write({ workers: cached.filter(shown).map(record => record.worker) });
-        }
-        // New workers are read together and sent once: sent one by one, Map rebuilt its tree per worker as it opened.
-        const records = await Promise.all(fresh.map(async (pane): Promise<WatchedPane> => {
-          const key = `${botId}:${pane.sessionId}`;
+        const count = panes.size;
+        const add = (found: MapPaneRecord[]) => found.map(pane => {
           const worker: MapWorker = { id: pane.sessionId, nick: pane.label?.split("|")[0].trim() || pane.sessionId.slice(0, 8), git: false, files: [], editedAt: 0 };
+          const record: WatchedPane = { pane, root: "", base: null, running: false, dirty: false, worker };
           // A remote pane's folder is on its host: the path here is only where its ssh runs.
-          if (pane.host) return { pane, root: "", base: null, running: false, dirty: false, worker };
+          if (!pane.host) {
+            const seen = last?.get(pane.sessionId);
+            // Two tasks in the same checkout share a row id, but may have different writes.
+            record.before = seen && sameWrites(pane, seen.pane) ? seen : { ...record, worker: { ...worker, reading: true } };
+            record.base = pane.baseHead && /^[a-f0-9]{40,64}$/.test(pane.baseHead) ? pane.baseHead : fallback.get(`${botId}:${pane.sessionId}`) ?? null;
+          }
+          panes.set(pane.sessionId, record);
+          return record;
+        });
+        const read = async (record: WatchedPane) => {
+          const { pane } = record;
+          if (closed || !record.before) return;
           try {
-            let base = pane.baseHead && /^[a-f0-9]{40,64}$/.test(pane.baseHead) ? pane.baseHead : fallback.get(key);
             // Only a found base is kept: a folder can become a repo while Map is closed.
-            if (!base) { base = await mapHead(pane.cwd); if (base) fallback.set(key, base); }
-            const root = base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
-            return { pane, root, base, running: false, dirty: false, worker: { ...worker, git: base !== null } };
-          } catch { return { pane, root: "", base: null, running: false, dirty: false, worker: { ...worker, error: true } }; }
-        }));
-        if (closed) return;
-        for (const record of records) {
-          panes.set(record.pane.sessionId, record);
-          if (!record.root) continue;
-          try {
+            if (!record.base) { record.base = await mapHead(pane.cwd); if (record.base) fallback.set(`${botId}:${pane.sessionId}`, record.base); }
+            record.root = record.base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
+            record.worker = { ...record.worker, git: record.base !== null };
+          } catch { record.base = null; record.worker = { ...record.worker, error: true }; }
+          if (!closed && record.root) try {
             record.watcher = watch(record.root, { recursive: true }, (event, name) => {
               // Windows repeats this event without end once the folder is gone.
               if (event === "rename" && !existsSync(record.root)) { fail(record); return send(); }
@@ -280,12 +312,35 @@ export function createMapPane(deps: MapPaneDeps) {
               record.refs.on("error", () => { fail(record); send(); });
             }
           } catch { fail(record); }
-        }
-        await Promise.all(records.filter(record => record.base).map(record => refresh(record, true)));
-        if (changed || records.length) send();
-      } catch { send(true); }
+          if (record.base) await refresh(record, true);
+          record.before = undefined;
+          // A slow line gets the rows with the next snapshot instead of a pile of them.
+          if (opening && !res.writableLength) send();
+        };
+        // Two at a time, as git runs, so the helper Code opens on is whole before the others start.
+        const readAll = async (records: WatchedPane[]) => {
+          const next = records.sort((a, b) => (b.before?.worker.editedAt ?? 0) - (a.before?.worker.editedAt ?? 0)).values();
+          await Promise.all([0, 1].map(async () => { for (const record of next) await read(record); }));
+        };
+        const records = add(fresh);
+        opening = first && rows().some(shown);
+        told = !later || !own;
+        if (opening) send();
+        const [, mine] = await Promise.allSettled([readAll(records), later && own?.then(found => {
+          told = true;
+          const reads = readAll(add(found));
+          if (opening) send();
+          return reads;
+        })]);
+        // A launch commit only git could tell may stand before the one the others were compared on.
+        if (first) await Promise.all([...panes.values()].filter(record => record.fork && record.common !== common()).map(record => refresh(record, true)));
+        opening = false;
+        if (mine.status === "rejected") throw mine.reason;
+        if (changed || panes.size > count) send();
+      } catch { opening = false; send(true); }
       finally {
         syncing = false;
+        for (const record of panes.values()) if (record.dirty && !record.running) { record.dirty = false; schedule(record); }
         if (syncAgain && !closed) { syncAgain = false; void sync(); }
       }
     };
@@ -341,7 +396,7 @@ export function createMapPane(deps: MapPaneDeps) {
     }
     const open = readers.get(botId);
     // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
-    const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(Boolean));
+    const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(seen => seen && !seen.before));
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
@@ -417,21 +472,21 @@ export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess
     flows: join(DATA_DIR, "map-flows.json"),
     prs: join(DATA_DIR, "map-prs.json"),
     folder,
-    panes: async (botId, asked) => {
+    panes: async (botId) => {
+      const bridge = access();
+      const snapshot = bridge && await terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true });
+      if (!snapshot || snapshot.status === 404) return [];
+      if (snapshot.status !== 200) throw new Error("Worker panes unavailable");
+      return paneSchema.array().parse(snapshot.body.panes ?? []);
+    },
+    own: async (botId, asked) => {
       const bot = store.bot(botId);
       const threadId = chat(botId, asked);
-      const bridge = access();
-      const [self, snapshot] = await Promise.all([
-        bot && threadId ? botWrites(store, threadId).then(rows => {
-          if (bridge && store.loaded(threadId) && !labels.has(rows)) passReasons(rows, threadId);
-          const writes = pathPlaces(rows, wroteFiles);
-          return writes.length ? mapBotSelf(writes.map(at => rows[at]), bot.name, folder(botId, threadId)) : [];
-        }) : [],
-        bridge && terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true }),
-      ]);
-      if (!snapshot || snapshot.status === 404) return self;
-      if (snapshot.status !== 200) throw new Error("Worker panes unavailable");
-      return [...paneSchema.array().parse(snapshot.body.panes ?? []), ...self];
+      if (!bot || !threadId) return [];
+      const rows = await botWrites(store, threadId);
+      if (access() && store.loaded(threadId) && !labels.has(rows)) passReasons(rows, threadId);
+      const writes = pathPlaces(rows, wroteFiles);
+      return writes.length ? mapBotSelf(writes.map(at => rows[at]), bot.name, folder(botId, threadId)) : [];
     },
     reason: async (botId, pane, editedAt, asked, notes = {}) => {
       const threadId = chat(botId, asked) ?? "";

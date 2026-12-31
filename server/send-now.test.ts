@@ -28,13 +28,14 @@ import { CodexDriver } from "./drivers/codex.ts";
 import { recordEvents } from "./testing/events.ts";
 import { deferred } from "./testing/fragile.ts";
 import { sliceBetween } from "./testing/source-slice.ts";
+import { rideAlong } from "./reaction-note.ts";
 import * as queue from "./steer-queue.ts";
 import { stoppedReplies } from "./stopped-reply.ts";
 import { syncHold } from "./sync-hold.ts";
 import { type BotRecord, type Message, Store } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { sendClock } from "../shared/send-clock.ts";
-import { isAppMakerSend } from "../shared/start-cards.ts";
+import { isStartLine, startQuestion } from "./start-lines.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
@@ -77,17 +78,17 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...helpers, ...queue, mentionPlaces, placedMentions, isAppMakerSend, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    ...helpers, ...queue, mentionPlaces, placedMentions, isStartLine, startQuestion, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
     store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), turn: { enter: noop, leave: noop }, sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
-    noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
+    noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, storedCard: async (_thread: string, id: string) => messages.find((message) => message.id === id), settledCard: async (_thread: string, id: string) => settledAsk(messages, id, messages), coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, answering, turnRegistry, cfg: {},
     isSpokenRequest,
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_NOW: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined, callLinesSinceLastUserTurn: () => [], callLinesTaken: noop,
-    userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
+    userTurnReactionKeys: () => [], rideAlong, hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined, nextOwnerOrder: undefined, onOwnerMessage: undefined, personJoined: undefined,
     ...extra,
   };

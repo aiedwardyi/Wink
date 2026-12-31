@@ -163,6 +163,20 @@ describe("Quick picker style", () => {
     expect(Boolean(setup.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
+  it.each(["quick", "chart", "dial", "list"] as const)("signs in the signed-out Main account from the %s view", async (view) => {
+    const login = { login: { args: ["login"] } };
+    const base = { ...claude, install: login, accountOf: "claude", accountState: "ready" as const, pickerSnapshot: { state: "unavailable" as const } };
+    const main = { ...claude, install: login, instanceId: "acct_main", accountOf: "claude", accountMain: true, accountState: "stopped" as const, snapshot: { state: "available" as const, authenticated: false } };
+    const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await mountPicker(atHigh, [base, main, codex], view);
+    await act(async () => triggerBtn().click());
+    const button = document.querySelector<HTMLButtonElement>('[role="dialog"] [data-sign-in]');
+    expect(button?.textContent).toBe("Sign In");
+    await act(async () => button!.click());
+    expect(fetchMock).toHaveBeenCalledWith("/api/instances/acct_main/sign-in", expect.objectContaining({ method: "POST" }));
+  });
+
   it("explains an unavailable tab without offering installation", async () => {
     await mountPicker(atHigh, [claude, { ...codex, snapshot: { state: "unavailable", cliMissing: false } }]);
     await act(async () => triggerBtn().click());

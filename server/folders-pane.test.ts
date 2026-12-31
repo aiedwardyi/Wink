@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CopyManifest } from "../shared/folders-pane.ts";
+import { validName, type CopyManifest } from "../shared/folders-pane.ts";
 import { DATA_DIR } from "./config.ts";
 import { createFoldersPane, pathNames } from "./folders-pane.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -59,7 +59,7 @@ const home = dirname(DATA_DIR);
 const root = join(home, "cases", "도담");
 const outside = join(home, "elsewhere");
 const downloads = join(home, "Downloads");
-let folder = root;
+let folder: string | null | undefined = root;
 const pane = createFoldersPane(() => folder);
 let server: Server;
 let base: string;
@@ -111,13 +111,39 @@ beforeEach(() => {
 });
 
 describe("folders pane paths", () => {
+  it.each(["darwin", "linux"] as const)("accepts names from a folder on %s, including each part of a path", platform => {
+    for (const name of ["What next?.md", "Meeting 12:30", "a\\b", "aux", "CON.md", "name.", " ", 'a"b*|<>', "\u0001"]) {
+      expect(validName(name, platform), name).toBe(true);
+      expect(pathNames(`notes/${name}`, platform)).toEqual(["notes", name]);
+      expect(validName(name, "win32"), name).toBe(false);
+      expect(() => pathNames(`notes/${name}`, "win32")).toThrow("bad path");
+    }
+    expect(validName("x".repeat(255), platform)).toBe(true);
+    for (const name of ["", ".", "..", "a/b", "a\0b", "x".repeat(256)]) expect(validName(name, platform), name).toBe(false);
+    for (const path of ["/x", "a//b", "a/../b", "a/./b", "a\0b", ".git/config"]) expect(() => pathNames(path, platform), path).toThrow();
+  });
+
+  it("tells the tab which computer's naming rules apply to listings and search hits", async () => {
+    expect((await get("list")).body).toMatchObject({ platform: process.platform });
+    expect((await get("search", { q: "명세" })).body).toMatchObject({ platform: process.platform });
+  });
+
   it("turns away .., absolute, drive-relative, UNC and stream paths", async () => {
     for (const path of ["..", "a/..", "a/../..", "/x", "C:/Windows", "C:x", "//server/share", "\\\\server\\share", "a\\..\\b", "a.pdf:secret", "a.pdf::$DATA", "NUL", "a//b"]) {
-      expect(() => pathNames(path), path).toThrow();
+      expect(() => pathNames(path, "win32"), path).toThrow();
     }
     expect(pathNames("")).toEqual([]);
     expect(pathNames("3_증빙서류/입금 내역")).toEqual(["3_증빙서류", "입금 내역"]);
-    for (const path of ["..", "C:/", "C:", "사건 총람.xlsx:secret"]) expect(await get("list", { path }), path).toMatchObject({ status: 400 });
+    for (const path of process.platform === "win32" ? ["..", "C:/", "C:", "사건 총람.xlsx:secret"] : ["..", "C:/"]) expect(await get("list", { path }), path).toMatchObject({ status: 400 });
+  });
+
+  it.skipIf(process.platform === "win32")("drops, opens, renames and moves names a Mac allows", async () => {
+    const copy = await send("", { name: "Notes?", dir: true, dirs: ["aux"], files: [{ path: "aux/What next?.md", size: 1, modified: Date.now() }] }, [new Uint8Array([65])]);
+    expect(copy.status).toBe(201);
+    expect((await get("list", { path: "Notes?/aux" })).body.entries.map(entry => entry.name)).toEqual(["What next?.md"]);
+    expect((await post("rename", { path: "Notes?/aux/What next?.md", name: "At 12:30.md" })).status).toBe(200);
+    expect((await post("move", { from: "Notes?/aux/At 12:30.md", to: "" })).status).toBe(200);
+    expect(read("At 12:30.md")).toBe("A");
   });
 
   it("refuses a link or junction that leads outside the bot folder", async () => {
@@ -149,6 +175,26 @@ describe("folders pane paths", () => {
 });
 
 describe("folders pane listing", () => {
+  it("shows an empty folder and bin before the first message without making a folder", async () => {
+    folder = undefined;
+    const made = vi.fn();
+    disk.made = made;
+    expect(await get("list")).toEqual({ status: 200, body: { entries: [], more: false, pin: null, bin: 0 } });
+    expect(await get("bin")).toEqual({ status: 200, body: { items: [] } });
+    expect(await get("search", { q: "notes" })).toEqual({ status: 200, body: { results: [], more: false } });
+    expect(await get("tree")).toEqual({ status: 200, body: { folders: [], more: false } });
+    expect(made).not.toHaveBeenCalled();
+    expect(existsSync(join(DATA_DIR, "folders", "bot1"))).toBe(false);
+  });
+
+  it("still reports missing subfolders, writes without a folder and a lost project folder", async () => {
+    folder = undefined;
+    expect((await get("list", { path: "notes" })).status).toBe(404);
+    expect((await post("delete", { path: "notes.txt" })).status).toBe(404);
+    folder = join(root, "lost");
+    for (const route of ["list", "bin"]) expect(await get(route)).toMatchObject({ status: 404, ...errors("no folder") });
+  });
+
   it("lists one level by stat only, never reading a file", async () => {
     const listing = await get("list");
     expect(listing.status).toBe(200);
@@ -169,7 +215,7 @@ describe("folders pane listing", () => {
     put("2_제출서류/명세 요약.pdf");
     expect((await post("delete", { path: "2_제출서류/명세 요약.pdf" })).status).toBe(200);
     const found = await get("search", { q: "명세" });
-    expect(found.body).toEqual({ results: [expect.objectContaining({ path: "3_증빙서류/입금 내역/거래 명세서.pdf", name: "거래 명세서.pdf", dir: false })], more: false });
+    expect(found.body).toEqual({ platform: process.platform, results: [expect.objectContaining({ path: "3_증빙서류/입금 내역/거래 명세서.pdf", name: "거래 명세서.pdf", dir: false })], more: false });
     for (let n = 0; n < 205; n++) put(`many/명세 ${n}.pdf`);
     const capped = await get("search", { q: "명세" });
     expect(capped.body.results).toHaveLength(200);
@@ -263,8 +309,10 @@ describe("folders pane copy", () => {
   });
 
   it("turns away names Windows would refuse", async () => {
-    expect(await send("5_작업공간", ...single("CON.pdf", new Uint8Array([1])))).toMatchObject({ status: 400, ...errors("invalid") });
-    for (const path of ["../evil.pdf", "a/../../evil.pdf", "C:/evil.pdf"]) {
+    if (process.platform === "win32") expect(await send("5_작업공간", ...single("CON.pdf", new Uint8Array([1])))).toMatchObject({ status: 400, ...errors("invalid") });
+    const paths = ["../evil.pdf", "a/../../evil.pdf"];
+    if (process.platform === "win32") paths.push("C:/evil.pdf");
+    for (const path of paths) {
       expect(await send("5_작업공간", { name: "묶음", dir: true, dirs: [], files: [{ path, size: 1, modified: 0 }] }, [new Uint8Array([1])]), path).toMatchObject({ status: 400 });
     }
     expect(await send("..", ...single("x.pdf", new Uint8Array([1])))).toMatchObject({ status: 400 });
@@ -325,7 +373,9 @@ describe("folders pane rename", () => {
   it("turns away invalid Windows names and names in use", async () => {
     put("a.pdf");
     const invalid = ["", " ", "x".repeat(256), "a<b", "a>b", "a:b", "a\"b", "a/b", "a\\b", "a|b", "a?b", "a*b", "a\u0001b", "name.", "name ", "CON", "con.pdf", "Prn.txt", "AUX", "nul.docx", "COM1", "com9.pdf", "LPT1", "lpt9.xlsx"];
-    for (const name of invalid) expect(await post("rename", { path: "a.pdf", name }), name).toMatchObject({ status: 400, ...errors("invalid") });
+    for (const name of process.platform === "win32" ? invalid : ["", ".", "..", "a/b", "a\0b", "x".repeat(256)]) {
+      expect(await post("rename", { path: "a.pdf", name }), name).toMatchObject({ status: 400, ...errors("invalid") });
+    }
     expect(await post("rename", { path: "a.pdf", name: "사건 총람.XLSX" })).toMatchObject({ status: 409, ...errors("exists") });
     expect(await post("rename", { path: "a.pdf", name: "COM10.pdf" })).toMatchObject({ status: 200 });
     expect(read("사건 총람.xlsx")).toBe("사건 총람.xlsx");
@@ -333,6 +383,18 @@ describe("folders pane rename", () => {
 });
 
 describe("folders pane recycle bin", () => {
+  it("keeps deleted files visible when the project folder is cleared", async () => {
+    const path = "사건 총람.xlsx";
+    const deleted = await post("delete", { path });
+    folder = null;
+    expect((await get("bin")).body.items).toMatchObject([{ id: deleted.body.id, path, gone: true }]);
+    expect((await get("list")).body.bin).toBe(1);
+    expect((await post("restore", { id: deleted.body.id })).status).toBe(404);
+    folder = root;
+    expect((await post("restore", { id: deleted.body.id })).status).toBe(200);
+    expect(read(path)).toBe(path);
+  });
+
   it("takes only files, keeping their path and time, and restores them where they were", async () => {
     const path = "3_증빙서류/입금 내역/거래 명세서.pdf";
     const before = { hash: hash(join(root, path)), modified: statSync(join(root, path)).mtimeMs };

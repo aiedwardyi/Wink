@@ -134,7 +134,7 @@ describe("ShownImage", () => {
       const host = document.createElement("div");
       document.body.append(host);
       const root = createRoot(host);
-      await act(async () => root.render(createElement(AttachedImageGallery, { paths: [`/a/b/sent-${name}.png`] })));
+      await act(async () => root.render(createElement(AttachedImageGallery, { sent: { images: [`/a/b/sent-${name}.png`], names: {} } })));
       return { img: host.querySelector("img")!, button: host.querySelector("button")!, end: () => act(async () => root.unmount()) };
     };
     const first = await draw();

@@ -1,8 +1,12 @@
-import { flowScene } from "./flow";
+import { flowScene, type FlowSpec } from "./flow";
 
 const PERIOD = 12;
+const CALM = 0.49;
 
-export default flowScene({
+/** The light as the start page's glass has to know it, while that page is around. */
+export const waveLight = { seconds: 0, lamp: CALM };
+
+export const astra = {
   colors: {},
   period: PERIOD,
   density: (width, height) => Math.min(devicePixelRatio, 2560 / width, 1440 / height),
@@ -12,16 +16,39 @@ export default flowScene({
     const dark = uniform("dark");
     const px = uniform("px");
     const stretch = uniform("shape");
+    const lamp = uniform("lamp");
     const dial = api.layer.hasAttribute("data-dial-wave");
     gl.uniform1f(uniform("dial"), dial ? 1 : 0);
     gl.uniform1f(uniform("shine"), 0);
+    let dim = CALM;
+    let goal = CALM;
+    let rush = 0;
+    let ahead = 0;
+    let time = 0;
+    let before = -1;
     return (seconds) => {
       const { width, height } = gl.canvas;
       const scale = Math.max(1, Math.min(1.52, 1.35 * height / width));
       gl.uniform1f(stretch, scale);
       gl.uniform1f(px, 0.94 * scale / height);
       gl.uniform1f(dark, (dial ? api.layer.dataset.dialWave : api.skin()) === "astra-dark" ? 1 : 0);
-      gl.uniform1f(phase, seconds * (2 * Math.PI / PERIOD));
+      // The start page has its words at the left, so the dim spot moves there, and the wave rushes on the way in and back.
+      const dt = (api.time() - time) / 1000;
+      const { lamp: to = CALM } = api.layer.dataset;
+      if (Number(to) !== goal) {
+        goal = Number(to);
+        rush = 5;
+        if (before < 0) ahead = 4.2;
+      }
+      dim = api.reduced() || before < 0 ? goal : dim + (goal - dim) * (1 - Math.exp(-dt / 0.3));
+      rush *= Math.exp(-dt / 0.32);
+      if (before >= 0) ahead = (ahead + (seconds - before + PERIOD) % PERIOD * rush) % PERIOD;
+      time = api.time();
+      before = seconds;
+      const now = (seconds + ahead) % PERIOD;
+      gl.uniform1f(lamp, dim);
+      gl.uniform1f(phase, now * (2 * Math.PI / PERIOD));
+      if (api.layer.dataset.lamp) Object.assign(waveLight, { seconds: now, lamp: dim });
     };
   },
   vertex: `
@@ -34,7 +61,7 @@ export default flowScene({
   frag: `
     precision highp float;
     varying vec2 uv;
-    uniform float phase, dark, shine, dial, px, shape;
+    uniform float phase, dark, shine, dial, px, shape, lamp, open;
     float bell(float t){return exp2(-1.44*t*t);}
     float above(float v,float w){return 1.-smoothstep(-w,w,v);}
     vec3 tone(vec3 day,vec3 night){return mix(day,night,dark);}
@@ -42,8 +69,8 @@ export default flowScene({
       float x=uv.x;
       float y=(uv.y-.53)*shape+.53;
       float t=phase+.40;
-      float side=smoothstep(.04,.52,abs(x-.49));
-      float room=.19+.81*side;
+      float side=smoothstep(.04,.52,abs(x-lamp));
+      float room=mix(.19+.81*side,1.,open);
       float sweep=x+.053*sin(6.283*x-.53)+.023*sin(6.283*x-t-.30);
       // The back, middle and foreground follow long curves with a shared
       // direction. Lower harmonics carry the color through the bends.
@@ -101,4 +128,6 @@ export default flowScene({
       float noise=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;
       gl_FragColor=vec4(color+noise*(.87/255.)*fade,1.);
     }`,
-});
+} satisfies FlowSpec;
+
+export default flowScene(astra);
