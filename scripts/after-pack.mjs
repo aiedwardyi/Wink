@@ -1,7 +1,6 @@
 import { chmod, lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { buildGiveWay } from "../electron/give-way.mjs";
-import { buildPointAsk } from "../electron/point-ask.mjs";
+import { checkOwnFiles, OWN_FILES } from "./build-windows-own.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 import {
   executableTarget,
@@ -66,6 +65,23 @@ async function validateCloudflared(resources, platform, required) {
   );
 }
 
+async function requireKeptFile(file) {
+  await requireRegularFile(file);
+  const kept = path.join(OWN_FILES, path.basename(file));
+  if (!(await readFile(file)).equals(await readFile(kept))) throw new Error(`Packaged file is not the kept one: ${file} differs from ${kept}`);
+}
+
+const NODE_PTY_MAKER_FILES = ["pty.node", "conpty_console_list.node", "winpty.dll", "winpty-agent.exe"];
+
+export async function validateOwnFiles(resources, platform, required, base) {
+  if (platform !== "win32") return;
+  if (required) checkOwnFiles(base);
+  const names = await readdir(resources);
+  for (const name of ["give-way.dll", "point-ask.exe"]) {
+    if (required || names.includes(name)) await requireKeptFile(path.join(resources, name));
+  }
+}
+
 export async function validateNodePtyConpty(resources, platform, required) {
   if (platform !== "win32") return;
   const terminal = path.join(resources, "terminal");
@@ -93,6 +109,11 @@ export async function validateNodePtyConpty(resources, platform, required) {
   await requireRegularFile(path.join(release, "conpty.node"));
   await requireRegularFile(path.join(conpty, "conpty.dll"));
   await requireRegularFile(path.join(conpty, "OpenConsole.exe"));
+  const doubles = (await readdir(release)).filter((name) => /\.(?:node|dll|exe)$/i.test(name) && name !== "conpty.node");
+  if (doubles.length) throw new Error(`Packaged terminal holds a second build of the maker's files: ${doubles.join(", ")}`);
+  if (!required) return;
+  await requireKeptFile(path.join(release, "conpty.node"));
+  for (const name of NODE_PTY_MAKER_FILES) await requireRegularFile(path.join(root, "prebuilds", "win32-x64", name));
 }
 
 // macOS reads permission prompt text from each bundle's ko.lproj on a Korean Mac.
@@ -141,10 +162,7 @@ export default async function afterPack(context) {
   await validateNodePtyConpty(resources, context.electronPlatformName, Boolean(context.packager));
   await validateMacLocales(resources, context.electronPlatformName, Boolean(context.packager));
   await validateOrtNative(resources, context.electronPlatformName, context.arch, Boolean(context.packager));
-  if (context.packager && context.electronPlatformName === "win32") {
-    buildPointAsk(resources);
-    buildGiveWay(resources);
-  }
+  await validateOwnFiles(resources, context.electronPlatformName, Boolean(context.packager));
 
   if (context.electronPlatformName !== "linux") return;
 

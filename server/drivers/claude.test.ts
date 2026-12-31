@@ -183,7 +183,7 @@ describe("claudeUserContent", () => {
   it("adds one native block per store image, in tag order, after the untouched text", () => {
     const jpg = put(store, "b.jpg", JPEG);
     const png = put(store, "a.png", PNG);
-    const text = `look\n\n${tag(jpg)}\n\n${tag(png)}`;
+    const text = `look\n\n${tag(jpg).replace(" />", ' name="shop.jpg" />')}\n\n${tag(png)}`;
     expect(claudeUserContent(text, store)).toEqual([
       { type: "text", text },
       { type: "image", source: { type: "base64", media_type: "image/jpeg", data: JPEG.toString("base64") } },
@@ -831,7 +831,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
   const narrationPart1 = `https://example.com/a/${"a".repeat(478)}`;
   const narrationPart2 = "b".repeat(200);
   const narrationNotice = (summary: string) =>
-    `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${summary}". If it left out anything they need (an answer, links, numbers, commands, steps), say that once, in your final reply. Send nothing about it now, and don't mention this note.`;
+    `[Wink note, not from the user] Your last message between tool calls was long, so the user sees only this short version of it: "${summary}". If it left out anything they need (an answer, links, numbers, commands, steps), send just that now in one short line, or put it in your final reply. Otherwise ignore this note and don't mention it.`;
   const armSteerLog = () => {
     process.env.FAKE_CLAUDE_STEER_LOG = join(scratch, "steers.json");
   };
@@ -4556,19 +4556,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
   });
 
-  it("an installed CLI whose --version times out is not answering, not missing", async () => {
-    process.env.SLOW_VERSION_DELAY_MS = "20000";
+  it("waits for an installed CLI that needs 12 s to answer --version", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "12000";
     try {
       instance = await ClaudeDriver.create({
         instanceId: "claude-slow",
         displayName: undefined,
-        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        environment: { SLOW_VERSION_DELAY_MS: "12000" },
         enabled: true,
         config: { cli: SLOW_CLI, permissionMode: "acceptEdits" },
       });
       const snap = await instance.snapshot();
-      expect(snap).toMatchObject({ state: "unavailable", reason: "Check timed out" });
-      expect(snap.cliMissing).toBe(false);
+      expect(snap).toMatchObject({ state: "available", version: "slow-cli 9.9.9" });
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;
     }

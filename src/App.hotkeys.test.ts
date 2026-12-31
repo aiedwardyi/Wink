@@ -467,6 +467,29 @@ describe("worker list shortcut", () => {
     }
   });
 
+  it.each([false, true])("opens Find on Korean Cmd+F with group=%s", async (group) => {
+    const { host, press, unmount } = await mount(group);
+    try {
+      const key = await press({ code: "KeyF", key: "ㄹ", metaKey: true, altKey: false });
+      expect(key.defaultPrevented).toBe(true);
+      expect(Boolean(host.querySelector("[data-chat-find]"))).toBe(true);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it.each([false, true])("leaves a Find key with Alt in it to the typed character with group=%s", async (group) => {
+    const { host, press, unmount } = await mount(group);
+    try {
+      for (const init of [{ key: "[", ctrlKey: true }, { key: "ƒ", metaKey: true }, { key: "φ", ctrlKey: true }, { key: "f", ctrlKey: true }]) {
+        expect((await press({ code: "KeyF", ...init, altKey: true })).defaultPrevented, init.key).toBe(false);
+        expect(Boolean(host.querySelector("[data-chat-find]")), init.key).toBe(false);
+      }
+    } finally {
+      await unmount();
+    }
+  });
+
   it.each([false, true])("opens chat search on Ctrl+F from the terminal only beside the chat with phone=%s", async (phone) => {
     const { host, press, unmount } = await mount(false, phone);
     try {

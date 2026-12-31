@@ -22,6 +22,8 @@ export const SHORTCUTS = {
   timeline: ["Alt", "L"],
   terminal: ["Mod", "`"],
   palette: ["Mod", "K"],
+  find: ["Mod", "F"],
+  undo: ["Mod", "Z"],
   queue: ["Mod", "Enter"],
 } as const;
 
@@ -51,6 +53,13 @@ export const shortcutLabel = (id: ShortcutId, n?: number) => shortcutKeys(id, n)
 export function shortcutCode(id: ShortcutId): string {
   const key = SHORTCUTS[id].at(-1)!;
   return key === "`" ? "Backquote" : `Key${key}`;
+}
+
+// "Process" is a key an input method holds, so it has no letter of its own yet.
+const OTHER_SCRIPT = /^(?:Process$|(?!\p{Script=Latin})[\p{L}\p{M}])/u;
+
+export function shortcutLetter(event: Pick<KeyboardEvent, "code" | "key">, id: "find" | "palette" | "undo"): boolean {
+  return OTHER_SCRIPT.test(event.key) ? event.code === shortcutCode(id) : event.key.toUpperCase() === SHORTCUTS[id][1];
 }
 
 /** A Mac's Option key typing a character a US keyboard does not have on that key (@, [, an accent) into the focused text box or terminal: no shortcut may take it. */

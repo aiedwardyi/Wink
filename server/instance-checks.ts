@@ -5,13 +5,14 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 type Rows = Awaited<ReturnType<ProviderRegistry["describeKnown"]>>;
 
 export function createInstanceChecks(
-  registry: Pick<ProviderRegistry, "describeKnown" | "describeCached" | "onProbed" | "signedIn" | "standing">,
+  registry: Pick<ProviderRegistry, "describeKnown" | "describeCached" | "onProbed" | "signedIn" | "signInPending" | "standing">,
   publish: (rows: Rows) => void,
 ) {
   let waiting = false;
   let landed = 0;
   let signedIn = new Map<string, boolean | undefined>();
   let standing = new Map<string, string | undefined>();
+  const pending = new Set<string>();
   let pushes = Promise.resolve();
   const push = () => { pushes = pushes.then(describe).then(publish).catch(() => {}); };
   const describe = async () => {
@@ -28,7 +29,9 @@ export function createInstanceChecks(
   };
   registry.onProbed((id) => {
     landed += 1;
-    if (waiting || registry.standing(id) !== standing.get(id)) return push();
+    const ended = !registry.signInPending(id) && pending.delete(id);
+    if (registry.signInPending(id)) pending.add(id);
+    if (ended || waiting || registry.standing(id) !== standing.get(id)) return push();
     // A re-check answers only the window that asked; a confirmed sign-in change must reach every open one.
     const now = registry.signedIn(id);
     if (now !== undefined && signedIn.has(id) && now !== signedIn.get(id)) push();

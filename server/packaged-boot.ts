@@ -36,7 +36,7 @@ const early = startEarlyListen({ port: PORT, staticDir: STATIC_DIR });
 // waitForAppToken once identity (/api/health) is ready — without waiting
 // on the ~1.9MB harness module evaluation. index.js reuses OMB_COMMS_TOKEN.
 postAppToken(issuePackagedCommsToken());
-await startupTiming.track("firstPage", () => waitForFirstPage(early.server));
+await startupTiming.track("firstPage", () => waitForFirstPage(early.server, early.staticDir));
 if (enableHarnessCompileCache(process.env)) startupTiming.mark("compileCache");
 // Resolved at runtime so the bundled boot stays small and loads the sibling
 // fat harness after /api/health is already listening.

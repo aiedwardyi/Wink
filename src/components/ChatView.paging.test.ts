@@ -1734,6 +1734,30 @@ describe("open window and jump pill", () => {
       view === "chat" ? { bots: [bot(thread, false)], groups: [] } : { bots: [], groups: [room(thread, false)] });
   const flashed = (host: HTMLElement, id: string) => host.querySelector(`[data-mid="${id}"]`)?.lastElementChild?.classList.contains("ring-2");
 
+  it("frames the bubble from outside on a search jump, its row unclipped until the frame clears", async () => {
+    const thread = [say("m0", null, "user", "ask;"), say("b1", "m0", "bot", "bot reply;")];
+    serveReplyThread("chat", thread);
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("bot reply;"));
+    const bubble = (id: string) => host.querySelector(`[data-mid="${id}"] [data-orbit-message-content]`)!;
+    const row = (id: string) => bubble(id).closest("[data-settled] > *");
+    const original = bubble("b1").className;
+    for (const message of thread) {
+      await act(async () => {
+        await landOnSearchHit({
+          botId: "a", name: "A", threadId: "thread-a", messageId: message.id, role: message.role, kind: "text",
+          at: 1, snippet: message.text!, matchStart: 0, matchLength: 3, onActivePath: true,
+        }, store.state, store.dispatch);
+      });
+      expect(flashed(host, message.id)).toBe(false);
+      expect([...bubble(message.id).classList]).toEqual(expect.arrayContaining(["outline-2!", "outline-offset-2!", "outline-accent/70!"]));
+      if (message.id === "m0") expect([...row("m0")!.classList]).toContain("[content-visibility:visible]!");
+    }
+    await act(async () => store.dispatch({ type: "focusMessage", threadId: "thread-a", messageId: "m0" }));
+    expect(bubble("b1").className).toBe(original);
+    expect([...row("m0")!.classList]).not.toContain("[content-visibility:visible]!");
+  });
+
   it.each(["chat", "room"] as const)("keeps the newest %s rows when a reply jumps to a mounted message", async (view) => {
     serveReplyThread(view, replyThread("m290"));
     const host = await mount(view);

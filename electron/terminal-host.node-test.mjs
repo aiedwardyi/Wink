@@ -22,6 +22,7 @@ import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { paneTagged } from "./pane-reap.mjs";
 import { paneMailbox, terminalFakes } from "../server/testing/terminal-fakes.ts";
+import { removeTempDir } from "../server/testing/cleanup.ts";
 
 function fixture(options = {}) {
   const { defaults, ...f } = terminalFakes();
@@ -3425,7 +3426,7 @@ for (const status of ["DONE", "FAIL"]) test(`a ${status} report survives an idle
 
 test("a delivered Codex completion stays finished after restart", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-finished-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(dir));
   const file = path.join(dir, "runs.json");
   const f = stallFixture({ paneRuns: createPaneRuns(file) });
   t.after(() => f.host.dispose());
@@ -6740,6 +6741,30 @@ test("a user typing at a blip leaves the pane to the STALLED note", async (t) =>
   assert.match(f.notes[0].text, /^STALLED: /);
 });
 
+for (const shell of ["zsh", "bash"]) {
+  test(`a new ${shell} pane gets its startup files back after the Mac clears them`, async (t) => {
+    const f = fixture({ owner: () => f.owner, platform: "darwin", env: { SHELL: "/bin/" + shell, HOME: os.tmpdir() } });
+    t.after(() => f.host.dispose());
+    const open = async () => {
+      await f.host.openForBot("bot-1", { label: "shell" });
+      const { args, options } = f.children.at(-1);
+      return shell === "zsh" ? path.dirname(options.env.ZDOTDIR) : path.dirname(args[1]);
+    };
+    const dir = await open();
+    assert.equal(path.dirname(dir), os.tmpdir());
+    assert.match(path.basename(dir), /^orbit-shell-/);
+    const files = shell === "zsh" ? [".zshenv", ".zprofile", ".zshrc", ".zlogin"].map(name => path.join("zsh", name)) : ["orbit.bash"];
+    const read = root => files.map(file => fs.readFileSync(path.join(root, file), "utf8"));
+    const original = read(dir);
+    assert.equal(await open(), dir);
+    fs.rmSync(dir, { recursive: true });
+    const restored = await open();
+    assert.deepEqual(read(restored), original);
+    fs.unlinkSync(path.join(restored, files[0]));
+    assert.deepEqual(read(await open()), original);
+  });
+}
+
 const UNIX_SHELLS = [["bash", process.platform === "win32" ? path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "bin", "bash.exe") : "/bin/bash"], ["zsh", "/bin/zsh"]];
 for (const [name, shell] of UNIX_SHELLS) for (const platform of ["linux", "darwin"]) {
   // The pane's own shell, args and env, read over pipes: it loads the user's file, then marks each prompt and command.
@@ -7075,7 +7100,7 @@ const freePort = () => new Promise((resolve) => {
 test("closing a pane keeps a Wink started from it, the process that left the pane and what it starts", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
   const { dir, start, pids, close } = await handoffPane(t);
   copyInto(dir, "electron/entry.mjs", "electron/pane-reap.mjs");
-  writeInto(dir, { "package.json": '{ "type": "module" }\n', "electron/main.mjs": 'import { spawn } from "node:child_process";\nimport fs from "node:fs";\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nfs.writeFileSync("child.pid", `${child.pid}\\n`);\nfs.writeFileSync("main.pid", `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n' });
+  writeInto(dir, { "package.json": '{ "type": "module" }\n', "electron/main.mjs": 'import { spawn } from "node:child_process";\nimport fs from "node:fs";\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nfs.writeFileSync(new URL("../child.pid", import.meta.url), `${child.pid}\\n`);\nfs.writeFileSync(new URL("../main.pid", import.meta.url), `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n' });
   const wink = start(["electron/entry.mjs"]);
   const [main, child] = [await pids("main.pid"), await pids("child.pid")];
   assert.equal(main, wink);

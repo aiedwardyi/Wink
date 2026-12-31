@@ -323,6 +323,17 @@ it("sends one answer on a double tap or two quick choices on a group card, and r
   }
 });
 
+it("frees a bot at once when the server kept its line without a turn", async () => {
+  const saved = { ...accepted(bot.threadId), text: "Make me something." };
+  let answer = (_response: Response) => {};
+  await mount(() => Response.json({ messages: [], hasMore: false }), () => new Promise((resolve) => { answer = resolve; }), [{ ...bot, busy: false, activity: "idle" }]);
+  await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, sendId: "s1", text: saved.text }));
+  expect(store.state.bots[0]!.busy).toBe(true);
+  await act(async () => answer(Response.json({ ok: true, idle: true, threadId: bot.threadId, message: saved }, { status: 202 })));
+  await vi.waitFor(() => expect(store.state.bots[0]).toMatchObject({ busy: false, activity: "idle" }));
+  expect(store.state.acceptedSends[bot.threadId]).toBeUndefined();
+});
+
 describe("send reject after the server accepted", () => {
   it("returns a send stopped in another window with its quote", async () => {
     const threadId = bot.threadId;

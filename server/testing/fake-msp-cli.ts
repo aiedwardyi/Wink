@@ -31,6 +31,9 @@
 //                     decide is taken but answered with that settlement
 //                     failure, like Muse 1.4.2; a later decide is rejected
 //                     as already resolved and the tool completes the turn)
+//                   | approval-judged (like Muse 1.5.5 without its sandbox: a
+//                     shell call runs unasked unless the session has the
+//                     :ask-me profile and promptUnmatched)
 //                   | resume-stale-cancel (before the turn/start ack, the
 //                     resumed session replays turn/completed cancelled for
 //                     the prior turn a killed host left open; then happy)
@@ -71,6 +74,8 @@
 //                   naming workspaceRoot is refused with its error.
 //   FAKE_MSP_SESSION_ID  the id session/start opens (default fake-msp-session).
 //   FAKE_MSP_START_FAILS  1: session/start is refused.
+//   FAKE_MSP_MODE_REFUSED  1: session/setApprovalMode is refused.
+//   FAKE_MSP_TOOL   the tool an approval names (default shell).
 //   FAKE_MSP_REFUSE_MODEL  a model this host doesn't serve: session/start asking
 //                   for it opens on the default, and session/setModel to it is refused.
 //   FAKE_MSP_USAGE     JSON result for usage/read.
@@ -208,13 +213,15 @@ const recordDecide = (entry: unknown) => {
 const approvalParams = {
   approvalId: "fake-approval-1",
   availableChoices: [
+    // Muse promises no order, so the wider yes stands first
+    { choiceId: "allow-session", decision: "approvedForSession", label: "Allow for session", scope: "session" },
     { choiceId: "allow-once", decision: "approved", label: "Allow once", scope: "once" },
     { choiceId: "deny", decision: "denied", label: "Deny", scope: "once" },
   ],
   currentRequirementId: { approvalId: "fake-approval-1", sourceIndex: 0 },
   itemId: ITEM_ID,
   sessionId: SESSION_ID,
-  toolName: "shell",
+  toolName: process.env.FAKE_MSP_TOOL ?? "shell",
   rawArgs: "echo hi",
   turnId: TURN_ID,
 };
@@ -236,6 +243,8 @@ const userInputParams = {
   sessionId: SESSION_ID,
 };
 
+let approvalMode: unknown;
+let profile: unknown;
 let awaitingDecide = false;
 let decided = false;
 let awaitingAnswer = false;
@@ -360,8 +369,10 @@ function handle(msg: any) {
         ...(sessionMcp(msg) ? { mcpServers: sessionMcp(msg) } : {}),
         // undefined drops out of the JSON dump: only check sessions send approvalMode
         approvalMode: msg.params?.approvalMode,
+        permissionProfile: msg.params?.permissionProfile,
         workspaceRoot: msg.params?.approvalMode ? msg.params.workspaceRoot : undefined,
       });
+      ({ approvalMode, permissionProfile: profile } = msg.params ?? {});
       const modelId = typeof msg.params?.modelId === "string" && msg.params.modelId !== process.env.FAKE_MSP_REFUSE_MODEL ? msg.params.modelId : "fake-msp-default";
       const models = readModels();
       models[SESSION_ID] = modelId;
@@ -384,6 +395,8 @@ function handle(msg: any) {
         out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message } });
         break;
       }
+      approvalMode = undefined;
+      profile = msg.params?.permissionProfile;
       const resumedId = msg.params?.sessionId ?? SESSION_ID;
       if (READ_OUT && typeof msg.params?.workspaceRoot === "string") writeFileSync(`${READ_OUT}.roots.json`, JSON.stringify({ ...sessionRoots(), [resumedId]: msg.params.workspaceRoot }));
       result(msg.id, {
@@ -516,7 +529,7 @@ function handle(msg: any) {
         });
         return;
       }
-      if (mode === "approval" || mode === "approval-request" || mode === "approval-both" || mode === "approval-staged" || mode === "approval-stale" || mode === "approval-decide-fails" || mode === "approval-settle-fails") {
+      if (mode === "approval" || (mode === "approval-judged" && profile === ":ask-me" && approvalMode === "promptUnmatched") || mode === "approval-request" || mode === "approval-both" || mode === "approval-staged" || mode === "approval-stale" || mode === "approval-decide-fails" || mode === "approval-settle-fails") {
         if (mode === "approval-request") {
           out({ jsonrpc: "2.0", id: 7001, method: "approval/request", params: approvalParams });
         } else if (mode === "approval-both") {
@@ -614,6 +627,16 @@ function handle(msg: any) {
     case "session/setReasoningEffort": {
       recordConfig({ method: msg.method, params: msg.params ?? null });
       result(msg.id, { commandId: msg.params?.commandId ?? null, status: "accepted" });
+      break;
+    }
+    case "session/setApprovalMode": {
+      recordConfig({ method: msg.method, params: msg.params ?? null });
+      if (process.env.FAKE_MSP_MODE_REFUSED === "1") {
+        out({ jsonrpc: "2.0", id: msg.id, error: { code: -32030, message: "approval mode refused" } });
+        break;
+      }
+      approvalMode = msg.params?.mode;
+      result(msg.id, { commandId: msg.params?.commandId ?? null, status: "accepted", applyOutcome: "completed" });
       break;
     }
     case "session/setModel": {

@@ -234,6 +234,11 @@ it("asks nothing for a folder without a GitHub project", async () => {
   expect(gh).not.toHaveBeenCalled();
 });
 
+async function allRead(res: Response) {
+  const reader = res.body!.getReader();
+  for (let text = ""; !text.endsWith("\n\n") || text.slice(text.lastIndexOf("data: ")).includes('"reading":true');) text += new TextDecoder().decode((await reader.read()).value);
+}
+
 it("serves the project of the helper in view, else the bot's own folder", async () => {
   const own = repo("https://github.com/o/own"), helper = repo("https://github.com/o/helper"), plain = temp();
   const gh = github({ open: () => answer([]) });
@@ -251,7 +256,7 @@ it("serves the project of the helper in view, else the bot's own folder", async 
   const project = async (worker: string) => (await fetch(`${at}/prs?worker=${worker}`).then(res => res.json() as Promise<MapPrs>)).repo;
   expect(await project("")).toBe("own");
   const abort = new AbortController();
-  await (await fetch(`${at}/live`, { signal: abort.signal })).body!.getReader().read();
+  await allRead(await fetch(`${at}/live`, { signal: abort.signal }));
   abort.abort();
   expect(await project("here")).toBe("helper");
   expect(await project("plain")).toBe("own");
@@ -274,7 +279,7 @@ it("serves the project another helper works in when neither the helper in view n
   const ask = async (query: string) => (await fetch(`${at}/prs?${query}`).then(res => res.json() as Promise<MapPrs | null>))?.repo;
   expect(await ask("worker=script")).toBeUndefined();
   const abort = new AbortController();
-  await (await fetch(`${at}/live`, { signal: abort.signal })).body!.getReader().read();
+  await allRead(await fetch(`${at}/live`, { signal: abort.signal }));
   expect(await ask("worker=script")).toBe("helper");
   expect(await ask("worker=script&cached=1")).toBe("helper");
   abort.abort();
@@ -298,7 +303,7 @@ it("answers for the task that asks, whichever task is open, and marks a list fro
   expect(await ask("worker=&thread=t2")).toEqual(["sails", undefined]);
   expect(await ask("worker=&thread=t1")).toEqual(["harbor", undefined]);
   const abort = new AbortController();
-  await (await fetch(`${at}/live?thread=t1`, { signal: abort.signal })).body!.getReader().read();
+  await allRead(await fetch(`${at}/live?thread=t1`, { signal: abort.signal }));
   expect(await ask("worker=self-sails&thread=t1")).toEqual(["sails", true]);
   expect(await ask("worker=self-sails&thread=t1&cached=1")).toEqual(["sails", true]);
   expect(await ask("worker=self-sails&thread=t2")).toEqual(["sails", undefined]);

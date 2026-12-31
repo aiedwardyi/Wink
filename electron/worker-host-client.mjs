@@ -306,7 +306,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       const nonce = randomUUID();
       const pipe = `\\\\.\\pipe\\wink-worker-${createHash("sha256").update(path.resolve(slot)).digest("hex").slice(0, 16)}-${nonce}`;
       const began = performance.now();
-      const launched = await Promise.resolve().then(() => launch({ root: runtimeRoot, executable, ptyModule: ptyModule(), slot, launch: { nonce, secret: randomBytes(32).toString("hex"), pipe, install }, env: { ...terminalEnvironment(env), ELECTRON_RUN_AS_NODE: "1" } }))
+      const launched = await Promise.resolve().then(() => launch({ root: runtimeRoot, executable, ptyModule: ptyModule(), slot, launch: { nonce, secret: randomBytes(32).toString("hex"), pipe, install }, env: { ...terminalEnvironment(env), ELECTRON_RUN_AS_NODE: "1" }, publishMs }))
         .catch((error) => { throw down("missing", error.message); });
       for (const deadline = Date.now() + publishMs; Date.now() < deadline; await wait(50)) {
         const record = await readRecord(path.join(slot, "host.json"));
@@ -333,7 +333,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     }, (error) => {
       fault = { reason: error.reason ?? "not answering", detail: error.message };
       tell(fault.reason, fault.detail);
-      retryAt = Date.now() + retryMs;
+      retryAt = fault.reason === "missing" ? 0 : Date.now() + retryMs;
       return false;
     }).finally(() => { connecting = null; });
     return connecting;

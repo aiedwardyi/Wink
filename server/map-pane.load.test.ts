@@ -52,6 +52,7 @@ async function open(workers: MapPaneRecord[], reason?: () => string | undefined)
       if (end >= 0) {
         const data: MapSnapshot = JSON.parse(buffered.slice(6, end));
         buffered = buffered.slice(end + 2);
+        if (data.reading) continue;
         seen.push(data);
         if (check(data)) return data;
       } else {

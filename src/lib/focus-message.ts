@@ -1,7 +1,4 @@
-// Landing on a message: after a search hit, scroll the row into view and
-// flash it. Rows are wrapped in `display: contents` (no box of their own),
-// so the wrapper carries data-mid and its last child — the bubble/chip,
-// after any day separator — is what gets scrolled and highlighted.
+// The data-mid wrapper uses display: contents, so scroll its last child past any day separator.
 import { useLayoutEffect } from "react";
 import { api, useStore, type Action } from "@/state/store";
 import { findCurrentId, findRowSelector, revealFindMatch, subscribeFindCurrent } from "@/lib/chat-find";
@@ -18,16 +15,27 @@ interface SearchLandingState {
   groups: readonly SearchOwner[];
 }
 
-const FLASH_CLASSES = ["ring-2", "ring-accent/70", "rounded-2xl", "transition-shadow"];
+const ROW_FLASH = ["ring-2", "ring-accent/70", "rounded-2xl", "transition-shadow"];
+// Skins own the bubble's shadow. Outside it the frame shows on any bubble color and stays off bare text.
+const BUBBLE_FLASH = ["outline-2!", "outline-offset-2!", "outline-accent/70!", "transition-[outline-color]"];
+// A settled row clips paint outside its box.
+const UNCLIPPED = "[content-visibility:visible]!";
 // Widens the ring past a bot row's bare text without moving the text.
-const BOT_ROW_ROOM = ["box-content", "px-3", "-mx-3"];
+const BOT_ROW_FLASH = [...ROW_FLASH, "box-content", "px-3", "-mx-3"];
 const TALL_TARGET_MARGIN = 16;
 const LANDING_ROWS = 12;
 
 export function flashMessage(target: HTMLElement, untilFindMoves = false) {
-  const flash = target.dataset.orbitMessage === "bot" ? [...FLASH_CLASSES, ...BOT_ROW_ROOM] : FLASH_CLASSES;
+  const flash = target.hasAttribute("data-orbit-message-content")
+    ? BUBBLE_FLASH
+    : target.dataset.orbitMessage === "bot" ? BOT_ROW_FLASH : ROW_FLASH;
+  const row = flash === BUBBLE_FLASH ? target.closest("[data-settled] > *") : null;
   target.classList.add(...flash);
-  const clear = () => target.classList.remove(...flash);
+  row?.classList.add(UNCLIPPED);
+  const clear = () => {
+    target.classList.remove(...flash);
+    row?.classList.remove(UNCLIPPED);
+  };
   const timer = untilFindMoves ? undefined : setTimeout(clear, 1800);
   return () => {
     clearTimeout(timer);
@@ -139,6 +147,7 @@ export async function landOnSearchHit(
     type: "focusMessage",
     threadId: hit.threadId,
     messageId: hit.messageId,
+    fromSearch: true,
     query: query?.trim() || undefined,
   });
   return true;
@@ -177,7 +186,8 @@ export function useFocusMessage(threadId: string, ready: boolean) {
       restoreChatChrome();
       // A find hit with nothing to mark keeps its ring until find moves on.
       const held = !match && findCurrentId() === focus.messageId;
-      unflash = flashMessage(target, held);
+      const bubble = focus.fromSearch && target.querySelector<HTMLElement>("[data-orbit-message-body] > [data-orbit-message-content]");
+      unflash = flashMessage(bubble || target, held);
       if (held) {
         unsubscribe = subscribeFindCurrent(() => {
           if (findCurrentId() !== focus.messageId) unflash?.();

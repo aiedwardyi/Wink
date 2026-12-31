@@ -1836,11 +1836,17 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       rejectPending(session, cause);
     }
   };
-  let marksDir = null;
+  const marksDirs = [];
   // A folder that can't be written leaves the shell unmarked, so its panes stay unknown.
   const shellMarks = (shell, paneEnv) => {
-    try { marksDir ??= writeShellMarks(); } catch { return null; }
-    return unixShellMarks(shell, marksDir, platform === "darwin", paneEnv);
+    let dir = marksDirs.at(-1);
+    try {
+      if (!dir || !fs.existsSync(path.join(dir, "orbit.bash")) || Object.keys(ZSH_MARKS).some(name => !fs.existsSync(path.join(dir, "zsh", name)))) {
+        dir = writeShellMarks();
+        marksDirs.push(dir);
+      }
+    } catch { return null; }
+    return unixShellMarks(shell, dir, platform === "darwin", paneEnv);
   };
   const start = async ({ key, event, input, folder, cwd, cancelPromise, botPane = false, worker = null, moved = null, id = moved?.id ?? randomUUID(), prepareCommand }) => {
     const shell = platform === "win32"
@@ -3040,7 +3046,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (disposal) return disposal;
       disposed = true;
       paneCleanup?.dispose();
-      if (marksDir) fs.rm(marksDir, { recursive: true, force: true }, () => {});
+      for (const dir of marksDirs) fs.rm(dir, { recursive: true, force: true }, () => {});
       if (stallTimer) clearInterval(stallTimer);
       active.clear();
       const stopping = [...sessions.values()];

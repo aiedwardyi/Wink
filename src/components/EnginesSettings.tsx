@@ -132,7 +132,7 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstalli
   const name = <><span className="min-w-0 break-words text-[14px] font-semibold text-ink">{current.displayName}</span>
     {update}</>;
   return (
-    <div data-engine-row={current.instanceId} className="min-w-0">
+    <div data-engine-row={current.instanceId} data-one-press="" className="min-w-0">
       {engineChecking(current) && !signingIn ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
       : needsCli(current) ? (
         <>

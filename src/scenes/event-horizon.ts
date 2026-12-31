@@ -1,4 +1,4 @@
-import { flowScene } from "./flow";
+import { VERT, flowScene } from "./flow";
 import type { SceneModule } from "./scene-host";
 
 const PERIOD = 40;
@@ -71,6 +71,8 @@ function atlas() {
   lightPaths(image.data);
   return image;
 }
+// Worked out as the chunk lands: in a tile's first frame it holds up a scroll.
+const ATLAS = atlas();
 
 const FRAG = `
 precision highp float;
@@ -322,9 +324,10 @@ void main() {
 
 export default {
   pauseOnBlur: true,
+  shaders: [VERT, FRAG],
   create(api) {
     return flowScene({
-      frag: FRAG, period: PERIOD, colors: {}, bloom: BLOOM, extra: atlas,
+      frag: FRAG, period: PERIOD, colors: {}, bloom: BLOOM, extra: () => ATLAS,
       density(w, h) {
         const cap = h < 300 ? 2 : w < h ? 1.75 : 1.5;
         return Math.min(Math.max(1.5, devicePixelRatio || 1), cap, Math.sqrt(3_000_000 / (w * h)));

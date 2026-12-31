@@ -8,6 +8,7 @@ import { mapBase } from "./map-base.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createMapEvents } from "./map-events.mjs";
 import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
+import { removeTempDir } from "../server/testing/cleanup.ts";
 
 test("captures launch HEAD and persists it while tolerating older pane records", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-map-base-"));
@@ -28,7 +29,7 @@ test("captures launch HEAD and persists it while tolerating older pane records",
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(saved.find(run => run.id === "new").baseHead, head);
     assert.equal(saved.find(run => run.id === "old").baseHead, undefined);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { await removeTempDir(root); }
 });
 
 test("streams only the watched bot's pane lifecycle and detaches on close", async () => {

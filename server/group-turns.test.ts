@@ -369,6 +369,22 @@ describe("a reply to a member's line", () => {
     expect(store.messagesFor(group.threadId).at(-1)).toMatchObject({ kind: "activity", tool: { name: expect.stringContaining(archivedLine(ray.name)), ok: false } });
   });
 
+  it.each([
+    ["is tagged", { kind: "mentions" }, true],
+    ["leads the group", { kind: "member" }, false],
+  ] as const)("shows a notice in the chat when an archived bot %s and others are active", async (_when, rule, tagged) => {
+    const client = "../src/lib/activity-runs.ts", words = "../src/lib/error-text.ts";
+    const { activityVisibleInChat }: { activityVisibleInChat(row: Message, showToolCalls: boolean): boolean } = await import(client);
+    const { chatErrorText }: { chatErrorText(line: string, bot: string, translate: (key: string, vars?: object) => string): { text: string } } = await import(words);
+    store.patchBot(ray.id, { name: "Quill", hidden: true });
+    store.patchGroup(group.id, { defaultResponder: rule.kind === "member" ? { kind: "member", botId: ray.id } : rule });
+    const { start, ran } = groupTurn();
+    expect(await ran(() => start(group.id, tagged ? "@Quill take this" : "take this"))).toEqual([]);
+    const row = store.messagesFor(group.threadId).at(-1)!;
+    expect(activityVisibleInChat(row, false)).toBe(true);
+    expect(chatErrorText(row.tool!.name, "", (key, vars) => JSON.stringify([key, vars])).text).toBe('["errors.mentionArchived",{"engine":"","name":"Quill"}]');
+  });
+
   it("wakes no lead or everyone for a reply to an archived member", async () => {
     for (const defaultResponder of [{ kind: "everyone" }, { kind: "member", botId: kai.id }] as const) {
       store.patchGroup(group.id, { defaultResponder });

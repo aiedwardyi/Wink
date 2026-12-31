@@ -153,6 +153,66 @@ it("starts the AI from the rows the prompt needs, and the whole chat loads after
   expect(lines(ROWS).filter(({ follows }) => !follows)).toEqual([]);
 }, 120_000);
 
+function card(id: string) {
+  const db = new DatabaseSync(join(home!, ".orbit", "messages.db"));
+  const row = JSON.parse(String(db.prepare("SELECT json FROM messages WHERE thread_id = 'long' AND id = ?").get(id)!.json));
+  db.close();
+  return row.card;
+}
+
+/** A question at the chat's end, stored while no server runs. */
+function ask(id: string, subtitle: string) {
+  const db = new DatabaseSync(join(home!, ".orbit", "messages.db"));
+  const parentId = db.prepare("SELECT active_leaf_id AS id FROM thread_state WHERE thread_id = 'long'").get()!.id;
+  const row = { id, at: Date.now(), parentId, role: "bot", kind: "options", card: { title: "Question", subtitle, options: ["Red", "White"], askUser: true, staysOpen: true } };
+  db.prepare("INSERT INTO messages (thread_id, id, at, role, kind, json) VALUES ('long', ?, ?, ?, ?, ?)").run(id, row.at, row.role, row.kind, JSON.stringify(row));
+  db.prepare("UPDATE thread_state SET active_leaf_id = ? WHERE thread_id = 'long'").run(id);
+  db.close();
+}
+
+it("shows an answer on its question before the whole chat has loaded, also where the AI's start waits for it", async () => {
+  await longChat();
+  ask("roses", "Which roses?");
+  const hold = join(home!, "load");
+  const api = await boot({ hold });
+  const sent = api("POST", "/api/bots/bot-long/messages", { text: "White", cardId: "roses", answered: "White" });
+  await expect.poll(() => card("roses").answered, { timeout: 15_000 }).toBe("White");
+  expect(turns()).toEqual([]);
+  writeFileSync(hold, "");
+  expect((await sent).status).toBe(202);
+  await expect.poll(settled, { timeout: 30_000 }).toBe(1);
+  expect(turns()[0]!.input.text).toContain("White");
+}, 120_000);
+
+it("takes an answer to a question and starts the AI before the whole chat has loaded", async () => {
+  await longChat();
+  let api = await boot();
+  await say(api, "first of the day");
+  await expect.poll(settled, { timeout: 30_000 }).toBe(1);
+  await stopHarness(child);
+  ask("vase", "Which vase?");
+  ask("roses", "Which roses?");
+  const hold = join(home!, "load");
+  api = await boot({ hold });
+  const bot = "/api/bots/bot-long";
+  const soon = async (method: string, path: string, body: unknown) => {
+    let answer: unknown = "waits for the whole chat";
+    void api(method, path, body).then((res) => { answer = res; }, () => {});
+    await expect.poll(() => typeof answer, { timeout: 15_000 }).toBe("object");
+    return answer;
+  };
+  expect(await soon("POST", `${bot}/messages`, { text: "White", cardId: "roses", answered: "White" })).toMatchObject({ status: 202, body: { message: { text: "White", answersCard: "roses" } } });
+  expect(card("roses").answered).toBe("White");
+  await expect.poll(settled, { timeout: 30_000 }).toBe(2);
+  const turn = turns()[1]!;
+  expect({ loaded: turn.loaded, asked: turn.input.text.includes("Which roses?"), answered: turn.input.text.includes("White") }).toEqual({ loaded: false, asked: true, answered: true });
+  expect(card("vase").answered).toBeUndefined();
+  expect(await soon("PATCH", `${bot}/cards/vase`, { dismissed: true })).toMatchObject({ status: 200 });
+  writeFileSync(hold, "");
+  expect(await api("POST", `${bot}/messages`, { text: "Red", cardId: "roses", answered: "Red" })).toMatchObject({ status: 409, body: { message: { card: { answered: "White" } } } });
+  expect(lines(ROWS).filter(({ follows }) => !follows)).toEqual([]);
+}, 120_000);
+
 it("reads the whole chat at once when a change of account began the AI's session", async () => {
   await longChat();
   let api = await boot();

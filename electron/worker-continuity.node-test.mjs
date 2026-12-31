@@ -8,6 +8,7 @@ import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { endedPanes } from "./worker-host-identity.mjs";
 import { adoptWorkers } from "./worker-host-adopt.mjs";
+import { removeTempDir } from "../server/testing/cleanup.ts";
 
 const turn = () => new Promise(setImmediate);
 const start = id => "\x1b]133;C;" + id + ";\x07";
@@ -19,7 +20,7 @@ function fixture(t, options = {}) {
   const hosts = [];
   t.after(async () => {
     await Promise.all(hosts.map(host => host.dispose()));
-    fs.rmSync(root, { recursive: true, force: true });
+    await removeTempDir(root);
   });
   const panes = new Map();
   const children = [];

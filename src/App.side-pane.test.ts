@@ -80,6 +80,29 @@ afterEach(async () => {
 });
 
 describe("side pane", () => {
+  it("stays open when Escape clears the sidebar search and closes on the next Escape", async () => {
+    await act(async () => root.render(createElement(App)));
+    const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+    const escape = () => act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await act(async () => {
+      search.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      search.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "Sc");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", altKey: true, bubbles: true, cancelable: true }));
+      await vi.dynamicImportSettled();
+    });
+    await vi.waitFor(() => expect(openTab()).toBe("media"));
+    expect(search.isConnected).toBe(true);
+    await escape();
+    expect(search.value).toBe("");
+    expect(openTab()).toBe("media");
+    await escape();
+    expect(Boolean(watchPanel())).toBe(false);
+  });
+
   it("stays open across a bot hop and shows that chat's own tabs", async () => {
     await act(async () => root.render(createElement(App)));
     await act(async () => pane.showMedia("t1"));

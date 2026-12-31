@@ -345,6 +345,7 @@ describe("big file recovery", () => {
     await pick(host.querySelectorAll<HTMLInputElement>('input[type="file"]')[1]!, clip());
     await vi.waitFor(() => expect(draft()).toEqual([expect.objectContaining({ kind: "file", path: "/pc/Wink/clip.mp4", uploadId })]));
     expect(routes).toEqual(expected);
+    expect(document.activeElement).toBe(host.querySelector("textarea"));
   });
 
   it("says in the box why an upload is stuck and clears it once the upload is removed", async () => {

@@ -37,23 +37,15 @@ const ALSO_ANIMATED_IDS: readonly SkinId[] = ["precision-arcade", "precision-arc
 const WAVE_STILLS: Partial<Record<SkinId, string>> = { astra: astraTall, "astra-dark": astraDarkTall };
 const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
 
-/** An animated theme's own scene, looping while its tile is visible; a still tile under reduced motion. */
+/** An animated theme's own scene, built once and looping while its tile is visible; a still tile under reduced motion. */
 function MiniScene({ scene }: { scene: SceneId }) {
   const layer = useRef<HTMLDivElement>(null);
   const covered = useWaveCovered(scene === "astra");
-  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
-  useEffect(() => {
-    // Pausing offscreen loops still holds GPU contexts that can evict the first tile when chat starts.
-    const thread = layer.current?.parentElement;
-    if (!thread || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver((entries) => setVisible(entries[entries.length - 1]!.isIntersecting));
-    observer.observe(thread);
-    return () => observer.disconnect();
-  }, []);
+  const [round, setRound] = useState(0);
   useEffect(() => {
     const el = layer.current;
     const tile = el?.closest<HTMLElement>("[data-skin]");
-    if (covered || !visible || !el || !tile) return;
+    if (!el || !tile) return;
     let live = true;
     let host: SceneHost | undefined;
     // A phone lays the scene out at its still's size; it covers the thread as the still does (scenes.css). Layout sizes: ancestors may be mid-transform.
@@ -89,8 +81,18 @@ function MiniScene({ scene }: { scene: SceneId }) {
       host = undefined;
       delete el.dataset.live;
     };
-    // Context loss does not bubble. Reveal the existing still instead of a broken canvas.
-    el.addEventListener("webglcontextlost", stopScene, true);
+    let gone = false;
+    let back: IntersectionObserver | undefined;
+    // Context loss does not bubble. Reveal the existing still, and build again only after it left the view: in sight it could take another tile's context.
+    const lose = () => {
+      stopScene();
+      back ??= new IntersectionObserver((entries) => {
+        if (gone && entries[entries.length - 1]!.isIntersecting) setRound((n) => n + 1);
+        gone = !entries[entries.length - 1]!.isIntersecting;
+      });
+      back.observe(el);
+    };
+    el.addEventListener("webglcontextlost", lose, true);
     const cancel = reducedMotion() ? () => {} : startTogether({
       scene,
       start(module) {
@@ -112,13 +114,14 @@ function MiniScene({ scene }: { scene: SceneId }) {
       live = false;
       cancel();
       fit.disconnect();
-      el.removeEventListener("webglcontextlost", stopScene, true);
+      back?.disconnect();
+      el.removeEventListener("webglcontextlost", lose, true);
       stopScene();
       still?.remove();
       delete el.dataset.still;
     };
-  }, [scene, visible, covered]);
-  return <div ref={layer} data-mini-scene={scene} />;
+  }, [scene, round]);
+  return <div ref={layer} data-mini-scene={scene} data-covered={covered || undefined} />;
 }
 
 /**

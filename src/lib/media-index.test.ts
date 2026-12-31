@@ -106,17 +106,17 @@ describe("media index", () => {
 
   it("finds the same pictures the transcript shows", () => {
     const messages: Message[] = [
-      { id: "u1", at: 1, role: "user", kind: "text", text: 'look\n<attached-image path="C:\\att\\abc-1.png" />\n<attached-image path="C:\\att\\not an id.png" />' },
+      { id: "u1", at: 1, role: "user", kind: "text", text: 'look\n<attached-image path="C:\\att\\abc-1.png" />\n<attached-image path="C:\\att\\abc-4.png" name="shop.png" />\n<attached-image path="C:\\att\\not an id.png" />' },
       { id: "s1", at: 2, role: "bot", kind: "screen", image: "C:\\att\\screen-2.webp" },
       { id: "b1", at: 3, role: "bot", kind: "text", text: "![a](/api/attachments/abc-3.png) ![](https://example.com/x/y.jpg?s=1) ![nope](javascript:alert(1)) ![data](data:image/png;base64,AAAA) ![b][ref] ![file](/api/threads/t1/linked-file?path=C%3A%5Cw%5Cplot.png)\n\n[ref]: https://example.com/ref.gif" },
       { id: "b2", at: 4, role: "bot", kind: "text", text: "![gone](/api/attachments/gone.png)", summarized: true },
     ];
     const found = messages.map((message) => {
-      const pictures = messageRefs(message).filter((ref) => ref.kind === "a" || ref.kind === "u").map((ref) => ({ src: mediaKey("t1", ref), name: ref.name }));
+      const pictures = messageRefs(message).filter((ref) => ref.kind === "a" || ref.kind === "s" || ref.kind === "u").map((ref) => ({ src: mediaKey("t1", ref), name: ref.name }));
       expect(pictures).toEqual(mediaList([message]).map(({ src, name }) => ({ src, name })));
       return pictures.length;
     });
-    expect(found).toEqual([1, 1, 4, 0]);
+    expect(found).toEqual([2, 1, 4, 0]);
   });
 
   it("lists a long chat's oldest picture in the first answer", async () => {

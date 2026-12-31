@@ -521,7 +521,7 @@ const Bubble = memo(function Bubble({
         <div className="relative w-full">
           <div data-orbit-message-content className="contents">
             {attachedImages && attachedImages.images.length > 0 && (
-              <AttachedImageGallery paths={attachedImages.images} className="ml-3 max-w-[min(42rem,78%)] justify-start pl-3" />
+              <AttachedImageGallery sent={attachedImages} className="ml-3 max-w-[min(42rem,78%)] justify-start pl-3" />
             )}
             <PeerMessageBody text={visibleText} short />
             {attachedImages && <FileAttachmentRows files={attachedImages.files} threadId={threadId} className="mt-2 ml-3 max-w-[min(42rem,78%)] pl-3" />}
@@ -557,6 +557,7 @@ const Bubble = memo(function Bubble({
             {message.kind === "text" && !webhookView && (!message.placeholder || queuedActions?.editable) && (
               <WhileEditable waiting={message.placeholder}>
                 <button
+                  data-one-press=""
                   onClick={() => onStartEdit(message)}
                   aria-label={t("chat.editMessage")}
                   className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
@@ -607,7 +608,7 @@ const Bubble = memo(function Bubble({
           ) : user ? (
             <>
               {attachedImages && attachedImages.images.length > 0 && (
-                <AttachedImageGallery paths={attachedImages.images} />
+                <AttachedImageGallery sent={attachedImages} />
               )}
               <div className={cn(collapsible && USER_FOLD_CLASS)}>
                 {callMark}

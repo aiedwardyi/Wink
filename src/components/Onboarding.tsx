@@ -3,6 +3,9 @@ import { Loader2 } from "lucide-react";
 import { useStore } from "@/state/store";
 import { isHandPickedEngineKind, isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
+import { defaultModelSelection } from "@/lib/default-engine";
+import { signsInElsewhere } from "@/lib/devices-setup";
+import { keepNoAiYet } from "@/lib/no-ai-yet";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
 import { engineReady } from "./EngineSetup";
@@ -167,7 +170,9 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   };
   const skip = () => {
     trackButton("setup-skip", "engine", "ok");
-    onDone();
+    if (defaultModelSelection(state.instances) || signsInElsewhere()) return onDone();
+    keepNoAiYet(true);
+    setStep(2);
   };
   const finish = () => {
     if (!hasReadyEngine) return onDone();
@@ -183,7 +188,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
 
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
-    <div className={`orbit-inset-aware fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh] md:pb-4 md:pt-[max(16px,calc(8vh-44px))]" : "items-center"}`}>
+    <div data-one-press="" className={`orbit-inset-aware fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh] md:pb-4 md:pt-[max(16px,calc(8vh-44px))]" : "items-center"}`}>
       <Behind />
       <div
         ref={dialogRef}

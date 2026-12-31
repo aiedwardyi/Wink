@@ -2436,6 +2436,8 @@ html:lang(ko) {
     background: transparent;
   }
 
+  [data-sheet-moving] [data-pending-question] { background: var(--color-app); }
+
   [data-pending-question] > div,
   [data-pending-approval] > div {
     background: transparent;
@@ -3192,6 +3194,7 @@ html:lang(ko) {
   [data-orbit-message="bot"] [data-orbit-message-content] {
     background: transparent;
     padding: 0;
+    border-radius: 0;
   }
 
   [data-orbit-message="user"] [data-orbit-message-content] {
@@ -5391,7 +5394,7 @@ html[data-orbit-caption="win32"] .orbit-inset-aware {
 .council-bone { background: color-mix(in srgb, var(--color-ink) 9%, transparent); }
 .council-answer [data-orbit-message-body] { max-width: 100%; }
 /* important: about eighty themes draw their own bubble here */
-.council-answer [data-orbit-message-content] { padding: 0 !important; background: none !important; border: 0 !important; outline: 0 !important; box-shadow: none !important; color: inherit !important; }
+.council-answer [data-orbit-message-content] { padding: 0 !important; background: none !important; border: 0 !important; border-radius: 0 !important; outline: 0 !important; box-shadow: none !important; color: inherit !important; }
 .council-answer [data-orbit-message-content]::before, .council-answer [data-orbit-message-content]::after { content: none !important; }
 /* Scene themes veil loose text over the wave; inside the card there is no wave. */
 main[data-scene] section.council-surface.council-surface .thinking-shimmer { text-shadow: none; }
@@ -6280,6 +6283,8 @@ html[data-orbit-idle] .show-workers [data-tag-fit][data-worker-state="working"] 
 html[data-orbit-idle] .verify-card-plan li[data-state="running"] .verify-card-dots,
 html[data-orbit-idle] .verify-card-seg i[data-lead]::after,
 html[data-orbit-idle] .verify-doc-kinds li[data-state="running"] i,
+html[data-orbit-idle] .start-bar i,
+html[data-orbit-idle] .start-meet > i,
 html[data-orbit-idle] [data-orbit-composer-frame]:focus-within > [data-orbit-rainbow] > span,
 html[data-orbit-idle] [role="radiogroup"]:focus-within > [data-segmented-thumb] > [data-orbit-rainbow] > span {
   animation-play-state: paused;
@@ -6294,6 +6299,18 @@ html[data-orbit-idle] [data-turn-mascot] .orbit-ring,
 html[data-orbit-idle] [data-board-view] .orbit-ring,
 html[data-orbit-idle] [data-idle-hide] {
   visibility: hidden;
+}
+
+/* A lower left card keeps its corner, and stands above the text box where the two would meet. */
+[data-composer-dock] { anchor-name: --text-box; }
+.corner-card {
+  right: anchor(--text-box left, 0px);
+  position-try-fallbacks: --above-text-box;
+}
+/* A browser keeps the spot it chose while that still fits, so this one stops fitting where the corner is free (300px card + 1rem). */
+@position-try --above-text-box {
+  right: max(0px, (100% - anchor(--text-box left, 0px) - 315.9px) * 99999);
+  bottom: calc(anchor(--text-box top, 0px) + 0.5rem);
 }
 
 /* Storage heads-up tile and Settings pill: a hairline and soft glow in their own color, softer on light skins. */

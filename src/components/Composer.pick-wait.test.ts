@@ -129,6 +129,30 @@ describe("a picture still being prepared", () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(ui.box));
   });
 
+  it("takes the cursor from the paperclip once a file is picked", async () => {
+    const ui = await mount();
+    ui.host.querySelector<HTMLElement>('[aria-label="Attach a file"]')!.focus();
+    await ui.pick(new File(["x"], "notes.txt", { type: "text/plain" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(ui.box));
+  });
+
+  it.each(["the paperclip", "a terminal somebody types in"])("beside an open terminal, a picked file leaves the cursor right with %s", async (from) => {
+    const ui = await mount();
+    const pane = document.createElement("div");
+    pane.className = "show-pane";
+    pane.innerHTML = "<div data-pane-terminal><textarea></textarea></div>";
+    document.body.append(pane);
+    const keys = pane.querySelector("textarea")!;
+    const clip = ui.host.querySelector<HTMLElement>('[aria-label="Attach a file"]')!;
+    (from === "the paperclip" ? clip : keys).focus();
+    await ui.drop(new File(["x"], "dropped.txt", { type: "text/plain" }));
+    expect(document.activeElement).not.toBe(ui.box);
+    await ui.pick(new File(["x"], "notes.txt", { type: "text/plain" }));
+    await vi.waitFor(() => expect(ui.chips()).toEqual(["dropped.txt", "notes.txt"]));
+    expect(document.activeElement).toBe(from === "the paperclip" ? ui.box : keys);
+    pane.remove();
+  });
+
   it.each(["pick", "drop"] as const)("holds Send until its chip is in the box: %s", async (intake) => {
     vi.stubGlobal("ogb", { getPathForFile: () => "C:\\pics\\big.png" });
     const ui = await mount();

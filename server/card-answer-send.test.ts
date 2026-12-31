@@ -10,10 +10,14 @@ import { Store } from "./store.ts";
 
 afterEach(() => { _resetSteerQueue(); });
 
-function harness(opts: { activeTurn?: boolean } = {}) {
-  const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
+function harness(opts: { activeTurn?: boolean; cold?: boolean } = {}) {
+  let store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({}, { seedMessages: false });
   const card = store.appendMessage(bot.threadId, { role: "bot", kind: "options", card: { title: "Q", subtitle: "Dinner?", options: ["Can't tonight", "Sure"], askUser: true, staysOpen: true } });
+  if (opts.cold) {
+    store.flushSaves();
+    store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
+  }
   const steer = vi.fn(async () => true);
   const startTurn = vi.fn(async (..._args: unknown[]) => ({}));
   const noop = () => {};
@@ -109,6 +113,30 @@ it("takes one answer when two screens tap the same question at once", async () =
   expect(refused.status).toBe(409);
   expect(refused.data.message.card.answered).toBe("Sure");
   expect(h.steer).toHaveBeenCalledOnce();
+});
+
+it("takes the words an older window sends after it marked the card, in a chat not in memory", async () => {
+  const h = harness({ cold: true });
+  expect(await h.patchCard(h.card.id, { answered: "Sure" })).toBe(200);
+  expect((await h.call("send", { text: "Sure", cardId: h.card.id })).status).toBe(202);
+  expect(h.startTurn).toHaveBeenCalledOnce();
+  expect((await h.call("send", { text: "Can't tonight", cardId: h.card.id })).status).toBe(409);
+});
+
+it("shows the answer on the question once its line is stored, and opens it again when the start is stopped", async () => {
+  const h = harness();
+  const answered = () => h.store.row(h.bot.threadId, h.card.id)?.card?.answered;
+  let end!: (started: object) => void;
+  h.startTurn.mockImplementationOnce((_bot, text, opts) => {
+    const { onStored, answersCard } = opts as { onStored: (message: object) => void; answersCard: string };
+    onStored(h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: String(text), answersCard }));
+    return new Promise((resolve) => { end = resolve; });
+  });
+  const sent = h.send({ text: "Sure", cardId: h.card.id, answered: "Sure" });
+  await vi.waitFor(() => expect(answered()).toBe("Sure"));
+  end({ cancelled: true });
+  expect(await sent).toMatchObject({ cancelled: true });
+  expect(answered()).toBeUndefined();
 });
 
 it("lets a second screen answer once the first answer fails", async () => {

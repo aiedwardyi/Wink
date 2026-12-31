@@ -198,7 +198,8 @@ function MobileGoogle({ name, site, qr, code, copy, copied }: {
 }
 
 type PhoneAccessProps = {
-  starter?: { kind: "friend" | "phone"; ready: () => void; close: (error?: string) => void };
+  /** `waiting` stands while Google's login is open: a closed browser tells nothing. */
+  starter?: { ready: () => void; left: () => boolean; close: (error?: string) => void; waiting: (openAgain: () => void) => ReactNode };
   request?: typeof api;
   refresh?: number;
   onPairable?: (ready: boolean) => void;
@@ -237,6 +238,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const [signingIn, setSigningIn] = useState(false);
   const signInAttempt = useRef(0);
   const opening = useRef<((relay: RelayStatus | null) => void) | null>(null);
+  const endSignIn = useRef<(() => void) | null>(null);
+  const presses = useRef(0);
   const mounted = useRef(true);
 
   const loadGoogle = useCallback(
@@ -298,7 +301,9 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     mounted.current = true;
     return () => {
       mounted.current = false;
+      presses.current++;
       opening.current?.(null);
+      endSignIn.current?.();
     };
   }, []);
 
@@ -428,15 +433,28 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     if (starter) starter.close(failure ? t(failure) : undefined);
     return false;
   };
+  endSignIn.current = starter && signingIn ? () => {
+    signInAttempt.current++;
+    void window.ogb?.googleAccount?.cancel();
+  } : null;
   const configured = status?.configured === true;
   const joinable = !configured && status?.joinable === true;
   const turnOn = () => (joinable ? joinWithGoogle() : save(true));
   const confirm = async () => {
     setAsking(false);
     // On first open the account read can still be out: wait for it, so a signed-out PC signs in first.
+    const press = ++presses.current;
+    const over = () => Boolean(starter) && press !== presses.current;
     const account = await phoneAccessSignInAccount(google, loadGoogle);
+    if (over()) return;
+    if (starter?.left()) return starter.close();
     if (!account) return void turnOn();
     if (!(await signIn())) return;
+    if (over()) return void account.finish(null);
+    if (starter?.left()) {
+      void account.finish(null);
+      return starter.close();
+    }
     // The Google tab waits here: it opens this PC's relay dashboard only once the PC is on it.
     const send = (on: RelayStatus | null) => {
       // Until connected, this PC's certificate may not be issued yet.
@@ -565,7 +583,10 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       starter.close(t("settings.phoneAccess.state.rejected"));
     } else if (retrying || needsInvite || status?.problem || state === "cert-error" || state === "rejected") starter.close(stateText);
     else if (pairable) starter.ready();
-    else if (!enabled && !started.current) setAsking(true);
+    else if (!enabled && !started.current) {
+      started.current = true;
+      void confirm();
+    }
   }, [starter, known, busy, signingIn, error, refused, blocked, failed, retrying, needsInvite, status, state, pairable, enabled, stateText, onNoRelay, t]);
   const qr = link && (
     <div data-relay-qr data-url={link} className={cn("shrink-0 rounded-lg bg-white p-3", !mobile && "ring-1 ring-hairline/70")} aria-label={t("settings.devices.openAnywhere")}>
@@ -644,19 +665,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     );
   };
 
-  if (starter) {
-    const friend = starter.kind === "friend";
-    return asking ? (
-      <ConfirmDialog
-        title={t(friend ? "teamRoom.turnOnTitle" : "settings.devices.reachConfirm")}
-        body={friend ? t("guestLink.turnOnBody") : onFrontDoor(status) ? t("settings.devices.reachConfirmBody", { door: FRONT_DOOR }) : t("settings.devices.reachConfirmBodyOther")}
-        confirmLabel={t(friend ? "guestLink.turnOn" : "settings.devices.turnOn")}
-        danger={false}
-        onConfirm={() => { started.current = true; void confirm(); }}
-        onCancel={() => starter.close()}
-      />
-    ) : null;
-  }
+  if (starter) return signingIn ? starter.waiting(() => void confirm()) : null;
 
   return (
     <>

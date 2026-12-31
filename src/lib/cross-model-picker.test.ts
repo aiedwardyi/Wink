@@ -238,7 +238,7 @@ describe("picker catalogs", () => {
   it("handles empty rows without changing the selection or looping", () => {
     const instance: InstanceInfo = { instanceId: "empty", driverKind: "codex", displayName: "Empty", snapshot: { state: "available" }, models: { default: "", options: [] } };
     const current = { instanceId: "empty", model: "" };
-    const rows = [{ instance, label: "Empty", cells: [] }, { instance: { ...instance, instanceId: "also-empty" }, label: "Also empty", cells: [] }];
+    const rows = [{ instance, signIn: instance, label: "Empty", cells: [] }, { instance: { ...instance, instanceId: "also-empty" }, signIn: instance, label: "Also empty", cells: [] }];
     expect(pickerModels(rows)).toEqual([]);
     for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) {
       expect(movePicker(rows, current, key)).toEqual(current);

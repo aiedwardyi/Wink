@@ -29,6 +29,20 @@ describe("typed value lines", () => {
     expect(turns).toBeGreaterThanOrEqual(8);
   });
 
+  it("gives a row read before the same lines, and new ones once its words, day or place change", () => {
+    const pasted = "The invoice total came to 48,200 last week.";
+    const rows = [user("Email pat@example.test. The budget is 40,000."), bot(pasted), user(pasted), user("My PIN for card 12 is\n4821"), user("My name is Ada Lovelace")];
+    const first = typedValueLines(rows);
+    expect(first.map((entry) => entry.line)).toEqual(["- 11-08 Email pat@example.test.", "- 11-08 The budget is 40,000.", "- 11-08 My name is Ada Lovelace"]);
+    expect(typedValueLines(rows)).toEqual(first);
+    expect(typedValueLines(structuredClone(rows))).toEqual(first);
+    // with the bot's line gone the same words are the user's own
+    expect(linesOf(rows[2]!)).toEqual([`- 11-08 ${pasted}`]);
+    rows[0]!.text = "The budget is 50,000.";
+    rows[4] = { ...rows[4]!, at: AT + DAY };
+    expect(linesOf(...rows)).toEqual(["- 11-08 The budget is 50,000.", "- 11-09 My name is Ada Lovelace"]);
+  });
+
   it("leaves a waiting or cancelled send out of the saved values", () => {
     const waiting = user("Email waiting@example.test.", { queueId: "q", queued: true });
     const cancelled = user("Email cancelled@example.test.", { queueId: "c", stopped: true });

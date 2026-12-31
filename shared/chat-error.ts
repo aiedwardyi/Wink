@@ -147,6 +147,8 @@ function classifyErrorReason(reason: string, raw = reason): ChatError {
   if (/^the (?:bot|channel) switched tasks before it could be interrupted$/i.test(reason)) return { kind: "known", key: "errors.stopTaskChanged" };
   if (reason === "this group is working or waiting on you - finish that turn first") return { kind: "known", key: "errors.groupBusy" };
   if (/^No active room members can respond/.test(reason)) return { kind: "known", key: "errors.groupNoBots" };
+  const archived = /^(.+?) is archived and can't respond\b/.exec(reason);
+  if (archived) return { kind: "known", key: "errors.mentionArchived", vars: { name: archived[1]! } };
   if (reason === "this group is working - stop that turn first") return { kind: "known", key: "errors.groupWorking" };
   const notice = chatNotice(reason);
   if (notice) return notice;

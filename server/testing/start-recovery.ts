@@ -35,7 +35,7 @@ export function seed<T>(make: (store: Store) => T, environment = {}): T {
   return made;
 }
 
-export async function boot(exitAt?: string, waitFor: "health" | "exit" = "health") {
+export async function boot(exitAt?: string, waitFor: "health" | "exit" = "health", environment = {}) {
   const base = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
   let stderr = "";
   const started = child = spawnHarness(process.execPath, [...exitAt ? ["--import", new URL("./exit-at-hook.ts", import.meta.url).href] : [], join(root, "server", "index.ts")], {
@@ -44,7 +44,7 @@ export async function boot(exitAt?: string, waitFor: "health" | "exit" = "health
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"].flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
       HOME: home, USERPROFILE: home, OMB_DATA_DIR: DATA_DIR, OMB_PORT: new URL(base).port, OMB_USER_DATA: join(home, "user-data"),
       APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
-      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", ...exitAt && { EXIT_AT: exitAt },
+      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", ...exitAt && { EXIT_AT: exitAt }, ...environment,
     },
   });
   started.stderr!.on("data", (chunk) => { stderr += chunk; });

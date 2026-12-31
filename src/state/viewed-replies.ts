@@ -1,6 +1,6 @@
 import { routineChatOnScreen } from "@/lib/routine-ring";
 import { isReply, readBoundary } from "@/lib/shown-message";
-import { shouldClearSelectedUnread } from "./store-transforms";
+import { shouldClearSelectedUnread, unreadByHand } from "./store-transforms";
 import type { AppState, Message } from "./store-types";
 
 type ReadRecord = { threadId?: string; unread?: boolean; readAt?: number };
@@ -31,9 +31,8 @@ export function createViewedReplies() {
       const bot = state.bots.find((record) => record.id === state.selectedId);
       const record = bot ?? state.groups.find((record) => record.id === state.selectedId);
       if (!record?.unread) return null;
+      if (bot && unreadByHand(bot)) return null;
       const last = record.messages.findLast((row) => !readBoundary(row));
-      // Marked unread by hand, it stays so until another line comes.
-      if (last && last.id === bot?.unreadFromId) return null;
       if (!frames.some((frame) => frame.threadId === record.threadId || (frame.bot ?? frame.group)?.id === record.id)) {
         // The list can bring the badge before or after the read mark went out.
         const read = pending.get(record.threadId);

@@ -129,10 +129,36 @@ describe("a sign-in's link and code", () => {
     return { registry, request };
   }
 
+  it("carries its try's number in the answer to the press and in every row, also once it ended", async () => {
+    const f = await live();
+    const press = async (owner: string) => (await f.request("POST", "/api/instances/codex/sign-in", owner, { device: true })).data as { loginGeneration?: number };
+    const rows = async () => [(await f.registry.describeKnown())[0]!, (await f.registry.describeCached())[0]!,
+      ...((await f.request("GET", "/api/accounts", PC)).data as { accounts: Array<{ loginState?: string; loginGeneration?: number }> }).accounts.slice(0, 1)]
+      .map(({ loginState, loginGeneration }) => ({ loginState, loginGeneration }));
+    const first = (await press(PHONE)).loginGeneration!;
+    expect(first).toEqual(expect.any(Number));
+    expect((await press(PHONE)).loginGeneration).toBe(first);
+    for (const row of await rows()) expect(row).toEqual({ loginState: "pending", loginGeneration: first });
+    const second = (await press(PC)).loginGeneration!;
+    expect(second).toBeGreaterThan(first);
+    await f.request("DELETE", "/api/instances/codex/sign-in", PC);
+    for (const row of await rows()) expect(row).toEqual({ loginState: "cancelled", loginGeneration: second });
+    const restarted = await live();
+    expect(((await restarted.request("POST", "/api/instances/codex/sign-in", PC, { device: true })).data as { loginGeneration: number }).loginGeneration).toBeGreaterThan(second);
+  });
+
+  it("goes nowhere without its number", () => {
+    const sources = ["server", "src", "shared"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file)).map((file) => join(dir, file)));
+    const copies = sources.flatMap((file) => readFileSync(file, "utf8").split("\n").flatMap((line, index, lines) =>
+      /\bloginState: (?!"|\w+\?? *[;,}]? *$)/.test(line) && !/loginGeneration: /.test(lines.slice(index, index + 3).join()) ? [`${file}:${index + 1}`] : []));
+    expect(copies, "a row that says loginState also says loginGeneration, or a window cannot tell whose end it is").toEqual([]);
+  });
+
   it("reaches only the session that started it, through no shared read, and ends with it", async () => {
     const f = await live();
     const shown = { url: "https://auth.example/device", code: "abcd-efgh" };
-    expect(await f.request("POST", "/api/instances/codex/sign-in", PHONE, { device: true })).toEqual({ status: 200, data: shown });
+    expect(await f.request("POST", "/api/instances/codex/sign-in", PHONE, { device: true })).toEqual({ status: 200, data: { ...shown, loginGeneration: f.registry.logins.generation("codex") } });
     const leaked = /abcd-efgh|auth\.example/i;
     expect(JSON.stringify(await f.registry.describe())).not.toMatch(leaked);
     expect(JSON.stringify(await f.registry.describeCached())).not.toMatch(leaked);

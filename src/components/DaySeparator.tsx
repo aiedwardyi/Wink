@@ -14,6 +14,12 @@ export function dayLabel(at: number, t: (key: MessageKey) => string, locale: Loc
   return d.toLocaleDateString(localeTag(locale), { weekday: "short", month: "short", day: "numeric" });
 }
 
+/** A row's short time: the clock today, the day's name before that. */
+export function dayOrTime(at: number, t: (key: MessageKey) => string, locale: LocaleId): string {
+  const day = dayLabel(at, t, locale);
+  return day === t("chat.today") ? formatTime(at, localeTag(locale)) : day;
+}
+
 export function DaySeparator({ at }: { at: number }) {
   const { t, locale } = useI18n();
   return (

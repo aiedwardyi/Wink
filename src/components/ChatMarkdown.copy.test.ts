@@ -11,6 +11,7 @@ vi.mock("@/state/store", async (original) => ({ ...(await original<object>()), u
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
 
 import { ChatMarkdown } from "./ChatMarkdown";
+import { applyLocale } from "@/lib/i18n";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -33,6 +34,21 @@ async function mount(props: { text: string; threadId?: string }, writeText: ((te
 }
 
 describe("copy from a reply", () => {
+  it("names both copy buttons and both spoiler actions in Korean", async () => {
+    applyLocale("ko");
+    const { host, unmount } = await mount({ text: "```ts\n" + "x\n".repeat(20) + "```\n\n~~answer~~" }, undefined);
+    try {
+      expect(host.querySelectorAll('button[title="코드 복사"]')).toHaveLength(2);
+      const reveal = host.querySelector<HTMLButtonElement>('button[aria-label="스포일러 보기"]')!;
+      expect(reveal.title).toBe("스포일러 보기");
+      await act(async () => reveal.click());
+      expect(host.querySelector<HTMLButtonElement>('button[aria-label="스포일러 숨기기"]')?.title).toBe("스포일러 숨기기");
+    } finally {
+      await unmount();
+      applyLocale("en");
+    }
+  });
+
   it.each([
     { name: "took", writeText: async () => {}, checked: true },
     { name: "refused", writeText: refused, checked: false },

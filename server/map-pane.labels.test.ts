@@ -1,4 +1,4 @@
-import { EventEmitter, once } from "node:events";
+import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -24,7 +24,10 @@ async function open(store: Store, count: number, botId = "bot") {
     writeHead() {},
     write(this: EventEmitter, data: string) { this.emit("snapshot", JSON.parse(data.slice(6))); },
   });
-  const next = async (): Promise<MapSnapshot> => (await once(res, "snapshot"))[0];
+  const next = () => new Promise<MapSnapshot>(resolve => {
+    const listen = (data: MapSnapshot) => { if (!data.reading) { res.off("snapshot", listen); resolve(data); } };
+    res.on("snapshot", listen);
+  });
   const first = next();
   await feature.handle({ method: "GET" } as IncomingMessage, res as unknown as ServerResponse, botId, "live", new URL("https://fixture.invalid/live"));
   expect((await first).workers).toHaveLength(count);

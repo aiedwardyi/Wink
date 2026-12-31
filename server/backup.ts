@@ -22,7 +22,8 @@ import type { BotRecord, Message } from "./store.ts";
 export const BACKUP_FILE_LIMIT = 10 * 1024 * 1024;
 const FIRST_DELAY_MS = 5 * 60_000;
 const BUSY_RETRY_MS = 60_000;
-const CHECK_MS = 60 * 60_000;
+const BUSY_RETRIES = 15;
+const CHECK_MS = 15 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const NAME = /^\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?$/;
 const SUMMARY = "summary.json";
@@ -459,34 +460,30 @@ export function runBackupWorker(options: BackupOptions): { done: Promise<BackupS
   return { done, stop: () => worker.terminate() };
 }
 
-/** Soon after start, then daily, only while no turn runs, always in a worker. */
+/** Soon after start, then daily, at a moment without a turn if one comes within 15 minutes, always in a worker. */
 export function startBackups(options: { dataDir: string; syncFolders: () => string[]; idle: () => boolean; log: (line: string) => void }) {
-  let running: Promise<void> | null = null;
+  let waits = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const later = (ms: number) => {
     timer = setTimeout(tick, ms);
     timer.unref();
   };
-  const backup = async (minAgeMs: number, pauseMs?: number) => {
+  const backup = async () => {
     const { dir, maxBytes } = backupSettings(options.dataDir);
     try {
-      const summary = await runBackupWorker({ dataDir: options.dataDir, dir, maxBytes, syncFolders: options.syncFolders(), minAgeMs, pauseMs }).done;
+      const summary = await runBackupWorker({ dataDir: options.dataDir, dir, maxBytes, syncFolders: options.syncFolders(), minAgeMs: DAY_MS }).done;
       if (summary) options.log(`backup: saved ${summary.chats} chats and ${summary.bots} bots in ${dir} (+${(summary.addedBytes / 1024 ** 2).toFixed(1)} MB)`);
     } catch (error) {
       options.log(`backup: failed, ${backupFailure(error)}. Earlier backups are kept.`);
     }
   };
-  const run = (minAgeMs: number, pauseMs?: number) => (running ??= backup(minAgeMs, pauseMs).finally(() => {
-    running = null;
-  }));
   function tick() {
-    if (!options.idle()) return later(BUSY_RETRY_MS);
-    void run(DAY_MS).then(() => later(CHECK_MS));
+    if (!options.idle() && waits++ < BUSY_RETRIES) return later(BUSY_RETRY_MS);
+    waits = 0;
+    void backup().then(() => later(CHECK_MS));
   }
   later(FIRST_DELAY_MS);
   return {
-    // Wink stays open until this one is through
-    beforeUpdate: () => run(0, 0),
     stop: () => clearTimeout(timer),
   };
 }

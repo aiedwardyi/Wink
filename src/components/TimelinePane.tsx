@@ -44,7 +44,7 @@ const entry = z.object({
   actual: actual.optional().catch(undefined),
   tweaks: z.array(z.object({ at: z.string(), said: z.string() })),
 });
-const topic = z.object({ entries: z.array(entry) });
+const topic = z.object({ entries: z.array(entry), more: z.boolean().optional(), lanes: z.boolean().optional() });
 
 type Picture = z.infer<typeof picture>;
 type Entry = z.infer<typeof entry>;
@@ -338,14 +338,14 @@ export const TimelinePane = keptPane(function TimelinePane(props: PaneProps) {
   );
 });
 
-interface Read { entries: Entry[] | null }
+interface Read { entries: Entry[] | null; more?: boolean; lanes?: boolean }
 const UNREAD: Answer<Read> = { shown: { entries: null } };
 const lastPicks = new Kept<Read>();
 
 function Picks({ botId, threadId, project, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
   const chat = [botId, project, threadId].join("\0");
-  const [{ shown: { entries }, confirmed }, setRead] = useState<Answer<Read>>(() => lastPicks.get(chat) ?? UNREAD);
+  const [{ shown: { entries, more, lanes: anyLane }, confirmed }, setRead] = useState<Answer<Read>>(() => lastPicks.get(chat) ?? UNREAD);
   const [failedRead, setFailedRead] = useState<{ save: number; preloaded: boolean } | null>(null);
   const [saves, setSaves] = useState(0);
   const [reloadOnOpen, setReloadOnOpen] = useState(false);
@@ -379,7 +379,14 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
       setRead(UNREAD);
       setFailedRead({ save: saves, preloaded });
     };
-    request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`).then(
+    const path = `/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`;
+    const first = lastPicks.get(chat) ? request(path) : request(`${path}?newest`).then((body) => {
+      const { data } = topic.safeParse(body);
+      if (!alive || !data?.more) return body;
+      setRead({ shown: data });
+      return request(path);
+    });
+    first.then(
       (body) => {
         if (!alive) return;
         const parsed = topic.safeParse(body);
@@ -403,7 +410,7 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
     return () => { alive = false; };
   }, [botId, saves, reloadOnOpen, threadId, chat]);
 
-  const lanes = entries?.some((each) => each.expect || each.actual);
+  const lanes = anyLane || entries?.some((each) => each.expect || each.actual);
   const sample = entries?.length === 0;
   const days = useMemo(() => {
     if (sample) return sampleDays(t);
@@ -448,7 +455,7 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
                 {lanes && <ScopeToggle scope={scope} onChange={setScope} />}
               </label>
               {shown.length === 0
-                ? <p className="show-media-empty">{t("find.noResults")}</p>
+                ? <p className="show-media-empty">{t(more ? "show.loading" : "find.noResults")}</p>
                 : <Canvas key={lanes ? (phone ? "phone" : "lanes") : undefined} days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept === true} lanes={sheetLanes} />}
             </>
           )}
@@ -563,7 +570,7 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
     activeWin = makeInitialWin();
   } else if (virtual !== win.virtual) {
     activeWin = virtual
-      ? { list, virtual: true, start: 0, end: Math.min(unitCount, INLINE_MAX + BATCH), count: unitCount, settled: true }
+      ? { list, virtual: true, start: Math.max(0, unitCount - INLINE_MAX - BATCH), end: unitCount, count: unitCount, settled: true }
       : { list, virtual: false, start: 0, end: 0, count: unitCount, settled: false };
   } else if (virtual && win.settled && unitCount !== win.count) {
     const atTail = win.end >= win.count;
@@ -712,7 +719,9 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
     if (sheet.current) sheet.current.style.willChange = on && Math.round(Math.min(scale, devicePixelRatio) * 100) >= 150 ? "transform" : "";
   }, []);
 
-  const stopGlide = useCallback(() => {
+  const toOldest = useRef(false);
+  const stopGlide = useCallback((goOn = false) => {
+    toOldest.current &&= goOn;
     if (!gliding.current) return;
     cancelAnimationFrame(gliding.current);
     gliding.current = 0;
@@ -722,6 +731,7 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
   // the newest end is read each frame, so a pick landing mid-glide is still where it ends
   const glideTo = useCallback((end: "oldest" | "newest") => {
     stopGlide();
+    toOldest.current = end === "oldest";
     anchor.current = null;
     const at = view.current!;
     if (!virtual) {
@@ -757,6 +767,8 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
     };
     gliding.current = requestAnimationFrame(step);
   }, [lift, readMetrics, show, stopGlide, top, total, virtual]);
+  // Older picks can come in after "Oldest" was tapped.
+  useEffect(() => { if (toOldest.current) glideTo("oldest"); }, [glideTo]);
 
   const zoomAt = useCallback((x: number, y: number, factor: number, at = view.current!) => {
     const scale = Math.min(ZOOM.max, Math.max(ZOOM.min, at.scale * factor));
@@ -934,7 +946,7 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
       box.removeEventListener("wheel", onWheel);
       box.removeEventListener("gesturestart", prevent);
       box.removeEventListener("gesturechange", prevent);
-      stopGlide();
+      stopGlide(true);
     };
   }, [readMetrics, redraw, show, stopGlide, top, zoomAt]);
 

@@ -439,6 +439,36 @@ function sheetOffset(sheet: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(sheet).translate?.split(" ")[1] ?? "") || 0;
 }
 
+const followed = new WeakSet<HTMLElement>();
+
+/** The chat, and what stands between it and a docked card, goes down with the card, so no hole opens over it. Read each frame off the card itself, so it also ends with a card that goes away mid-pull. */
+function followSheet(sheet: HTMLElement): void {
+  const chat = sheet.closest("main")?.querySelector<HTMLElement>("[data-orbit-transcript]");
+  const column = chat?.parentElement;
+  if (!chat || !column?.contains(sheet) || followed.has(sheet)) return;
+  followed.add(sheet);
+  const between: HTMLElement[] = [];
+  for (let node = sheet; node.parentElement && node.parentElement !== column; node = node.parentElement) {
+    for (const other of node.parentElement.children) {
+      if (other === node) break;
+      if (other instanceof HTMLElement) between.push(other);
+    }
+  }
+  let top = chat.scrollTop;
+  const follow = () => {
+    // a chat this made taller is cut off at its end, so only a reader clear of the end tells where they are
+    if (chat.scrollHeight - chat.clientHeight - chat.scrollTop > 1) top = chat.scrollTop;
+    const moving = sheet.isConnected && sheet.hasAttribute("data-sheet-moving");
+    const by = moving ? Math.max(0, Math.min(sheetOffset(sheet), sheet.offsetHeight)) : 0;
+    chat.style.marginBottom = by ? `${-by}px` : "";
+    for (const each of between) each.style.translate = by ? `0 ${by}px` : "";
+    if (chat.scrollTop < top) chat.scrollTop = top;
+    if (moving) requestAnimationFrame(follow);
+    else followed.delete(sheet);
+  };
+  requestAnimationFrame(follow);
+}
+
 /** Swipe down on the open bottom sheet in `sheetRef` (up with `up`, either way with "both") to close it through `close`, told which way it went. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet lands from where the finger let go on the large fold motion, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. With `grow`, a pull up lays the sheet out taller instead (`grow(by)` returns how far it can grow, the finger's rest moves it) and `grow(null)` takes it back when it stays. */
 export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: (up: boolean) => void, up: boolean | "both" = false, stays = false, grow?: (by: number | null) => number): void {
   const latest = useRef(close);
@@ -464,6 +494,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.setAttribute("data-sheet-moving", "");
       sheet.style.willChange = "translate";
       sheet.style.translate = `0 ${offset}px`;
+      if (stays) followSheet(sheet);
     };
     const spring = (to: number, done: () => void, ms = SWIPE_MOTION_MS, easing = SWIPE_SPRING) => {
       sheet.style.transition = `translate ${ms}ms ${easing}`;

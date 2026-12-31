@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { checkFolder, type FolderCheck } from "../folder-check.ts";
-import { cachedSignIn } from "./auth-status.ts";
+import { cachedSignIn, lateSignIn, SIGN_IN_ANSWER_MS } from "./auth-status.ts";
 import { runKeyringTool, type KeyringExec } from "./os-keyring.ts";
 
 const SIGN_INS = [
@@ -24,8 +24,8 @@ function macArgs(action: "find" | "delete", target: Target) {
 }
 
 /** Windows lists all entries at once. On macOS only a missing item (44) rules an account out. */
-export async function readAntigravityKeyring(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<KeyringEntries> {
-  const options = { windowsHide: true, timeout: 3000, encoding: "utf8" } as const;
+export async function readAntigravityKeyring(platform = process.platform, run: KeyringExec = runKeyringTool, timeout = 3000): Promise<KeyringEntries> {
+  const options = { windowsHide: true, timeout, encoding: "utf8" } as const;
   if (platform === "win32") {
     return new Promise((resolve) => {
       run("cmdkey.exe", ["/list"], options, (error, stdout) => {
@@ -297,9 +297,9 @@ export function hasAntigravityToken(path: string) {
 
 /** Over SSH agy saves its sign-in to a token file. A session marker alone is never a sign-in. */
 export function antigravityCredentialStore(env: Record<string, string | undefined> = process.env, keyring: {
-  read: () => Promise<KeyringEntries>;
+  read: (timeout?: number) => Promise<KeyringEntries>;
   forget: (target: Target) => Promise<boolean>;
-} = { read: readAntigravityKeyring, forget: forgetAntigravitySignIn }) {
+} = { read: (timeout) => readAntigravityKeyring(undefined, undefined, timeout), forget: forgetAntigravitySignIn }) {
   const paths = ANTIGRAVITY_TOKEN_FILES.map(token => join(appDir(env), token));
   const markers = SIGN_INS.flatMap(entry => entry.sessions.map(session => join(geminiDir(env), session)));
   const hasFile = () => paths.some(hasAntigravityToken);
@@ -307,7 +307,7 @@ export function antigravityCredentialStore(env: Record<string, string | undefine
     paths,
     markers,
     hasFile,
-    async has(): Promise<boolean | undefined> { return hasFile() || signedIn(await keyring.read()); },
+    async has(): Promise<boolean | undefined> { return hasFile() || signedIn(await keyring.read(SIGN_IN_ANSWER_MS)); },
     /** True once neither place holds a sign-in. */
     async clear(): Promise<boolean> {
       const hadFile = hasFile();
@@ -544,9 +544,17 @@ export function antigravitySignIn(
     const after = current();
     if (after !== before) for (const listener of listeners) listener(after);
   };
+  const late = lateSignIn<boolean | undefined>(undefined, (answer) => answer);
+  late.onLate((answer) => {
+    if (answer !== undefined) {
+      applied = ++revision;
+      authenticated = answer;
+    }
+    for (const listener of listeners) listener(current());
+  });
   const check = cachedSignIn(async () => {
     const started = ++revision;
-    const result = (await probe()) ?? unprobed();
+    const result = (await late.wait(probe())) ?? unprobed();
     if (result !== undefined && started > applied) {
       applied = started;
       authenticated = result;
@@ -559,8 +567,10 @@ export function antigravitySignIn(
       if (mark && (signedInAt() ?? -Infinity) > mark.at) refused(undefined);
       return current();
     },
+    pending: () => current() === undefined && late.pending(),
     record(signedIn: boolean) {
       const before = current();
+      late.record(signedIn);
       applied = ++revision;
       authenticated = signedIn;
       if (mark) refused(undefined);

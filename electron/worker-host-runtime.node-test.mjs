@@ -203,6 +203,74 @@ test("a terminal opened as the host starts ends when it is stopped", { ...window
   await until(() => !alive(host), 15_000);
 });
 
+// A module of this name is found before Windows' own Start-Process, so the real starter runs `body` around the real start.
+function starter(t, root) {
+  const folder = path.join(root, "modules", "Starter");
+  const pids = path.join(root, "pids.txt");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(pids, "");
+  const started = () => fs.readFileSync(pids, "utf8").split(/\s+/).filter(Boolean).map(Number);
+  defer(t, () => { for (const pid of started()) try { process.kill(pid); } catch {} });
+  const hold = [
+    "$info = New-Object System.Diagnostics.ProcessStartInfo",
+    `$info.FileName = '${process.execPath}'`,
+    "$info.Arguments = '-e \"setTimeout(() => {}, 100000)\"'",
+    "$info.UseShellExecute = $false",
+    "$info.CreateNoWindow = $true",
+    `[IO.File]::AppendAllText('${pids}', "$([System.Diagnostics.Process]::Start($info).Id) ")`,
+  ].join("\n");
+  const start = "Microsoft.PowerShell.Management\\Start-Process @PSBoundParameters";
+  const use = (...body) => fs.writeFileSync(path.join(folder, "Starter.psm1"), [
+    "function Start-Process {",
+    "param([switch]$PassThru, $WindowStyle, $FilePath, $WorkingDirectory, $ArgumentList)",
+    `[IO.File]::AppendAllText('${pids}', "$PID ")`,
+    ...body,
+    "}",
+  ].join("\n"));
+  const env = { ...process.env, PSModulePath: [path.dirname(folder), path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "Modules")].join(";") };
+  for (const name of Object.keys(env)) if (name !== "PSModulePath" && name.toLowerCase() === "psmodulepath") delete env[name];
+  return { use, hold, start, stay: "[Threading.Thread]::Sleep(100000)", started, env };
+}
+
+async function starting(t, publishMs) {
+  const root = scratch(t);
+  const starts = starter(t, root);
+  const client = createWorkerHostClient({ root: path.join(root, "data"), runtimeRoot: await warmed(path.join(root, "runtime")), ptyModule: () => require.resolve("node-pty"), env: starts.env, publishMs });
+  defer(t, () => until(() => hostLockReleased(root), 45_000));
+  defer(t, () => client.close());
+  const connect = async () => {
+    let answer = "stuck";
+    void client.prewarm().then((value) => { answer = value; });
+    await until(() => answer !== "stuck", 40_000).catch(() => {});
+    return answer;
+  };
+  return { ...starts, client, connect };
+}
+
+for (const [name, body] of [
+  ["a program that lives on holds the starter's pipes", ({ hold, start }) => [hold, start]],
+  ["the starter never ends", ({ start, stay }) => [start, stay]],
+]) test(`the host is reached while ${name}`, { ...windows, timeout: 120_000 }, async (t) => {
+  const f = await starting(t, 10_000);
+  f.use(...body(f));
+  assert.equal(await f.connect(), true, f.client.state().fault?.detail);
+  assert.ok(f.started().length, "the start went through the module");
+  await until(() => !alive(f.started()[0]), 15_000);
+});
+
+for (const [name, body, reason] of [
+  ["fails while a program holds its pipes", ({ hold }) => [hold, "throw 'no room for a host'"], /^Worker host start failed: [^]*no room for a host/],
+  ["never ends and starts nothing", ({ stay }) => [stay], /^host did not start$/],
+]) test(`a starter that ${name} says so, and the next request starts the host`, { ...windows, timeout: 120_000 }, async (t) => {
+  const f = await starting(t, 10_000);
+  f.use(...body(f));
+  assert.equal(await f.connect(), false);
+  assert.match(f.client.state().fault.detail, reason);
+  await until(() => !alive(f.started()[0]), 5_000);
+  f.use(f.start);
+  assert.equal(await f.connect(), true, f.client.state().fault?.detail);
+});
+
 test("the host keeps none of the app's inheritable handles, so a closed port is free again", { ...windows, timeout: 120_000 }, async (t) => {
   const root = scratch(t);
   const slot = path.join(root, "slot");

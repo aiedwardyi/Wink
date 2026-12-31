@@ -662,7 +662,7 @@ describe("account lifecycle", () => {
       expect(existsSync(failed), "the broken shim received auth login").toBe(false);
       expect(response).toMatchObject({ status: 200 });
       // The fake CLI exits at once, so its link ended with the attempt.
-      expect(response.body).toEqual({});
+      expect(response.body).toEqual({ loginGeneration: expect.any(Number) });
       expect(readFileSync(opened, "utf8")).toBe(account.home);
     } finally {
       vi.unstubAllEnvs();

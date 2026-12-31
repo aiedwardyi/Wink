@@ -4,7 +4,7 @@ import type { Message } from "@/state/store";
 import { visitorName } from "../../shared/visitors";
 
 export function replySnippet(text: string, limit = 160): string {
-  const withImages = text.replace(/<attached-image\s+path="[^"]*"\s*\/>/g, "[image]");
+  const withImages = text.replace(/<attached-image\s+path="[^"]*"(?:\s+[a-z]+="[^"]*")*\s*\/>/g, "[image]");
   const clean = linkWords(attachedFilePreview(withImages, (name) => `[file: ${name}]`))
     .replace(/\s+/g, " ")
     .trim();

@@ -110,3 +110,38 @@ describe.each([
     expect(cover()).toBeNull();
   });
 });
+
+describe("New bot while reconnecting", () => {
+  it.each([false, true])("keeps the name and folder in the same form with first bot=%s", async (first) => {
+    const { bots } = JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!);
+    const connect = (value: boolean) => act(async () => dispatch({ type: "connected", value }));
+    const field = (id: string) => host.querySelector<HTMLInputElement>(`[role="dialog"] #create-bot-${id}`);
+    const type = (id: string, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(id), value);
+      field(id)!.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await connect(true);
+    await act(async () => {
+      dispatch({ type: "instances", instances: [{ instanceId: "inst", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [{ id: "m", label: "M" }] } }] });
+      dispatch({ type: "hydrate", bots: first ? [] : bots, groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+      if (!first) dispatch({ type: "newBot" });
+    });
+    await vi.waitFor(() => expect(Boolean(field("name"))).toBe(true));
+    const name = field("name");
+    await act(async () => {
+      type("name", "Moon");
+      type("folder", "C:/work/drafts");
+    });
+    await connect(false);
+    expect(field("name") === name).toBe(true);
+    await connect(true);
+    expect(field("name")?.value).toBe("Moon");
+    expect(field("folder")?.value).toBe("C:/work/drafts");
+    if (first) await act(async () => dispatch({ type: "botAdded", bot: bots[0] }));
+    else await act(async () => field("name")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await vi.waitFor(() => expect(Boolean(host.querySelector("#create-bot-name"))).toBe(false));
+    await act(async () => dispatch({ type: "newBot" }));
+    expect(field("name")?.value).toBe("");
+    expect(field("folder")?.value).toBe("");
+  });
+});

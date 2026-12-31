@@ -124,7 +124,7 @@ describe("instance Sign Out route", () => {
   // Gate 2120J: a second press while the first sign-out's logout helper ran got 403 and showed "Didn't finish. Try again."
   it("refuses Sign Out from another tab while a sign-in is pending, and lets any press join a running sign-out", async () => {
     // No sign-out runs: the owner check still keeps another tab from ending this tab's pending sign-in.
-    expect(await (await send("POST", "/api/instances/claude/sign-in", tab)).json()).toEqual({ url: "https://claude.com/cai/oauth/authorize" });
+    expect(await (await send("POST", "/api/instances/claude/sign-in", tab)).json()).toEqual({ url: "https://claude.com/cai/oauth/authorize", loginGeneration: expect.any(Number) });
     expect(await signOut(otherTab)).toEqual({ status: 403, body: expect.objectContaining({ code: "sign-in-elsewhere" }) });
     expect((await claudeRow(""))?.loginState).toBe("pending");
     expect(logouts()).toBe(0);

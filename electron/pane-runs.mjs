@@ -17,12 +17,40 @@ export function blockedQuestion(text) {
   return blocked ? blocked[1].trim().slice(0, 2000) || "your last report" : null;
 }
 
-function readRuns(file) {
+// Null is a list that cannot be opened right now; a broken one keeps the rows it still has.
+function readRows(file) {
+  let text;
   try {
-    const runs = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(runs) && runs.every((run) => run?.id && run.botId) ? runs : null;
+    text = fs.readFileSync(file, "utf8");
   } catch (error) {
-    return error.code === "ENOENT" ? [] : null;
+    return error.code === "ENOENT" ? { rows: [] } : null;
+  }
+  try {
+    const saved = JSON.parse(text);
+    const rows = saved.filter((run) => run?.id && run.botId);
+    return { rows, broken: rows.length < saved.length };
+  } catch {
+    return { rows: [], broken: true };
+  }
+}
+
+const flushedFile = (file) => `${file}.flushed`;
+
+function readRuns(file) {
+  const list = readRows(file);
+  if (!list?.broken || list.rows.length) return list;
+  const flushed = readRows(flushedFile(file));
+  return flushed && { rows: flushed.rows, broken: true };
+}
+
+/** Copies a broken list beside itself; the next save replaces it. Named by its own time, so another try writes no second copy. */
+function setAside(file) {
+  const { dir, name, ext } = path.parse(file);
+  try {
+    fs.copyFileSync(file, path.join(dir, `${name}.bad-${Math.trunc(fs.statSync(file).mtimeMs)}${ext}`));
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -34,13 +62,14 @@ function readPaneRuns(file, closedFile) {
   const live = readRuns(file);
   const closed = readRuns(closedFile);
   if (!live || !closed) return null;
-  const shelf = new Map(closed.map((run) => [run.id, run]));
+  if ((live.broken && !setAside(file)) || (closed.broken && !setAside(closedFile))) return null;
+  const shelf = new Map(closed.rows.map((run) => [run.id, run]));
   // A run in both files closed just before a crash, so its closed copy counts.
-  const found = [...live.filter((run) => !shelf.has(run.id)), ...shelf.values()];
+  const found = [...live.rows.filter((run) => !shelf.has(run.id)), ...shelf.values()];
   const openedAgain = new Set(found.map((run) => run?.session?.recoveredFrom));
   // `kept` marks a pane the last quit left in the worker host, whatever its state. A report does not end the command, so a crash can leave a reported pane running there too.
   const runs = new Map(found.filter((run) => (run?.state === "running" || run?.state === "reported" || run?.kept || run?.closing || run?.notice || (run?.state === "closed" && Date.now() - run.closedAt < CLOSED_MS && !openedAgain.has(run.id))) && !run.recovery?.replacement).map((run) => [run.id, run]));
-  return { runs, shelf };
+  return { runs, shelf, broken: closed.broken };
 }
 
 /** Each bot's spawned panes, written on every change so a crash still leaves the record. */
@@ -55,13 +84,32 @@ export function createPaneRuns(file) {
   const prior = new Set();
   const waiting = new Set();
   let fenced = false;
+  const flushing = new Map();
+  // A crash of Windows can empty a list it has not flushed. A flush takes too long for the window's thread, so a flushed copy follows each save.
+  const flush = async (target, json) => {
+    const busy = flushing.has(target);
+    flushing.set(target, json);
+    if (busy) return;
+    const temporary = `${target}.${process.pid}.flushing`;
+    for (let written; written !== flushing.get(target) && !fenced;) {
+      written = flushing.get(target);
+      try {
+        await fs.promises.writeFile(temporary, written, { flush: true });
+        if (!fenced) await fs.promises.rename(temporary, flushedFile(target));
+      } catch {}
+      await fs.promises.rm(temporary, { force: true }).catch(() => {});
+    }
+    flushing.delete(target);
+  };
   const put = (target, rows) => {
     if (fenced || !readable) return false;
     const temporary = `${target}.${process.pid}.tmp`;
     try {
+      const json = JSON.stringify(rows);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(temporary, JSON.stringify(rows));
+      fs.writeFileSync(temporary, json);
       fs.renameSync(temporary, target);
+      void flush(target, json);
       return true;
     } catch {
       try { fs.unlinkSync(temporary); } catch {}
@@ -99,7 +147,7 @@ export function createPaneRuns(file) {
       else prior.add(run.id);
     }
     // Closed runs an older version left in the first file stay there until the second one holds them.
-    apart = closedRuns().length === saved.shelf.size && closedRuns().every((run) => saved.shelf.has(run.id));
+    apart = !saved.broken && closedRuns().length === saved.shelf.size && closedRuns().every((run) => saved.shelf.has(run.id));
     if (!apart) saveClosed();
     save();
     return true;

@@ -28,7 +28,7 @@ afterEach(() => {
 async function renderView(onPaired = vi.fn(), onClose = vi.fn()) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(PhonePairing, { owner: pairingOwner(), request, onPaired, onClose }))));
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(PhonePairing, { owner: pairingOwner(), bot: null, request, onPaired, onClose }))));
   return { host, root };
 }
 

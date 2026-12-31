@@ -24,10 +24,6 @@
       "hits": 1,
       "why": "the kind of file on its card at 9.5px, older than this rule"
     },
-    "src/components/CouncilCard.tsx": {
-      "hits": 2,
-      "why": "the answer and five names are a size larger on a wide card, older than this rule"
-    },
     "src/components/FoldersPane.css": {
       "hits": 3,
       "why": "6.7px is drawn on a file's picture; names and dates are a size smaller in a narrow pane, older than this rule"

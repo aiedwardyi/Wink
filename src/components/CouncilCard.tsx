@@ -9,9 +9,10 @@ import { ProviderBrandMark } from "./ProviderIcons";
 
 type Seat = CouncilView["seats"][number];
 
-const BIG = "text-[24px] leading-[30px] font-bold tracking-[-0.01em] @md/council:text-[28px] @md/council:leading-[34px]";
-const BODY = "text-[15px] leading-[22px] text-pretty";
-const SMALL = "text-[13px] leading-[18px] font-semibold";
+// The question card's sizes: both stand in the same chat.
+const TITLE = "text-[15px] leading-[22px] font-semibold";
+const BODY = "text-[13px] leading-[20px] text-pretty max-[720px]:text-[14px]";
+const SMALL = "text-[12px] leading-[18px] font-semibold";
 
 /** What a seat says under its name when its answer is not a plain pick. */
 const NOTES: Partial<Record<Seat["state"], MessageKey>> = {
@@ -23,8 +24,8 @@ const BUSY: ReadonlySet<Seat["state"]> = new Set(["asked", "lookup", "work"]);
 /** A mark on a disc of the page color, so every brand color stays readable on the card. */
 function Disc({ engine = "", busy }: { engine?: string; busy?: boolean }) {
   const disc = (
-    <span className="grid size-7 shrink-0 place-items-center rounded-full bg-app">
-      <ProviderBrandMark driverKind={engine} size={17} />
+    <span className="grid size-6 shrink-0 place-items-center rounded-full bg-app">
+      <ProviderBrandMark driverKind={engine} size={14} />
     </span>
   );
   return busy ? <OrbitRingFrame style={{ inset: -2, borderRadius: "50%" }}>{disc}</OrbitRingFrame> : disc;
@@ -87,14 +88,14 @@ export function CouncilCard({ view, questionId, live, opened, renderAnswer, mode
   const share = done && votes > 0 && total > 1;
 
   return (
-    <section data-council data-find-for={questionId} aria-label={t("room.verdict")} className="council-surface @container/council w-full max-w-[42rem] min-w-0 rounded-[18px] px-5 pt-4 pb-5 text-ink [overflow-wrap:anywhere]">
+    <section data-council data-find-for={questionId} aria-label={t("room.verdict")} className="council-surface @container/council w-full max-w-[42rem] min-w-0 rounded-[18px] px-4 pt-3 pb-4 text-ink [overflow-wrap:anywhere]">
       <div className={cn(SMALL, "flex justify-between gap-4")}>
         <span className="text-accent-text">{t("room.verdict")}</span>
         {share && <span className="tabular-nums">{t(even ? "room.votesEach" : "room.votesAgree", { count: votes, total })}</span>}
       </div>
       <div className="mt-0.5 flow-root">
-        {share && <span data-council-percent className={cn(BIG, "float-right animate-fade-in pl-5 tabular-nums", tie ? "text-warning" : "council-share")}>{percent}%</span>}
-        <h2 className={BIG}>
+        {share && <span data-council-percent className={cn(TITLE, "float-right animate-fade-in pl-5 tabular-nums", tie ? "text-warning" : "council-share")}>{percent}%</span>}
+        <h2 className={TITLE}>
           {done
             ? <span className="animate-fade-in">{decided && top ? top.decision : answered ? t("room.noWinner") : t("room.noAnswers")}</span>
             : answered ? t("room.answered", { count: answered, total: seats.length })
@@ -102,7 +103,7 @@ export function CouncilCard({ view, questionId, live, opened, renderAnswer, mode
         </h2>
       </div>
       <div
-        className="mt-3.5 grid gap-1"
+        className="mt-3 grid gap-1"
         style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
       >
         {ordered.map((seat, i) => {
@@ -122,7 +123,7 @@ export function CouncilCard({ view, questionId, live, opened, renderAnswer, mode
               title={says ? `${seat.name}: ${says}` : seat.name}
               onClick={() => seat.vote?.full ? onJump(seat.rowId!) : setOpen(pressed ? undefined : seat.botId)}
               className={cn(
-                "flex min-h-[76px] min-w-0 flex-col items-center justify-center gap-1 rounded-[8px] @md/council:h-11 @md/council:min-h-0 @md/council:flex-row @md/council:gap-2 @md/council:px-1.5",
+                "flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 rounded-[8px] @md/council:h-10 @md/council:min-h-0 @md/council:flex-row @md/council:gap-2 @md/council:px-1.5",
                 five ? "px-0.5" : "px-1",
                 agrees ? "council-lit" : seat.rowId ? "council-quiet" : "council-empty text-ink-secondary",
                 done && i === lead.length && i % columns !== 0 && (five ? "ml-1.5 @md/council:ml-2" : "ml-2"),
@@ -131,14 +132,14 @@ export function CouncilCard({ view, questionId, live, opened, renderAnswer, mode
             >
               <Disc engine={seat.engine} busy={BUSY.has(seat.state)} />
               <span className="flex max-w-full min-w-0 flex-col items-center @md/council:items-start">
-                <span className={cn(SMALL, "max-w-full truncate", five && "text-[12px] leading-[18px] @md/council:text-[13px]", note && "leading-[15px]")}>{seat.name}</span>
+                <span className={cn(SMALL, "max-w-full truncate", note && "leading-[15px]")}>{seat.name}</span>
                 {note && <span className="max-w-full text-center text-[11px] leading-[12px] text-ink-secondary @md/council:truncate @md/council:text-left">{note}</span>}
               </span>
             </button>
           );
         })}
       </div>
-      <div id={below} className="mt-3.5 flex min-h-[115px] flex-col @md/council:min-h-[71px]">
+      <div id={below} className="mt-3 flex min-h-[105px] flex-col @md/council:min-h-[65px]">
         {reading ? (
           <div key={reading.botId} ref={revealInChat} className="council-answer flex flex-col gap-1">
             <p className={cn(SMALL, "text-ink-secondary")}>{[reading.name, modelName(reading)].filter(Boolean).join(" · ")}</p>
@@ -147,11 +148,11 @@ export function CouncilCard({ view, questionId, live, opened, renderAnswer, mode
         ) : done ? (
           <>
             {!tie && top?.reason && <p className={BODY}>{top.reason}</p>}
-            {!tie && others.length > 0 && <div className="council-line mt-3.5 mb-3 h-px" />}
-            <div className={cn("flex flex-col", tie ? "gap-3 pt-0.5" : "gap-2.5")}>
+            {!tie && others.length > 0 && <div className="council-line mt-3 mb-2.5 h-px" />}
+            <div className={cn("flex flex-col", tie ? "gap-2.5 pt-0.5" : "gap-2")}>
               {others.map((side) => (
                 <div key={side.key} className="flex items-start gap-2.5">
-                  <span className="-my-[3px] flex gap-0.5">{marks(side).map((seat) => <Disc key={seat.botId} engine={seat.engine} />)}</span>
+                  <span className="-my-[2px] flex gap-0.5">{marks(side).map((seat) => <Disc key={seat.botId} engine={seat.engine} />)}</span>
                   <p className={cn(BODY, "min-w-0 text-ink-secondary")}><span className="font-semibold text-ink">{side.decision}{/[.!?。]$/.test(side.decision) ? "" : "."}</span> {side.reason}</p>
                 </div>
               ))}

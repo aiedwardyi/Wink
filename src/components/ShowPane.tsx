@@ -15,6 +15,7 @@ import { neighborId } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
 import { LazyFallback, lazyView } from "@/lib/stale-build";
+import { useStartFlow } from "@/lib/start-flow";
 import { useTabSwipe } from "@/lib/use-tab-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool, verifyCardAction } from "@/lib/verify-watch";
 import { GroupActivity } from "./GroupActivity";
@@ -34,6 +35,7 @@ import "./PaneTray.css";
 import "./MemberCard.css";
 
 const ShowPdf = lazyView(() => import("./ShowPdf"));
+const StartBar = lazyView(() => import("./StartBar"));
 const CodePane = lazyView(() => import("./CodePane").then((m) => ({ default: m.CodePane })));
 const FoldersSlot = lazyView(() => import("./FoldersPane").then((m) => ({ default: m.FoldersPane })));
 export const warmPaneTools = () => Promise.all([CodePane.preload(), FoldersSlot.preload()]);
@@ -103,6 +105,7 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : folders ? "folders" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
   const threadId = source?.threadId ?? item?.threadId ?? watch?.threadId;
+  const startFlow = useStartFlow(source?.threadId ?? "");
   const opened = usePaneTabs(threadId);
   const activeEntry: PaneEntry | null = tab === "show" ? item! : tab === "tools" ? null : tab;
   const active = activeEntry && tabKey(activeEntry);
@@ -203,7 +206,7 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   if (withDetails) keys.unshift("details");
   if (activityTab) keys.push("activity");
   if (peopleTab) keys.push("people");
-  const swipe = phone && !hidden && !closing && selected && keys.includes(selected) ? selected : null;
+  const swipe = phone && !hidden && !closing && (!selected || keys.includes(selected)) ? selected ?? "tools" : null;
   const before = swipe && neighborId(keys, swipe, -1);
   const after = swipe && neighborId(keys, swipe, 1);
   const beside = (key: string) => key === before || key === after;
@@ -296,10 +299,17 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   };
 
   useTabSwipe(ref, swipe && JSON.stringify([threadId, before, swipe, after]), step => {
-    const page = ref.current?.querySelector<HTMLElement>(":scope > .verify-watch-frame:not([data-kept])");
-    if (!page || !threadId) return;
+    const pane = ref.current;
     const key = step === 1 ? after : before;
-    if (!key) return onDetails && step === -1 ? undefined : { page };
+    if (!key && step === -1) return onDetails || !pane ? undefined : { page: pane, open: () => {
+      // the swipe already took it off the screen, so its own exit does not play
+      pane.style.animation = "none";
+      pane.style.transform = "translateX(100%)";
+      dismiss();
+    } };
+    const page = pane?.querySelector<HTMLElement>(":scope > .verify-watch-frame:not([data-kept])");
+    if (!page || !threadId) return;
+    if (!key) return { page };
     const next = ref.current?.querySelector<HTMLElement>(`:scope > [data-kept="${step}"]`);
     const entry = views.find(view => view.key === key)?.entry;
     return { page, next, open: () => {
@@ -308,6 +318,11 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
       else if (entry) open(entry);
     } };
   });
+  // opened again before a swiped-out pane is gone
+  useLayoutEffect(() => {
+    if (closing) return;
+    for (const key of ["animation", "transform"]) ref.current?.style.removeProperty(key);
+  }, [closing]);
 
   useEffect(() => {
     if (closing) return;
@@ -391,6 +406,7 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
           {peopleTab}
         </div>
       )}
+      {phone && !closing && startFlow && source && <StartBar threadId={source.threadId} flow={startFlow} botId={startFlow.bot ?? botId ?? ""} rows={source.messages} />}
     </aside>
   );
   // The chat's dock is a size container, which would trap a fixed sheet under the app's own buttons. One portal box moves between the dock and the body, so crossing the phone width keeps the pane mounted.
@@ -437,6 +453,10 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const actionRef = useRef(0);
   /** Which state of its file the pane shows. */
   const mark = useRef<string | null | undefined>(undefined);
+  const pressed = useRef<string>(undefined);
+  /** How far down somebody scrolled the page, for the newer version that comes by itself. */
+  const place = useRef(0);
+  const [from, setFrom] = useState(0);
   const skin = useSkin();
 
   useEffect(() => {
@@ -445,7 +465,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     return () => { actionRef.current += 1; };
   }, [src]);
 
-  const reload = useCallback(() => { actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(n => n + 1); }, []);
+  const reload = useCallback((alone?: unknown) => { if (alone !== true) place.current = 0; setFrom(place.current); actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(n => n + 1); }, []);
 
   // A click on its link shows the file as it is now, and an unchanged page or PDF keeps its place. A commit's text and a group's shared page never change.
   useEffect(() => {
@@ -453,7 +473,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     if (/[?&]sha=|\/files\/[^/]+\/page$/.test(src)) return;
     if (item.kind === "text") return watchFile(item, () => setLoads(n => n + 1));
     if (item.kind !== "page" && item.kind !== "pdf") return;
-    return watchFile(item, () => void fileMark(src).then((now) => { if (now !== undefined && now !== mark.current) reload(); }));
+    return watchFile(item, (alone) => void fileMark(src).then((now) => { if (now !== undefined && now !== mark.current && !(alone && pressed.current === word.current)) reload(alone); }));
   }, [item, src, reload, failed]);
 
   useEffect(() => {
@@ -516,6 +536,8 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     };
     const onPage = ({ source, data }: MessageEvent) => {
       if (!word.current || data?.word !== word.current || source !== frame.current?.contentWindow) return;
+      if ("winkPressed" in data) pressed.current = data.winkPressed ? data.word : undefined;
+      if (typeof data.winkAt === "number") place.current = data.winkAt;
       // A browser counts no Escape as a tap, so only a link asks for one.
       if (data.winkEscape) frame.current?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       else if (data.winkLink && navigator.userActivation?.isActive !== false) window.open(address("wink-to", String(data.winkLink)), "_blank", "noopener,noreferrer");
@@ -562,7 +584,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
               ? <LazyFallback.Provider value={null}><ShowPdf key={loads} src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></LazyFallback.Provider>
               : item.kind === "text"
                 ? text !== undefined && <pre>{text}</pre>
-                : pageSrc && <iframe ref={frame} key={loads} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}
+                : pageSrc && <iframe ref={frame} key={loads} name={String(from)} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}
       </div>
     </div>
   );

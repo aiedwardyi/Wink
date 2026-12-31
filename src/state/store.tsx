@@ -65,6 +65,7 @@ import { closeGroupArchive, groupArchiveThread, groupTaskTicket, prependGroupArc
 import { firstBotsHeader, noteCacheLoaded } from "@/lib/cold-open-timing";
 import { noteDispatch, reportChatSwitch, watchChatInput } from "@/lib/chat-switch-diag";
 import { watchListPress } from "@/lib/list-press";
+import { watchOnePress } from "@/lib/one-press";
 import { LIVE_EVENTS_WAKE_QUIET_MS, openLiveEvents, runOrReport, snapshotCoversHello } from "@/lib/live-events";
 import { relaySignInSite } from "@/lib/devices-setup";
 import { leaveSignedOut, sessionLive, sessionState } from "@/lib/signed-out";
@@ -131,7 +132,7 @@ import {
 } from "@/lib/turn-stage";
 import { parseWorkerLaunch, WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { placedRow, roomRows, settledRows, withOlderRows } from "./row-places";
-import { heldRows, sameAnswer, shownModelSelection, terminalAttentionKey, terminalPanesForBot, messageIsAncestor, rowLinks, handRowLinks, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, withModelPick, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
+import { heldRows, sameAnswer, shownModelSelection, terminalAttentionKey, terminalPanesForBot, messageIsAncestor, rowLinks, handRowLinks, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, unreadByHand, notificationOwner, notificationGroup, updateBot, withMascotMotion, withModelPick, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer, CACHED_TAIL_MESSAGES } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, TaskResumePacket, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
@@ -759,6 +760,8 @@ function reduceAction(state: AppState, action: Action): AppState {
         composerFocusBotId: activate && action.focusComposer ? action.bot.id : state.composerFocusBotId,
       }, action.bot.id, "arrive");
     }
+    case "focusComposer":
+      return { ...state, composerFocusBotId: action.botId };
     case "composerFocused":
       return state.composerFocusBotId === action.botId ? { ...state, composerFocusBotId: null } : state;
     case "deleteBot": {
@@ -844,6 +847,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       }
       const switchedThread = typeof action.bot.threadId === "string" && action.bot.threadId !== before.threadId;
       if (before.unreadFromId && !patch.unreadFromId) patch.unreadFromId = undefined;
+      if (before.unreadAfterId !== undefined && patch.unreadAfterId === undefined) patch.unreadAfterId = undefined;
       if (switchedThread) {
         state = leaveThread(state, before.threadId);
         patch.workerPermissions = action.bot.workerPermissions;
@@ -1062,6 +1066,7 @@ function reduceAction(state: AppState, action: Action): AppState {
           threadId: action.threadId,
           messageId: action.messageId,
           query: action.query,
+          fromSearch: action.fromSearch,
           nonce: (state.focusMessage?.nonce ?? 0) + 1,
           consumed: false,
         },
@@ -1080,7 +1085,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       if (!routineChatOnScreen(state)) return state;
       // Focus or a panel closing can put the current conversation back in view.
       const selectedUnread =
-        state.bots.some((b) => b.id === state.selectedId && b.unread && !unseenWakeChat(state.routineRuns, b)) ||
+        state.bots.some((b) => b.id === state.selectedId && b.unread && (action.opened || !unreadByHand(b)) && !unseenWakeChat(state.routineRuns, b)) ||
         state.groups.some((g) => g.id === state.selectedId && g.unread);
       if (!selectedUnread) return state;
       return {
@@ -1324,7 +1329,8 @@ function reduceAction(state: AppState, action: Action): AppState {
     }
     case "sendSettled": {
       const acceptedSends = settleAcceptedSend(state.acceptedSends, action.threadId, action.sendId, action.queued);
-      return acceptedSends === state.acceptedSends ? state : { ...state, acceptedSends };
+      const next = acceptedSends === state.acceptedSends ? state : { ...state, acceptedSends };
+      return action.idleBot && !hasAcceptedThinking(acceptedSends[action.threadId]) ? updateBot(next, action.idleBot, (current) => ({ ...current, busy: false, activity: "idle" })) : next;
     }
     case "sendWaiting": {
       // the first try's Thinking ends: nothing runs until the line reaches the PC
@@ -1766,6 +1772,7 @@ const chatList = async ({ selectedId, bots, groups }: AppState, signal?: AbortSi
 export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(watchChatInput, []);
   useLayoutEffect(watchListPress, []);
+  useLayoutEffect(watchOnePress, []);
   const [confirmed, setConfirmed] = useState(() => withCachedSnapshot(initialState));
   const latest = useRef(confirmed);
   const stateListeners = useRef(new Set<(state: AppState) => void>());
@@ -2235,7 +2242,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const picks = modelPicks.current.get(row.id);
       if (picks && row.modelSelection) picks.taken = row.pendingModelSelection ?? row.modelSelection;
       const waits = row.modelSelection && picks?.waits;
-      return { ...row, ...(waits && !waits.place?.doneElsewhere?.() && withModelPick(row, waits.selection)), ...botPatchQueue.overlayFor(row.id) };
+      return { ...row, ...(picks && row.modelSelection && { modelTaken: picks.taken }), ...(waits && !waits.place?.doneElsewhere?.() && withModelPick(row, waits.selection)), ...botPatchQueue.overlayFor(row.id) };
     },
     group: <Row extends { id: string }>(row: Row): Row => ({ ...row, ...groupPatchQueue.overlayFor(row.id) }),
   }), [botPatchQueue, groupPatchQueue]);
@@ -3008,7 +3015,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               if (body.reason === "sync") rawDispatch({ type: "sendRejected", botId: action.botId, threadId: body.threadId, sendId });
             }
             if (typeof settledThread === "string") {
-              rawDispatch({ type: "sendSettled", threadId: settledThread, sendId, queued: body?.queued === true });
+              rawDispatch({ type: "sendSettled", threadId: settledThread, sendId, queued: body?.queued === true || body?.idle === true, idleBot: body?.idle === true ? action.botId : undefined });
             }
             action.onAccepted?.();
           };
@@ -3335,7 +3342,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const selected = stateRef.current.selectedId;
           const shown = stateRef.current.bots.find((b) => b.id === selected);
           const shownGroup = stateRef.current.groups.find((g) => g.id === selected);
-          if (shown?.unread && !unseenWakeChat(stateRef.current.routineRuns, shown)) {
+          if (shown?.unread && (action.opened || !unreadByHand(shown)) && !unseenWakeChat(stateRef.current.routineRuns, shown)) {
             api(`/api/bots/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
           } else if (shownGroup?.unread) {
             api(`/api/groups/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
@@ -3547,6 +3554,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const picks = modelPicks.current.get(action.botId) ?? { taken: botBeforeUpdate && shownModelSelection(botBeforeUpdate) };
           modelPicks.current.set(action.botId, picks);
           picks.waits = { selection: action.selection, place };
+          rawDispatch({ type: "updateBot", botId: action.botId, patch: { modelTaken: picks.taken } });
           const saving = botPatchQueue.inTurn(action.botId, (signal) => {
             if (picks.waits?.selection === action.selection) picks.waits = undefined;
             return api(`/api/bots/${action.botId}`, {
@@ -3563,7 +3571,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             else showError(error);
           }).finally(() => {
             place?.ended?.();
-            if (picks.saving === saving) modelPicks.current.delete(action.botId);
+            if (picks.saving !== saving) return;
+            modelPicks.current.delete(action.botId);
+            rawDispatch({ type: "updateBot", botId: action.botId, patch: { modelTaken: undefined } });
           });
           picks.saving = saving;
           break;
@@ -4677,19 +4687,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // A chat left open on a hidden or unfocused window is not "read" until the
   // window is actually visible and focused again - that moment is the only
   // honest signal, so both events feed the same check.
+  const looked = useRef(false);
+  const { hydrated } = state;
   useEffect(() => {
-    const onWindowActivated = () => {
+    const onWindowActivated = (event?: Event) => {
       if (document.visibilityState === "visible" && document.hasFocus()) {
-        dispatch({ type: "windowActivated" });
+        // the first look at a loaded page opens the chat in front, so it reads a mark made before
+        const opened = hydrated && !looked.current;
+        looked.current ||= opened;
+        const { bots, selectedId } = stateRef.current;
+        if (event || (opened && bots.some((bot) => bot.id === selectedId && bot.unread && unreadByHand(bot)))) dispatch({ type: "windowActivated", opened });
       }
     };
+    onWindowActivated();
     window.addEventListener("focus", onWindowActivated);
     document.addEventListener("visibilitychange", onWindowActivated);
     return () => {
       window.removeEventListener("focus", onWindowActivated);
       document.removeEventListener("visibilitychange", onWindowActivated);
     };
-  }, [dispatch]);
+  }, [dispatch, hydrated]);
 
   // Opening a chat settles its fired routines, once that conversation is on screen.
   const chatOnScreen = routineChatOnScreen(state);
@@ -4868,11 +4885,12 @@ export function useOptionalStoreDispatch() {
   return useContext(DispatchContext);
 }
 
+const TIME_FORMATS = { time: { hour: "numeric", minute: "2-digit" }, weekday: { weekday: "long" }, date: { dateStyle: "short" } } as const;
 const timeFormats = new Map<string, Intl.DateTimeFormat>();
 const zoneProbes = [new Date(Date.UTC(2026, 0, 15)), new Date(Date.UTC(2026, 6, 15))];
 let timeFormatsZone = "";
 
-export function formatTime(at: number, locale?: string) {
+export function formatTime(at: number, locale?: string, as: keyof typeof TIME_FORMATS = "time") {
   if (!isRealTime(at)) return "";
   // a formatter keeps the time zone it was built in
   const zone = zoneProbes.map((d) => d.getTimezoneOffset()).join();
@@ -4880,10 +4898,10 @@ export function formatTime(at: number, locale?: string) {
     timeFormats.clear();
     timeFormatsZone = zone;
   }
-  const key = locale || "";
+  const key = `${as} ${locale || ""}`;
   let format = timeFormats.get(key);
   if (!format) {
-    format = new Intl.DateTimeFormat(locale || [], { hour: "numeric", minute: "2-digit" });
+    format = new Intl.DateTimeFormat(locale || [], TIME_FORMATS[as]);
     timeFormats.set(key, format);
   }
   return format.format(at);

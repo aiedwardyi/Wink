@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { createRequire } from "node:module";
 import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { buildGiveWay, stageGiveWay } from "./give-way.mjs";
+import { OWN_FILES } from "../scripts/build-windows-own.mjs";
+import { stageGiveWay } from "./give-way.mjs";
 import { createTerminalHost, workerShellArgs } from "./terminal-host.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 
@@ -42,7 +43,7 @@ const LEAVE = 'using System; using System.Runtime.InteropServices; using System.
 before(() => {
   if (process.platform !== "win32") return;
   dir = mkdtempSync(join(tmpdir(), "give-way-"));
-  helper = buildGiveWay(dir);
+  helper = join(OWN_FILES, "give-way.dll");
   writeFileSync(join(dir, "lift.cjs"), LIFT);
   writeFileSync(join(dir, "leave.cs"), LEAVE);
   leave = join(dir, "leave.exe");
@@ -108,7 +109,9 @@ test("a truncated priority library is replaced under its original name", windows
 
 test("the worker loads its own priority job outside the installation before profile commands", windows, async () => {
   const installed = join(dir, "installed");
-  const source = buildGiveWay(installed);
+  mkdirSync(installed);
+  const source = join(installed, "give-way.dll");
+  copyFileSync(helper, source);
   const staged = await stageGiveWay(join(dir, "runtime"), source);
   assert.equal(await stageGiveWay(join(dir, "runtime"), source), staged);
   rmSync(installed, { recursive: true, force: true });

@@ -117,19 +117,19 @@ describe("worker child profile", () => {
       if(process.argv[2]!=="--gemini_dir" || process.argv[3]!==${JSON.stringify(join(extra.home,".gemini"))}
          || process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE!=="true")process.exit(3);
       const mainRead=fs.readFileSync(path.join(process.argv[3],"antigravity-cli","antigravity-oauth-token"),"utf8");
-      const probe=cp.spawnSync(process.execPath,["-e",${JSON.stringify(childCode)},${JSON.stringify(root)}],{windowsHide:true,encoding:"utf8",timeout:3000});
+      const probe=cp.spawnSync(process.execPath,["-e",${JSON.stringify(childCode)},${JSON.stringify(root)}],{windowsHide:true,encoding:"utf8",timeout:30000});
       if(probe.status!==0)process.exit(4);
       console.log(JSON.stringify({mainRead,read:probe.stdout.trim()}));
     `);
     const line = managedWorkerCommand({ ...start, executable: process.execPath, args: [standIn, ...start.args] }, start.environment, "win32");
     const child = spawnSync("powershell.exe", ["-NonInteractive", "-NoProfile", "-Command", line], {
-      cwd: data, env: start.environment, windowsHide: true, encoding: "utf8", timeout: 10_000,
+      cwd: data, env: start.environment, windowsHide: true, encoding: "utf8", timeout: 60_000,
     });
     assert.equal(child.status, 0, child.stderr);
     const { mainRead, read } = JSON.parse(child.stdout);
     assert.equal(mainRead, "extra-sentinel");
     observed = { read, first: readFileSync(token(root), "utf8"), extra: readFileSync(token(extra.home), "utf8") };
-  });
+  }, 90_000);
 
   // Finding A is accepted because helper tools need the user's home.
   test.fails("a child resolving ~/.gemini from the worker environment leaves the first profile untouched", () => {

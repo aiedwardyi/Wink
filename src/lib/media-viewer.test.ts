@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { composeMessage, fileAttachment } from "./composer-attachments";
 import { adjacentMedia, markdownImage, mediaList, type MediaMessage } from "./media-viewer";
 
 const user = (id: string, name: string): MediaMessage => ({ id, role: "user", kind: "text", text: `<attached-image path="/saved/${name}" />` });
@@ -16,6 +17,16 @@ describe("active chat media", () => {
     const messages = [user("m1", "first.png"), shown("m2", "second.png"), { id: "m3", role: "bot", kind: "text", text: "![Detail](/api/attachments/third.png)" }];
     expect(mediaList(messages).map((image) => image.name)).toEqual(["first.png", "second.png", "third.png"]);
     expect(mediaList(messages.slice(0, 2)).map((image) => image.messageId)).toEqual(["m1", "m2"]);
+  });
+
+  it("calls a sent picture by its own name, a big one too", () => {
+    const small = '<attached-image path="C:\\att\\9f86d081884c7d659a2feaa0c55ad015a3bf.png" name="shop.png" />';
+    const big = { ...fileAttachment("poster.png", "C:\\pics\\poster.png", 9), preview: "C:\\att\\small.webp" };
+    const text = `look\n\n${small}\n\n${composeMessage("", [big])}`;
+    expect(mediaList([{ id: "m1", role: "user", kind: "text", text }]).map(({ src, name }) => [src, name])).toEqual([
+      ["/api/attachments/9f86d081884c7d659a2feaa0c55ad015a3bf.png", "shop.png"],
+      ["/api/attachments/small.webp", "poster.png"],
+    ]);
   });
 
   it("keeps copies in different messages and deduplicates within each message", () => {

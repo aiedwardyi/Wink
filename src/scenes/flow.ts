@@ -24,7 +24,7 @@ export type FlowSpec = {
   bloom?: number;
 };
 
-const VERT = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }";
+export const VERT = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }";
 const BASE = ["uSize", "uBuf", "uT", "uFlow", "uLaneX", "uLaneW", "uTex", "uTex2"];
 const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
@@ -285,5 +285,5 @@ export function flowScene(spec: FlowSpec): ChatSceneModule {
   }
 
   // A turn can run for minutes, so it also rests while the window is in the background.
-  return { pauseOnBlur: true, create };
+  return { pauseOnBlur: true, shaders: [spec.vertex ?? VERT, spec.frag], create };
 }

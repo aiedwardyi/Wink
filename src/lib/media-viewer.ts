@@ -28,13 +28,13 @@ export interface MediaMessage {
   roomPictures?: PreviewImage[];
 }
 
-export function previewImage(path: string): PreviewImage | null {
+export function previewImage(path: string, name = attachmentBasename(path)): PreviewImage | null {
   const waiting = waitingPicture(path);
   const src = waiting ?? attachmentImageUrl(path);
-  return src ? { src, name: attachmentBasename(path), ...(!waiting && { retryPicture: true }) } : null;
+  return src ? { src, name, ...(!waiting && { retryPicture: true }) } : null;
 }
 
-const STORED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]+)$/i;
+const STORED_NAME = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{36})(\.[a-z0-9]+)$/i;
 
 /** An upload is saved under a random id, so a plain word stands in for it. */
 export function shownName(name: string, word: string): string {
@@ -64,8 +64,10 @@ export function mediaList(messages: readonly MediaMessage[], rendered: readonly 
       if (image) add({ ...image, caption: message.text });
     }
     if (message.kind === "text" && message.text) {
-      if (message.role === "user") splitAttachedImages(message.text).images.forEach((path) => add(previewImage(path)));
-      else if (message.pictures) {
+      if (message.role === "user") {
+        const { images, names } = splitAttachedImages(message.text);
+        images.forEach((path) => add(previewImage(path, names[path])));
+      } else if (message.pictures) {
         for (const { href, image, alt } of markdownPictureTargets(message.text)) {
           const name = savedPictureName(message.pictures, href);
           if (name) {

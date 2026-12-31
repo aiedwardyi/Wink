@@ -9,6 +9,7 @@ import { createPaneRuns, restartNoteText } from "./pane-runs.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers } from "./worker-host-adopt.mjs";
 import { RESUME_NUDGE } from "../server/worker-resume.ts";
+import { removeTempDir } from "../server/testing/cleanup.ts";
 
 const recovery = await import("./worker-resume.mjs").catch(() => null);
 const ROOT = path.join(os.tmpdir(), "wink-SURVIVE-2");
@@ -46,7 +47,7 @@ function fixture(t, rows = [record()]) {
   };
   const options = { runs, host, mailbox: async () => ({ token: "fake" }), notePane: async (_mail, scope, text) => notes.push({ scope, text }),
     wait: async (ms) => { waits.push(ms); }, polls: 2, settleMs: 0, retryMs: 0 };
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTempDir(dir));
   return { file, runs, host, launched, notes, waits, closed, options };
 }
 
@@ -641,7 +642,7 @@ async function boot(file, reach, listed = []) {
 
 test("a pane that ran in the app while the worker host was down resumes at the next start and never comes back once closed", async (t) => {
   const file = path.join(ROOT, randomUUID(), "pane-runs.json");
-  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  t.after(() => removeTempDir(path.dirname(file)));
   // Start 1: the host cannot be reached, so the pane runs in the app, and an update quits it mid-run.
   const first = appStart(file);
   await first.host.openForBot("bot", { label: "GHOST", cwd: ROOT, command: "codex" });
@@ -660,7 +661,7 @@ test("a pane that ran in the app while the worker host was down resumes at the n
 test("a pane closed while the worker host was down is neither taken back nor resumed when the host returns", async (t) => {
   const file = path.join(ROOT, randomUUID(), "pane-runs.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  t.after(() => removeTempDir(path.dirname(file)));
   const [closed, live] = [randomUUID(), randomUUID()];
   // The last quit left both panes running in the host.
   fs.writeFileSync(file, JSON.stringify([["CLOSED", closed], ["LIVE", live]].map(([label, id]) => ({ id, botId: "bot", teacher: "bot", label, cwd: ROOT, spawnedAt: 0, state: "running", kept: true }))));
@@ -709,7 +710,7 @@ test("a worker host back while the panes that ran in the app still resume never 
 
 test("a pane the DLL-init retry moves from the app into the worker host is no longer marked as run in the app", async (t) => {
   const file = path.join(ROOT, randomUUID(), "pane-runs.json");
-  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  t.after(() => removeTempDir(path.dirname(file)));
   const owner = { id: 1, isDestroyed: () => false, send() {} };
   const children = [];
   let hostUp = false;

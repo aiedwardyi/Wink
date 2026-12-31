@@ -117,6 +117,31 @@ it.each([false, true])("keeps a slow first-run engine unavailable with install b
   expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
 });
 
+it.each([
+  ["gave up", { state: "unavailable", cliMissing: false, reason: "Check timed out" }, "Check timed out"],
+  ["is signed out", { state: "available", authenticated: false }, "Sign In"],
+] as const)("asks again on a press when the check %s, and says so while it waits", async (_name, snapshot, says) => {
+  let answer!: () => void;
+  const onRefresh = vi.fn(() => new Promise<void>((resolve) => { answer = resolve; }));
+  instances = [{ ...instances[0]!, snapshot }];
+  await render(createElement(EngineConnect, { instances, onRefresh }));
+  expect(host.textContent).toContain(says);
+  await click("Try Again");
+  expect(host.textContent).toContain("Checking...");
+  await click("Checking...");
+  expect(onRefresh).toHaveBeenCalledExactlyOnceWith();
+  await act(async () => answer());
+  expect(host.textContent).not.toContain("Checking...");
+  await click("Try Again");
+  expect(onRefresh).toHaveBeenCalledTimes(2);
+});
+
+it("offers no second check beside an AI that is ready", async () => {
+  instances = [{ ...instances[0]!, snapshot: { state: "available", authenticated: true } }];
+  await render(createElement(EngineConnect, { instances, onRefresh: vi.fn() }));
+  expect(host.textContent).not.toContain("Try Again");
+});
+
 describe("first engine connection", () => {
   describe("setup compatibility", () => {
     beforeEach(() => {
@@ -731,6 +756,7 @@ describe("first engine connection", () => {
       expect(next().disabled).toBe(true);
       expect(onDone).not.toHaveBeenCalled();
       await click(translate(locale, "onboarding.skipForNow"));
+      await click(translate(locale, "onboarding.openOrbit"));
       expect(onDone).toHaveBeenCalledOnce();
       expect(fetchMock.mock.calls.every(([url]) => !url.includes("/sign-in"))).toBe(true);
     });
@@ -867,6 +893,7 @@ describe("first engine connection", () => {
     await advance(5000);
     expect(host.textContent).toContain("Installed. Sign in to finish.");
     await click("Skip for now");
+    await click("Open Wink");
     expect(onDone).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.every(([url]) => !url.includes("/sign-in"))).toBe(true);
   });

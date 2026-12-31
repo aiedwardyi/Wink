@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ImportProviderButtons } from "./ImportProviderButtons";
-import { I18nProvider } from "@/lib/i18n";
+import { applyLocale, I18nProvider, t } from "@/lib/i18n";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
 
@@ -25,6 +25,7 @@ afterEach(() => {
   open.mockClear();
   vi.unstubAllGlobals();
   localStorage.clear();
+  applyLocale("en");
   document.body.innerHTML = "";
 });
 
@@ -34,14 +35,15 @@ function render(text: string, importOffer = false) {
   act(() => createRoot(host).render(createElement(ChatMarkdown, { text, importOffer })));
   return host;
 }
-const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].filter((b) => b.title !== "Copy code");
+const buttons = (host: HTMLElement) => [...host.querySelectorAll("button")].filter((b) => b.title !== t("chat.copyCode"));
 
 it.each(["en", "ko"] as const)("puts ChatGPT, Claude and Grok under the %s import prompt, linking the encoded prompt", (locale) => {
+  applyLocale(locale);
   const prompt = catalogs[locale]["aboutYou.prompt"];
   const host = render(offer(locale), true);
   const row = buttons(host);
   expect(row.map((b) => b.textContent)).toEqual(["ChatGPT", "Claude", "Grok"]);
-  expect(host.querySelector('button[title="Copy code"]')).not.toBeNull();
+  expect(Boolean(host.querySelector(`button[title="${t("chat.copyCode")}"]`))).toBe(true);
   const encoded = encodeURIComponent(prompt);
   for (const b of row) act(() => b.click());
   expect(open.mock.calls).toEqual([

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -341,6 +341,53 @@ describe("Import Memory scope", () => {
     expect(startCard("another", folder, join(DATA_DIR, "online-pc"))).toBe("closed");
   });
 
+  const pc = (name: string, left: Record<string, string> = {}) => {
+    const dir = join(DATA_DIR, name);
+    mkdirSync(join(dir, "about-you"), { recursive: true });
+    for (const [file, text] of Object.entries(left)) writeFileSync(join(dir, "about-you", file), text);
+    return dir;
+  };
+
+  it.each([
+    ["nothing", {}],
+    ["a close 1.0.367 made up", { "start-card-closed": "" }],
+    ["the X of the six older starters", { "start-card-closed": "old-chat" }],
+    ["a close from another PC", { "start-card-shown": "", "start-card-closed": "" }],
+  ])("shows the start page until its X to whoever has %s from before", (name, left) => {
+    const folder = join(DATA_DIR, `sync-${name}`);
+    mkdirSync(join(folder, "memory"), { recursive: true });
+    writeFileSync(join(folder, "memory", "start-card-closed"), "");
+    const old = pc(`old-${name}`, left);
+    expect(startCard(undefined, folder, old)).toBe("show");
+    expect(startCard("new-bot", folder, old)).toBe("show");
+    expect(startCard("old-chat", folder, old)).toBe("show");
+    closeStartCard("new-bot", folder, old);
+    expect(startCard("new-bot", folder, old)).toBe("here");
+    expect(startCard("another", folder, old)).toBe("closed");
+    expect(startCard(undefined, folder, old)).toBe("closed");
+    expect(startCard("another", folder, pc(`other-${name}`, left))).toBe("closed");
+  });
+
+  it("keeps the page closed for whoever pressed its X in 1.0.367, on their other PC too", () => {
+    const folder = join(DATA_DIR, "sync-367");
+    const first = pc("pressed-367", { "start-card-shown": "", "start-card-closed": "their-chat" });
+    expect(startCard("another", folder, first)).toBe("closed");
+    expect(startCard("their-chat", folder, first)).toBe("here");
+    expect(startCard("another", folder, pc("other-367"))).toBe("closed");
+  });
+
+  it("tells a PC still on 1.0.367 of the X, and takes no close from it", () => {
+    const folder = join(DATA_DIR, "sync-mixed");
+    mkdirSync(join(folder, "memory"), { recursive: true });
+    const old = join(folder, "memory", "start-card-closed");
+    writeFileSync(old, "");
+    const mine = pc("mixed");
+    expect(startCard("first", folder, mine)).toBe("show");
+    rmSync(old);
+    closeStartCard("first", folder, mine);
+    expect(readFileSync(old, "utf8")).toBe("");
+  });
+
   it("shares the start dismissal without declining Import Memory or sharing a chat", () => {
     const folder = join(DATA_DIR, "sync");
     const first = join(DATA_DIR, "pc1");
@@ -351,7 +398,7 @@ describe("Import Memory scope", () => {
     expect(startCard("other", folder, first)).toBe("closed");
     expect(startCard("other", folder, second)).toBe("closed");
     expect(startCard("other", null, second)).toBe("closed");
-    expect(readFileSync(join(folder, "memory", "start-card-closed"), "utf8")).toBe("");
+    expect(readFileSync(join(folder, "memory", "start-page-closed"), "utf8")).toBe("");
     expect(importDeclined()).toBe(false);
     expect(aboutYouPrompt()).toBe("");
   });

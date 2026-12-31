@@ -1,6 +1,8 @@
 import { StatementSync } from "node:sqlite";
 import { vi } from "vitest";
 
+import { messageDatabase } from "../message-db.ts";
+
 /** Counts the rows and statements this thread takes from the tables until vi.restoreAllMocks. */
 export function countRows(): { rows: number; statements: number } {
   const count = { rows: 0, statements: 0 };
@@ -32,4 +34,16 @@ export function countRows(): { rows: number; statements: number } {
     })() as ReturnType<StatementSync["iterate"]>;
   });
   return count;
+}
+
+/** Counts the rows whose JSON a query looks into, which the rows it returns do not show. */
+export function countLooks(path: string) {
+  const seen = { looks: 0 };
+  messageDatabase().function("json_extract", { deterministic: true, varargs: true }, (json, ...paths) => {
+    if (paths.includes(path)) seen.looks++;
+    // SAFETY: the test's rows hold objects, read by plain dotted paths.
+    const value = String(paths[0]).slice(2).split(".").reduce<unknown>((at, key) => (at as Record<string, unknown> | undefined)?.[key], json === null ? undefined : JSON.parse(String(json)));
+    return value === undefined || value === null ? null : typeof value === "boolean" ? Number(value) : typeof value === "object" ? JSON.stringify(value) : value as string | number;
+  });
+  return seen;
 }

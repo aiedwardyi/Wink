@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { spawnGate, startProcess } from "./spawn-gate.mjs";
-import { writeWorkerHostRecord } from "./worker-host-identity.mjs";
+import { workerHostRecord, writeWorkerHostRecord } from "./worker-host-identity.mjs";
 
 const SOURCES = ["worker-host-entry.mjs", "worker-host-protocol.mjs", "worker-host-identity.mjs", "terminal-pty.mjs", "spawn-gate.mjs"];
 const STALE_STAGING_MS = 60 * 60_000;
@@ -89,33 +89,32 @@ export async function sweepWorkerHostRuntime(root, keep) {
 const literal = (text) => `'${text.replaceAll("'", "''")}'`;
 
 // Node creates every process with all of the app's inheritable handles (a --remote-debugging-port socket among them), and the host would keep them for good; a shell launch passes none.
-async function startOutside(gate, runtime, args, env) {
+async function startOutside(gate, runtime, slot, nonce, env, publishMs) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
-    `$started = Start-Process -PassThru -WindowStyle Hidden -FilePath ${literal(runtime.executable)} -WorkingDirectory ${literal(runtime.bin)} -ArgumentList ${literal(args.map((arg) => `"${arg}"`).join(" "))}`,
-    "[Console]::Out.Write($started.Id)",
+    `Start-Process -WindowStyle Hidden -FilePath ${literal(runtime.executable)} -WorkingDirectory ${literal(runtime.bin)} -ArgumentList ${literal(`"${runtime.entry}" "${slot}"`)}`,
   ].join("\n");
   const shell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const child = startProcess(gate, () => spawn(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env }));
-  let out = "";
+  const child = startProcess(gate, () => spawn(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env, timeout: publishMs }));
   let err = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk) => { out += chunk; });
-  child.stderr.setEncoding("utf8").on("data", (chunk) => { err += chunk; });
-  const code = await new Promise((resolve, reject) => {
-    child.once("close", resolve);
-    child.once("error", reject);
-  });
-  const pid = Number(out.trim());
-  if (code !== 0 || !Number.isInteger(pid) || pid <= 0) throw new Error(`Worker host start failed: ${err.trim() || `exit ${code}`}`);
-  return pid;
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { err += chunk; }).unref();
+  let deadline = Date.now() + publishMs;
+  child.once("error", (error) => { err = error.message; });
+  // Any process born in the same moment can hold the pipe above for good, so "close" may never come.
+  child.once("exit", (code) => { if (code === 0) deadline = Date.now() + publishMs; });
+  for (; Date.now() < deadline && !child.exitCode; await new Promise((resolve) => setTimeout(resolve, 50))) {
+    const record = workerHostRecord(path.join(slot, "host.json"));
+    if (record?.nonce === nonce) return record.pid;
+  }
+  throw new Error(child.exitCode ? `Worker host start failed: ${err.trim() || `exit ${child.exitCode}`}` : "host did not start");
 }
 
 /** Stages and starts the host from a worker thread, so the main thread never copies or spawns. */
-export async function launchWorkerHost({ root, executable, ptyModule, slot, launch, env }) {
+export async function launchWorkerHost({ root, executable, ptyModule, slot, launch, env, publishMs = 20_000 }) {
   const sources = await Promise.all(SOURCES.map(async (name) => [name, await fs.promises.readFile(fileURLToPath(new URL(name, import.meta.url)), "utf8")]));
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { workerHostLaunch: { root, executable, ptyModule, slot, launch, env, sources, gate: spawnGate } } });
+    const worker = new Worker(new URL(import.meta.url), { workerData: { workerHostLaunch: { root, executable, ptyModule, slot, launch, env, publishMs, sources, gate: spawnGate } } });
     worker.once("message", (message) => message.error ? reject(new Error(message.error)) : resolve(message));
     worker.once("error", reject);
     worker.once("exit", () => reject(new Error("Worker host launch stopped")));
@@ -128,8 +127,8 @@ if (!isMainThread && workerData?.workerHostLaunch) {
     const runtime = await stageWorkerHostRuntime({ root, ...input });
     writeWorkerHostRecord(path.join(slot, "launch.json"), { ...launch, ptyModule: runtime.ptyModule });
     // A freshly copied exe takes seconds to start once; that run happens here, so no terminal waits for it at the gate.
-    await new Promise((resolve) => spawn(runtime.executable, ["--version"], { windowsHide: true, stdio: "ignore", cwd: runtime.bin, env }).once("exit", resolve).once("error", resolve));
-    const pid = await startOutside(gate, runtime, [runtime.entry, slot], env);
+    await new Promise((resolve) => spawn(runtime.executable, ["--version"], { windowsHide: true, stdio: "ignore", cwd: runtime.bin, env, timeout: input.publishMs }).once("exit", resolve).once("error", resolve));
+    const pid = await startOutside(gate, runtime, slot, launch.nonce, env, input.publishMs);
     parentPort.postMessage({ pid, staged: runtime.staged });
     await sweepWorkerHostRuntime(root, [runtime.bin, runtime.js]);
   } catch (error) {

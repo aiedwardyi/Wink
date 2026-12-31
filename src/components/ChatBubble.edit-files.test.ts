@@ -84,6 +84,17 @@ const type = (editor: HTMLTextAreaElement, value: string, caret = value.length) 
 const click = (element: Element) => act(async () => element.dispatchEvent(new MouseEvent("click", { bubbles: true })));
 
 describe("editing a message with files", () => {
+  it("opens the editor on a double click and sends nothing", async () => {
+    const { host, edits } = await mount();
+    const press = (element: Element, detail: number) => act(async () => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })));
+    const send = () => [...host.querySelectorAll('[data-mid="u1"] button')].find((button) => button.textContent === "Send")!;
+    await press(host.querySelector('[data-mid="u1"] button[aria-label="Edit message"]')!, 1);
+    await press(send(), 2);
+    expect(edits).toEqual([]);
+    await press(send(), 1);
+    expect(edits).toHaveLength(1);
+  });
+
   it("sends only the files left in the editor", async () => {
     const { host, edits } = await mount();
     await click(host.querySelector('[data-mid="u1"] button[aria-label="Edit message"]')!);

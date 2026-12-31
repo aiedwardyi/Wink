@@ -17,6 +17,7 @@ import { installOrbitMsg, postPaneNote } from "./terminal-mailbox.mjs";
 import { managedWorkerCommand } from "./terminal-worker.mjs";
 import { workerHookLaunch } from "./worker-hook-peer.mjs";
 import { claudeSessionArgs, claudeSessionSettings, codexSessionArgs, createWorkerSession, quoteWindows, resumeSessionReason } from "./worker-session.mjs";
+import { removeTempDir } from "../server/testing/cleanup.ts";
 
 test("Windows worker hooks belong to the pane's direct or npm Codex launch", { skip: process.platform !== "win32" }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker hook "));
@@ -58,7 +59,7 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
   const { url } = await bridge.start();
   t.after(async () => {
     await bridge.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   });
   async function check(program, source, status, { exe = provider, unrelated, stale, helper, respawn } = {}) {
     const pane = randomUUID(), launchGeneration = randomUUID(), nativeId = randomUUID();
@@ -278,7 +279,7 @@ async function fixture(t, engine = "codex", overrides = {}) {
   });
   const bridge = createTerminalBridge({ host, verifyHook: "verifyHook" in overrides ? overrides.verifyHook : () => true });
   address = await bridge.start();
-  t.after(async () => { await host.dispose(); await bridge.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await host.dispose(); await bridge.close(); await removeTempDir(dir); });
   const open = () => host.openForBot("bot", { command: `${engine} task` });
   const payload = (index, nativeId = randomUUID()) => ({ pane: children[index].options.env.ORBIT_PANE,
     launchGeneration: children[index].options.env.ORBIT_SESSION_GENERATION,

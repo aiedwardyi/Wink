@@ -13,7 +13,7 @@ import { useI18n } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
 import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
 import { isPhone } from "@/lib/phone-swipe";
-import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
+import { KEY_CHIP, shortcutLabel, shortcutLetter, sidebarBotIds } from "@/lib/shortcuts";
 import { isImeKey } from "@/lib/composer-enter";
 import { serverWords } from "@/lib/server-error-text";
 import { useAskAgainTurn } from "@/lib/use-when-back";
@@ -55,7 +55,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // modifier chord never collides with typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === SHORTCUTS.palette[1].toLowerCase() && !e.shiftKey && !e.altKey) {
+      if ((e.metaKey || e.ctrlKey) && shortcutLetter(e, "palette") && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setOpen((o) => !o);
       }

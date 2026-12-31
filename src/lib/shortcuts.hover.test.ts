@@ -27,6 +27,8 @@ const HINTED: Record<ShortcutId, readonly string[] | string> = {
   timeline: ["PaneTabs"],
   terminal: ["PaneTabs"],
   palette: ["Sidebar"],
+  find: "the chat header has no Find button",
+  undo: "a paste in the message box has no Undo button",
   queue: "its Send button names it in its own tip text while a turn runs",
 };
 

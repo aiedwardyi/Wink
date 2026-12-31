@@ -68,6 +68,7 @@ async function mount(current: Bot, aboutYou: { sources: unknown[]; declined: boo
   await act(async () => {
     FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "qa:1" }), lastEventId: "qa:1" });
   });
+  await act(async () => { await vi.dynamicImportSettled(); });
   return host;
 }
 
@@ -88,26 +89,26 @@ it.each(["offline", "imported"])("keeps the active paste field and arrow on a re
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(host.querySelector("[data-import-card] textarea")).toBe(paste);
   await press(host, "[data-import-card] button[aria-expanded=true]");
-  expect(host.querySelector("[data-start-card]")?.hasAttribute("data-importing")).toBe(false);
+  expect(paste?.closest("[hidden]")).not.toBeNull();
   expect(!!host.querySelector("[data-start-import]")).toBe(reason === "offline");
 });
 
 it("opens the full import card and folds it back without dismissing either offer", async () => {
   const host = await mount(bot([quiz]), { sources: [], declined: false, startCard: "show" });
-  expect(host.querySelector("[data-start-card]")?.textContent).toContain("App maker");
-  expect(host.querySelector("[data-start-card]")?.textContent).toMatch(/desktop.*Downloads/i);
+  const card = host.querySelector("[data-start-card]");
+  expect(card?.textContent).toContain("Make me something.");
   expect(host.querySelector("[data-import-card]")).toBeNull();
-  const frame = host.querySelector(".whats-new");
   await press(host, "[data-start-import]");
-  expect(host.querySelector("[data-import-card]")?.closest(".whats-new")).toBe(frame);
+  expect(host.querySelector("[data-import-card]")?.closest("[data-start-card]")).toBe(card);
+  expect(host.querySelector("[data-start-line]")?.closest("[hidden]")).not.toBeNull();
   expect(host.querySelector("[data-import-card] textarea")).not.toBeNull();
   await press(host, "[data-import-card] button[aria-expanded=true]");
-  expect(host.querySelector("[data-start-card]")).not.toBeNull();
-  expect(host.querySelector(".whats-new")).toBe(frame);
-  expect(host.querySelector("[data-import-card]")?.closest("[inert]")).toBeTruthy();
+  expect(host.querySelector("[data-start-card]")).toBe(card);
+  expect(host.querySelector("[data-start-line]")?.closest("[hidden]")).toBeNull();
+  expect(host.querySelector("[data-import-card]")?.closest("[hidden]")).not.toBeNull();
 });
 
-it.each(["dismiss", "save"])("returns to the same six start cards after import (%s)", async (action) => {
+it.each(["dismiss", "save"])("returns to the same six lines after import (%s)", async (action) => {
   vi.stubGlobal("ogb", { platform: "win32" });
   const post = vi.fn(() => Response.json({ source: "ChatGPT", found: 1, added: 1, hidden: 0 }));
   const host = await mount(bot([quiz]), { sources: [], declined: false, startCard: "show" }, post);
@@ -124,7 +125,7 @@ it.each(["dismiss", "save"])("returns to the same six start cards after import (
     await press(host, "[data-import-saved] button[aria-label=Close]");
   } else await press(host, "[data-import-card] button[aria-label=\"Don't import\"]");
   expect(host.querySelector("[data-start-card]")).toBe(card);
-  expect(host.querySelectorAll(".start-show:not([inert]) .start-names button")).toHaveLength(6);
+  expect(host.querySelectorAll("[data-start-card] > :not([hidden]) [data-start-line]")).toHaveLength(6);
   expect(host.querySelector("[data-start-import]")).toBeNull();
   expect(post).toHaveBeenCalledExactlyOnceWith(action === "save" ? "/api/about-you" : "/api/about-you/decline");
 });
@@ -156,15 +157,26 @@ it("takes down the open phone card as soon as the PC closes it", async () => {
   expect(host.querySelector("[data-import-row]")).toBeNull();
 });
 
-it("releases a pending App maker click when the PC disconnects during the engine check", async () => {
+it("paints no start page in the next empty chat after an X in another window", async () => {
+  await mount({ ...bot([]), id: "asked", threadId: "asked-thread" }, { sources: [], declined: false, startCard: "show" });
+  await unmount?.();
+  await mount(bot([typed]), { sources: [], declined: false, startCard: "show" });
+  await act(async () => {
+    FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "start-card.closed", threadId: "asked-thread" }), lastEventId: "qa:2" });
+  });
+  await unmount?.();
+  const next = await mount({ ...bot([]), id: "next", threadId: "next-thread" }, { sources: [], declined: false, startCard: "closed" }, undefined, new Promise(() => {}));
+  expect(next.querySelector("[data-start-card]")).toBeNull();
+});
+
+it("releases a pending first line when the PC disconnects during the engine check", async () => {
   const current = { ...bot([]), id: "waiting", threadId: "waiting-thread" };
   const host = await mount(current, { sources: [], declined: false, startCard: "show" });
   await act(async () => { FakeEventSource.last?.onopen?.(); });
-  const selector = "[data-start-card] .whats-new-done";
-  await press(host, selector);
-  expect(host.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(true);
+  await press(host, "[data-start-line=build]");
+  expect(host.querySelector("[data-start-card]")?.getAttribute("aria-busy")).toBe("true");
   await act(async () => { FakeEventSource.last?.onerror?.(); });
-  expect(host.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(false);
+  expect(host.querySelector("[data-start-card]")?.getAttribute("aria-busy")).toBeNull();
 });
 
 it("keeps a confirmed close when the HTTP reply gets lost", async () => {
@@ -173,7 +185,7 @@ it("keeps a confirmed close when the HTTP reply gets lost", async () => {
     FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "start-card.closed", threadId: current.threadId }), lastEventId: "qa:2" });
     throw new Error("connection lost");
   });
-  await press(host, "[data-start-card] .whats-new-x");
+  await press(host, "[data-start-card] .start-x");
   expect(host.querySelector("[data-import-row]")).toBeNull();
 });
 
@@ -182,7 +194,7 @@ it("shows the bot after its start card is closed, with the old import row in the
   const post = vi.fn(() => Response.json({}));
   const current = { ...bot([]), id: "start", threadId: "start-thread" };
   const host = await mount(current, { ...about, startCard: "show" }, post);
-  await press(host, "[data-start-card] .whats-new-x");
+  await press(host, "[data-start-card] .start-x");
   expect(post).toHaveBeenCalledWith("/api/about-you/start-card?bot=start&thread=start-thread");
   expect(host.querySelector("[data-import-row]")).toBeNull();
   expect(host.textContent).toContain("Send a message to start the conversation.");

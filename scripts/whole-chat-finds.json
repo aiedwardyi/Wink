@@ -5,8 +5,8 @@
   },
   "server/bot-chat-routes.ts": {
     "deliverBusy": 1,
-    "patchCard": 2,
-    "send": 5
+    "send": 1,
+    "settledCard": 2
   },
   "server/cold-thread.ts": {
     "sentRow": 1
@@ -35,8 +35,7 @@
     "keep": 1
   },
   "server/live-sync/card-claims.ts": {
-    "choiceFor": 1,
-    "run": 1
+    "choiceFor": 1
   },
   "server/memory-pass.ts": {
     "run": 1

@@ -129,7 +129,7 @@ export function ComposerAttachments({
               <Chip key={a.id} kind="IMAGE" title={a.name} onRemove={() => onRemove(a.id)} small={row} compact="thumb">
                 <button
                   type="button"
-                  onClick={() => { trackScreen("attachment-preview"); setPreview(previewImage(a.path)); }}
+                  onClick={() => { trackScreen("attachment-preview"); setPreview(previewImage(a.path, a.name)); }}
                   className={thumbBox(row)}
                   aria-label={t("viewer.preview", { name: a.name })}
                 >

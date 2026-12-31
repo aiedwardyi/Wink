@@ -75,6 +75,17 @@ async function mountComposer() {
 }
 
 describe("Composer paste undo", () => {
+  it("puts the paste card back on Korean Cmd+Z", async () => {
+    const composer = await mountComposer();
+    await composer.paste(block);
+    await composer.display();
+    const undo = new KeyboardEvent("keydown", { key: "ㅋ", code: "KeyZ", metaKey: true, bubbles: true, cancelable: true });
+    await act(async () => composer.box.dispatchEvent(undo));
+    expect(undo.defaultPrevented).toBe(true);
+    expect(Boolean(composer.card())).toBe(true);
+    expect(composer.box.value).toBe("");
+  });
+
   it("puts the text and the paste card back on Ctrl+Z right after display", async () => {
     const composer = await mountComposer();
     await composer.type("hello");

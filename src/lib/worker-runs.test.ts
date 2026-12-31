@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { byUrgency, latestPaneRun, listedRuns, listedSessionId, parseWorkerLabel, rosterChip, shownState, shownWorkers, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
+import { byUrgency, latestPaneRun, listedRuns, listedSessionId, openPanes, parseWorkerLabel, rosterChip, shownState, shownWorkers, workerAnchors, workerProjection, workerProvider, workerRuns } from "./worker-runs";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 const PANE = "5d09c0d0-2844-43b0-982e-88305df70570";
@@ -44,6 +44,46 @@ it.each([["DONE", "done"], ["FAIL", "failed"], [null, "ended"]] as const)("settl
   }
 });
 
+describe("the newest word on whether a pane is open", () => {
+  const label = "Check | Astra | high";
+  const word = (message: Message, at: number, open: boolean): Message => ({ ...message, workerActivity: { state: open ? "working" : "ended", at, open } });
+  const read = (rows: Message[], older?: Parameters<typeof workerRuns>[1]) => {
+    const runs = workerRuns(rows, older);
+    return { panes: [...openPanes(new Set([PANE]), runs)], states: shownWorkers(runs, new Set([PANE])).map(({ state }) => state) };
+  };
+  const closed = word(launch("start", 1, label), 10, false);
+
+  it.each([["a resume from before it closed", word(resume("again", 2, label), 2, true)], ["a resume from before it closed that carries no word", resume("again", 2, label)]])("stays closed past %s", (_, row) => {
+    expect(read([closed, row])).toEqual({ panes: [], states: ["ended"] });
+  });
+
+  it.each([["the same helper", word(resume("again", 12, label), 12, true)], ["the same helper, with no word yet", resume("again", 12, label)], ["another helper", word(launch("next", 12, "Next | Astra | high"), 12, true)]])("is open again once %s started in it", (_, row) => {
+    for (const { panes, states } of [read([closed, row]), read([], workerProjection([closed, row]))]) {
+      if (states.length) expect(states).toContain("working");
+      expect(panes).toEqual([PANE]);
+    }
+  });
+
+  it("is closed when it opened and closed in the same millisecond", () => {
+    const rows = [word(launch("start", 5, label), 5, true), word(launch("next", 5, "Next | Astra | high"), 5, false)];
+    expect(read(rows).panes).toEqual([]);
+    expect(read(rows.toReversed()).panes).toEqual([]);
+  });
+
+  it("stays closed after a reload, with what it asked for", () => {
+    const remote = (message: Message): Message => ({ ...message, remoteWorker: true });
+    const ask = { ...remote(note("ask", 6, "PERMISSION: Review the request in the worker.", label)), workerPermission: "open" as const, workerSessionId: PANE };
+    const rows = [remote(word(launch("start", 1, label), 1, true)), ask, remote(word(launch("next", 5, "Next | Astra | high"), 9, false)), remote(word(resume("late", 2, label), 2, true))];
+    expect(workerProjection(rows)).toEqual([]);
+    expect(read(rows, []).panes).toEqual([]);
+  });
+
+  it("keeps every open helper of an open pane across a reload", () => {
+    const rows = [word(launch("start", 1, label), 1, true), word(launch("next", 5, "Next | Astra | high"), 5, true)];
+    expect(workerProjection(rows).map(({ id }) => id)).toEqual(["start", "next"]);
+  });
+});
+
 describe("rows of another PC", () => {
   const label = "Check | Astra | high";
   const away = (message: Message, fields: Partial<Message> = {}): Message => ({ ...message, ...(message.kind === "note" && { workerSessionId: PANE }), remoteWorker: true, ...fields });
@@ -72,7 +112,7 @@ describe("rows of another PC", () => {
     const request = { ...away(note("ask", 7, "PERMISSION: Review the request in the worker.", label)), workerPermission: "open" as const, workerSessionId: PANE };
     const start = (id: string, at: number, open: boolean) => away(launch(id, at, label), { workerActivity: { state: open ? "working" : "ended", at, open } });
     expect(states([start("first", 1, false), start("again", 6, true), request])).toContain("waiting");
-    expect(states([start("again", 6, true), request, start("first", 1, false)])).not.toContain("waiting");
+    expect(states([start("again", 6, true), request, start("first", 8, false)])).not.toContain("waiting");
   });
 
   it("does not call a helper waiting from a note alone, since the start line of an open pane is always at hand", () => {
@@ -763,6 +803,30 @@ describe("rosterChip", () => {
     expect([...chip.endedPanes]).toEqual(["bbbbbbbb-1"]);
     expect([...chip.paneLabels]).toEqual([["aaaaaaaa-1", { label: "WORK | Opus 5.5 | high" }]]);
     expect(chip.runs.map((shown) => shown.state)).toEqual(["working", "ended"]);
+  });
+
+  const stamped = (id: string, at: number, open: boolean, label = "WORK | Opus 5.5 | high"): Message => ({ ...launch(id, at, label), workerActivity: { state: open ? "working" : "ended", at, open } });
+
+  it("drops a closed helper from the terminal's list before the pane list does, not one whose last screen can open", () => {
+    const panes = (exited: boolean) => [{ sessionId: PANE, label: "WORK | Opus 5.5 | high", exited }];
+    const runs = workerRuns([stamped("a", 1, false)]);
+    expect([...rosterChip(runs, panes(false)).livePanes]).toEqual([]);
+    expect([...rosterChip(runs, panes(true)).livePanes]).toEqual([PANE]);
+    expect([...rosterChip(workerRuns([stamped("a", 1, false), stamped("again", 2, true)]), panes(false)).livePanes]).toEqual([PANE]);
+  });
+
+  it("reads a pane as closed past a second job without a stamp and a row that knows only the short id", () => {
+    const closed = stamped("a", 1, false);
+    const second = launch("b", 2, "NEXT | Opus 5.5 | high");
+    expect([...openPanes(new Set([PANE, OTHER]), workerRuns([closed, second]))]).toEqual([OTHER]);
+    expect([...openPanes(new Set([PANE, OTHER]), workerRuns([closed]).map((run) => ({ ...run, sessionId: null })))]).toEqual([OTHER]);
+    expect([...openPanes(new Set([PANE]), workerRuns([closed, stamped("again", 3, true, "NEXT | Opus 5.5 | high")]))]).toEqual([PANE]);
+  });
+
+  it("reads a pane as closed when an older line of it still says open", () => {
+    const [older] = workerRuns([stamped("a", 1, true)]);
+    const [newer] = workerRuns([stamped("b", 2, false, "NEXT | Opus 5.5 | high")]);
+    for (const runs of [[older!, newer!], [newer!, older!]]) expect([...openPanes(new Set([PANE, OTHER]), runs)]).toEqual([OTHER]);
   });
 });
 

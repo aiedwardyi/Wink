@@ -198,7 +198,7 @@ describe("Onboarding engine check", () => {
     });
   });
 
-  it("opens the shell directly when no engine is installed", async () => {
+  it("opens the all-set step from Skip when no engine is installed", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     localStorage.setItem("omb-locale", "en");
     const onDone = vi.fn();
@@ -210,8 +210,10 @@ describe("Onboarding engine check", () => {
     };
     await click("Connect an AI");
     await click("Skip for now");
+    expect(onDone).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("You're all set");
+    await click("Open Wink");
     expect(onDone).toHaveBeenCalledOnce();
-    expect(host.textContent).not.toContain("You're all set");
   });
 
   it("grays Continue while the only engine reads as signed out, then opens the all-set step once it signs in", async () => {
@@ -223,16 +225,13 @@ describe("Onboarding engine check", () => {
     await act(async () => button("Continue")!.click());
     expect(button("Open Wink")).toBeUndefined();
     expect(button("Continue")!.disabled).toBe(true);
-    await act(async () => button("Skip for now")!.click());
-    expect(onDone).toHaveBeenCalledOnce();
-    expect(host.textContent).not.toContain("You're all set");
     vi.mocked(fetch).mockImplementation(async () => Response.json({ instances: [{ ...claude, snapshot: { state: "available", authenticated: true } }] }));
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(button("Open Wink")).toBeUndefined();
     expect(button("Skip for now")).toBeUndefined();
     await act(async () => button("Continue")!.click());
     expect(host.textContent).toContain("You're all set");
-    expect(onDone).toHaveBeenCalledOnce();
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it("keeps the all-set step when an engine is ready", async () => {
@@ -467,10 +466,11 @@ describe("first-run gate", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it.each([null, false] as const)("opens Wink from Skip for now (signed in %s)", async (authenticated) => {
+  it.each([null, false] as const)("opens the all-set step from Skip for now (signed in %s)", async (authenticated) => {
     const { host, onDone, button } = await setup(authenticated);
     await act(async () => button("Skip for now")!.click());
+    expect(host.textContent).toContain("You're all set");
+    await act(async () => button("Open Wink")!.click());
     expect(onDone).toHaveBeenCalledOnce();
-    expect(host.textContent).not.toContain("You're all set");
   });
 });

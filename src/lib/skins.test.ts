@@ -1685,6 +1685,24 @@ describe("Boxy shape", () => {
 
     expect(offenders).toEqual([]);
   });
+
+  it("squares the corners of an answer without padding, so the search frame cuts no letter", () => {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const answer = '[data-orbit-message="bot"] [data-orbit-message-content]';
+    const last = new Map<string, string>();
+    for (const [, scope, open] of stripped.matchAll(/([^{};]*\[data-skin="[^{};]*)(\{)/g)) {
+      const body = balancedBody(stripped, stripped.indexOf(`${scope}${open}`) + scope!.length);
+      const rules = scope!.includes("@scope") ? flatRules(body) : [{ selector: scope!.trim(), declarations: body }];
+      for (const { selector, declarations } of rules) {
+        if (!selector.endsWith(answer) || !/(^|[\s;])padding:/.test(declarations)) continue;
+        for (const [, id] of scope!.matchAll(/\[data-skin="([a-z-]+)"\]/g)) last.set(id!, declarations);
+      }
+    }
+    const bare = [...last].filter(([, declarations]) => /(^|[\s;])padding: 0;/.test(declarations));
+    expect(bare.map(([id]) => id)).toContain("claude");
+    expect(bare.filter(([, declarations]) => !/border-radius: 0;/.test(declarations)).map(([id]) => `${id}: add border-radius: 0`)).toEqual([]);
+    expect(css).toMatch(/\.council-answer \[data-orbit-message-content\] \{[^}]*border-radius: 0 !important;/);
+  });
 });
 
 describe("skin persistence", () => {

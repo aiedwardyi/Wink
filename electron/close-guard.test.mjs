@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -124,6 +124,13 @@ describe("main window asks before closing while work is running", () => {
     expect(guard).toBeGreaterThan(0);
     expect(guard).toBeLessThan(main.indexOf("googleAccount.cancel()", main.indexOf('app.on("before-quit"')));
     expect(guard).toBeLessThan(main.indexOf("quitting = true;"));
+  });
+
+  it("titles every window question, or Windows shows the program's inner name", () => {
+    const asks = readdirSync(new URL(".", import.meta.url)).filter((name) => /\.[mc]js$/.test(name) && !name.includes("test"))
+      .flatMap((name) => readFileSync(new URL(name, import.meta.url), "utf8").split(/showMessageBox\((?=[^)]*\{)/).slice(1).map((ask) => [name, ask.slice(0, ask.indexOf("message:"))]));
+    expect(asks.length).toBeGreaterThan(3);
+    expect(asks.filter(([, ask]) => !/\btitle: /.test(ask)).map(([name]) => name)).toEqual([]);
   });
 
   it("has English and Korean copy for every prompt key", () => {

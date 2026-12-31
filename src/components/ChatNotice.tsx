@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { accountReady, usageAccount } from "@/lib/accounts";
+import { accountReady, needsSignIn, usageAccount } from "@/lib/accounts";
 import { pickerRows } from "@/lib/cross-model-picker";
 import { isFriendsEngine } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { isShownMessage } from "@/lib/shown-message";
 import { api, useStoreDispatch, type AppState, type Bot, type InstanceInfo, type Message } from "@/state/store";
 import { needsPaidPlan } from "../../shared/model-selection";
-import { engineBadge, engineOffline, needsSignIn } from "./EngineSetup";
+import { engineBadge, engineOffline } from "./EngineSetup";
 import { ENGINE_GUIDE_BUTTON } from "./EngineGuide";
 import { AccountSignInCard, SignInCard } from "./SignInCard";
 import { UsageWaitCard } from "./UsageWaitCard";
@@ -54,7 +54,7 @@ function matchesSource(account: InstanceInfo, source?: string) {
   return !source || source === account.instanceId || source === account.accountOf || source === account.driverKind;
 }
 
-type SignIn = { id: string; rejection?: { wasComplete: boolean; sawSignOut: boolean } };
+type SignIn = { id: string; rejection?: { wasComplete: boolean; sawSignOut: boolean; loginGeneration?: number } };
 
 function noticeHistory() {
   const closed = new Set<string>();
@@ -75,7 +75,11 @@ function noticeHistory() {
     if (id && !signIns.has(key)) signIns.set(key, { id });
     changed();
   };
-  return { closed, signIns, resolved, dismiss, changed, subscribe, snapshot: () => version };
+  const reopen = (key: string) => () => {
+    closed.delete(key);
+    changed();
+  };
+  return { closed, signIns, resolved, dismiss, reopen, changed, subscribe, snapshot: () => version };
 }
 
 // Group visits and phone swipes replace the view, but keep the same store.
@@ -96,7 +100,7 @@ export function useChatNoticeHistory(state?: Pick<AppState, "hydrated" | "connec
         // A stored token can still look ready after a sign-in error.
         if (needsSignIn(row)) rejection.sawSignOut = true;
         if (row.loginState !== "complete") rejection.wasComplete = false;
-        const signedIn = row.loginState === "complete" ? !rejection.wasComplete || rejection.sawSignOut : !row.loginState && rejection.sawSignOut;
+        const signedIn = row.loginState === "complete" ? !rejection.wasComplete || rejection.sawSignOut || row.loginGeneration !== rejection.loginGeneration : !row.loginState && rejection.sawSignOut;
         if (!signedIn) continue;
       }
       if (!accountReady(row)) continue;
@@ -144,7 +148,9 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   const tool = last?.role === "bot" && last.kind === "activity" && isShownMessage(last) && last.tool?.name.startsWith("error:") ? last.tool : undefined;
   const turn = last?.turnModel ?? question?.turnModel;
   const sourceId = tool?.engineId ?? turn?.instanceId;
-  const login = !tool?.otherPc && (tool?.signIn || tool?.setup || tool?.accountId);
+  // These two lines carry their own fix: a sign-in stands beside them, never in their place.
+  const own = tool?.folder || tool?.safetyRefusal;
+  const login = !own && !tool?.otherPc && (tool?.signIn || tool?.setup || tool?.accountId);
   const identify = (account: InstanceInfo, ...parts: unknown[]) => JSON.stringify([bot.id, bot.threadId, account.instanceId, ...parts]);
   const refusal = login && tool?.signIn && !keyMode && (engine?.driverKind === "museAgent" || engine?.driverKind === "antigravityAgent") &&
     (!tool.accountId || tool.accountId === engine.instanceId) && matchesSource(engine, sourceId)
@@ -155,37 +161,39 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   useLayoutEffect(() => {
     if (!refusal || !engine || !state.hydrated || !state.connected || engineOffline(engine) ||
         history.resolved.has(refusal) || history.signIns.has(refusal)) return;
-    const rejection = { wasComplete: engine.loginState === "complete", sawSignOut: needsSignIn(engine) };
+    const rejection = { wasComplete: engine.loginState === "complete", sawSignOut: needsSignIn(engine), loginGeneration: engine.loginGeneration };
     history.signIns.set(refusal, { id: engine.instanceId, rejection });
   }, [history, refusal, engine, state.hydrated, state.connected]);
   const live = state.hydrated && state.connected && !paused && !bot.pendingModelSelection &&
     !state.pendingQueued[bot.threadId]?.length && !state.acceptedSends[bot.threadId]?.length && !question?.queued;
-  const switching = useSignOutSwitch(bot, instances, live && instances.length > 1 && !keyMode && !tool?.otherPc && !tool?.folder && !tool?.safetyRefusal &&
+  const switching = useSignOutSwitch(bot, instances, live && instances.length > 1 && !keyMode && !tool?.otherPc &&
     engine && (engine.accountMain || engine.driverKind === "museAgent") && !engine.drain && engine.loginState !== "pending" &&
     (engine.accountState === "stopped" || (showSignIn && (needsPaidPlan(engine.snapshot) ||
       (engine.snapshot.authenticated === false && (!engine.accountOf || engine.accountOf === engine.instanceId)))))
     ? engine : undefined);
   if (switching) return { row: login ? "docked" : undefined };
-  if (tool?.safetyRefusal) return live && !tool.otherPc ? {} : { row: "read-only" };
+  const row = tool?.safetyRefusal && (!live || tool.otherPc) ? "read-only" : undefined;
+  if (own && (!live || !showSignIn || keyMode || !engine || engine.drain || accountReady(engine))) return { row };
   if (!login && !showSignIn && !tool?.usageLimit) return {};
-  if (tool?.folder || (keyMode && (login || showSignIn))) return {};
+  if (keyMode && (login || showSignIn)) return {};
   if (!live) return { row: tool?.signIn || tool?.usageLimit || tool?.accountId ? "read-only" : undefined, rejected };
   const target = login && tool?.accountId ? instances.find(row => row.instanceId === tool.accountId) : engine;
-  if (!target || !engine) return {};
-  const failedLogin = login && matchesSource(target, sourceId) &&
+  if (!engine) return {};
+  // A spare that is offline or being removed can't be signed in: the account the bot runs on still can.
+  const failedLogin = login && target && (target === engine || !(engineOffline(target) || target.drain)) && matchesSource(target, sourceId) &&
     (engine.accountOf ?? engine.instanceId) === (target.accountOf ?? target.instanceId);
   const account = failedLogin ? target : engine;
-  if (engineOffline(account) || account.drain) return {};
+  if ((engineOffline(account) && !showSignIn) || account.drain) return {};
   const retry = question?.text ? onRetry : undefined;
   if (!keyMode && (rejected || !accountReady(account)) && (failedLogin ? tool?.signIn || tool?.accountId || needsSignIn(account) : showSignIn)) {
     const key = refusal ?? identify(account, "sign-in", failedLogin ? last?.id : undefined);
-    if (history.closed.has(key)) return { rejected, reopen: () => { history.closed.delete(key); history.changed(); } };
+    if (history.closed.has(key)) return { row, rejected, reopen: history.reopen(key) };
     const onDismiss = history.dismiss(key, account.instanceId);
     const bar = failedLogin && tool?.accountId && !rejected
       ? <AccountSignInCard key={key} instance={account} onDismiss={onDismiss} />
       : <SignInCard key={key} instance={account} rejected={rejected} onDismiss={onDismiss} onRetry={failedLogin && tool?.signIn ? retry : undefined}
           help={failedLogin ? t("chat.signInRetryHelp") : t("chat.signInHelp", { name: bot.name })} />;
-    return { bar, row: failedLogin ? "docked" : undefined };
+    return { bar, row: failedLogin ? "docked" : row };
   }
   if (tool?.otherPc) return { row: "read-only" };
   const wait = tool?.usageWait;
@@ -193,7 +201,7 @@ export function useChatNotice({ bot, state, last, question, engine, showSignIn, 
   if (wait && (wait.state !== "manual" || wait.account || wait.scanning || wait.cancelable === false)) return {};
   if (turn && turn.model !== bot.modelSelection.model) return {};
   const key = identify(account, "limit", last?.id, sourceId, tool.usageLimit.ownerDeviceId, tool.usageLimit.resetsAt, tool.usageLimit.model, wait?.id, wait?.ownerDeviceId);
-  if (history.closed.has(key)) return { row: "dismissed" };
+  if (history.closed.has(key)) return { row: "dismissed", reopen: history.reopen(key) };
   const choose = !wait && state.selectedId === bot.id && canChoose(instances, bot, tool.usageLimit.model || tool.usageLimit.planModel);
   return {
     row: "docked",

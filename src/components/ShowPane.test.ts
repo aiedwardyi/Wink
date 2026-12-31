@@ -740,23 +740,56 @@ it("springs back on touchcancel and drops both transforms if another tab opens m
   }
 });
 
-it.each([false, true])("pulls back at both ends and never closes the pane, reduced motion %s", async (reduced) => {
+it.each([false, true])("pulls back on a left swipe past the last tab, reduced motion %s", async (reduced) => {
   phoneMotion(reduced);
   const only = item("notes.txt", "text");
   showItem(only);
   await act(async () => root.render(createElement(PhoneFiles)));
-  for (const dx of [180, -180]) {
-    const current = page();
-    await touch("touchstart", [[200, 300]], current);
-    await touch("touchmove", [[200 + dx, 300]], current);
-    if (reduced) expect(current.style.transform).toBe("");
-    else expect(current.style.transform).toContain(`${dx / 3}px`);
-    await touch("touchend", [], current);
-    await land();
-    expect(onTab("t1")).toBe(tabKey(only));
-    expect(current.style.transform).toBe("");
-    expect(current.parentElement!.style.transform).toBe("");
-  }
+  const current = page();
+  await touch("touchstart", [[200, 300]], current);
+  await touch("touchmove", [[20, 300]], current);
+  if (reduced) expect(current.style.transform).toBe("");
+  else expect(current.style.transform).toContain("-60px");
+  await touch("touchend", [], current);
+  await land();
+  expect(onTab("t1")).toBe(tabKey(only));
+  expect(current.style.transform).toBe("");
+});
+
+it.each([false, true])("moves the whole pane on a right swipe on the first tab and closes it where the finger let go, reduced motion %s", async (reduced) => {
+  phoneMotion(reduced);
+  const first = item("one.txt", "text"), second = item("two.txt", "text");
+  showItem(second);
+  showItem(first);
+  await act(async () => root.render(createElement(PhoneFiles)));
+  await dragPage(60, 300);
+  await land();
+  expect(onTab("t1")).toBe(tabKey(second));
+  const pane = document.querySelector<HTMLElement>(".show-pane")!;
+  await touch("touchstart", [[60, 300]], page());
+  await touch("touchmove", [[75, 300]], page());
+  if (!reduced) expect(pane.style.transform).toContain("15px");
+  await touch("touchend", [], page());
+  await land();
+  expect([onTab("t1"), pane.style.transform]).toEqual([tabKey(second), ""]);
+  await dragPage(60, 300);
+  await land();
+  expect(onTab("t1")).toBeNull();
+  expect([pane.style.transform, pane.style.animation]).toEqual(["translateX(100%)", "none"]);
+});
+
+it("closes from the list of tools on a right swipe, and stands in place when it opens again before it is gone", async () => {
+  phoneMotion();
+  togglePaneTool("media", "t1", undefined);
+  await render({ tools: true, source, hidden: false });
+  await dragPage(60, 300, document.querySelector(".show-pane-tools")!);
+  await land();
+  const pane = document.querySelector<HTMLElement>(".show-pane")!;
+  expect(pane.style.transform).toBe("translateX(100%)");
+  await render({ tools: true, source, hidden: false, closing: true });
+  expect(pane.style.transform).toBe("translateX(100%)");
+  await render({ tools: true, source, hidden: false });
+  expect([pane.style.transform, pane.style.animation]).toEqual(["", ""]);
 });
 
 it("follows the phone row from the last file through Activity and Members and back", async () => {
@@ -771,11 +804,13 @@ it("follows the phone row from the last file through Activity and Members and ba
     await dragPage(300, 60);
     expect(picked()).toBe(name);
   }
-  for (const name of ["Activity", "plan.txt", "plan.txt"]) {
+  for (const name of ["Activity", "plan.txt"]) {
     await dragPage(60, 300);
     expect(picked()).toBe(name);
   }
   expect(onTab("t1")).toBe(tabKey(file));
+  await dragPage(60, 300);
+  expect(onTab("t1")).toBeNull();
 });
 
 it.each([false, true])("changes tabs from a picture on the phone, Media %s", async (media) => {
@@ -1336,7 +1371,7 @@ it.each([false, true])("never pulses the pane from its own tabs, active or not, 
 });
 
 const timeline = readFileSync("test/fixtures/decision-timeline/decisions.md", "utf8");
-const picks = (reply: () => Response | Promise<Response>) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).endsWith("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
+const picks = (reply: () => Response | Promise<Response>) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).includes("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
 // each test names its own bot: a replaced pick's fold and the search are kept for the session, per bot
 const openTimeline = (botId = "b1", closing = false) => render({ timeline: true, profileName: "Edward", botId, source: { threadId: "t1", messages: [] }, hidden: false, closing });
 const picked = () => [...host.querySelectorAll<HTMLElement>(".timeline-pane:not([data-sample]) [data-timeline-pick]:not([data-old])")];
@@ -2086,7 +2121,7 @@ it("keeps the pending phone Timeline preload when first activated", async () => 
   phoneMotion();
   let reply!: (response: Response) => void;
   const load = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; }));
-  vi.mocked(fetch).mockImplementation((url) => String(url).endsWith("/memory/topics/decisions.md") ? load() : Promise.resolve(new Response(null, { status: 404 })));
+  vi.mocked(fetch).mockImplementation((url) => String(url).includes("/memory/topics/decisions.md") ? load() : Promise.resolve(new Response(null, { status: 404 })));
   await act(async () => { showTimeline("t1"); showMedia("t1"); });
   const props = { source, botId: "b-pending-preload", hidden: false };
   await render({ ...props, media: true });
@@ -2124,7 +2159,7 @@ it.each([200, 503])("reads Timeline once in the foreground after a late preload 
 
 it("shows a loading status without flashing the demo while a bot's picks are loading", async () => {
   let reply!: (response: Response) => void;
-  vi.mocked(fetch).mockImplementation((url) => (String(url).endsWith("/memory/topics/decisions.md") ? new Promise<Response>((resolve) => { reply = resolve; }) : Promise.resolve(new Response(null, { status: 404 }))));
+  vi.mocked(fetch).mockImplementation((url) => (String(url).includes("/memory/topics/decisions.md") ? new Promise<Response>((resolve) => { reply = resolve; }) : Promise.resolve(new Response(null, { status: 404 }))));
   let flashed = false;
   const watch = new MutationObserver(() => { flashed ||= host.querySelector(".timeline-sample") !== null; });
   watch.observe(host, { childList: true, subtree: true });

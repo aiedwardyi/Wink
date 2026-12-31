@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
+import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, MenuItem, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
 import { pointDevicePreferences, watchPointDevice } from "./point-device.mjs";
 import { installPointAsk } from "./point-ask.mjs";
 import { createPointCard } from "./point-card.mjs";
@@ -32,6 +32,7 @@ import { createCredentialWriter } from "./credential-writer.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { stageGiveWay } from "./give-way.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
+import { launchWorkerHost } from "./worker-host-runtime.mjs";
 import { readTerminalAppearance } from "./terminal-appearance.mjs";
 import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, keepDownloadedUpdate, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge, updateUnderway } from "./updater.mjs";
 import { channelFromCommandLine } from "./update-channel.mjs";
@@ -71,6 +72,7 @@ import {
   BOOT_FAILED,
   BOOT_READY,
   buildConnectingPage,
+  isConnectingPageUrl,
   isPackagedAppUrl,
   markFailedBootPage,
   shouldDeliverPackageInstall,
@@ -382,8 +384,11 @@ async function paneBotNames() {
 const paneRuns = createPaneRuns(path.join(app.getPath("userData"), "pane-runs.json"));
 const scratchRoot = process.env.ORBIT_TEMP_ROOT || os.tmpdir();
 const ptyModule = () => require.resolve(app.isPackaged ? path.join(process.resourcesPath, "terminal", "node-pty") : "node-pty");
+// A new PC copies 280 MB for the worker host, which would take the disk from the server and the page.
+let firstPageLoaded;
+const firstPage = new Promise((resolve) => { firstPageLoaded = resolve; });
 // The runtime lives outside the install folder, so an update can replace the app while the host keeps running.
-const workerHost = createWorkerHostClient({ root: path.join(app.getPath("userData"), "worker-host"), runtimeRoot: path.join(process.env.LOCALAPPDATA || app.getPath("userData"), app.isPackaged ? "Wink" : "Wink-dev", "worker-host"), ptyModule, adopt: true, log: slog });
+const workerHost = createWorkerHostClient({ launch: (input) => firstPage.then(() => launchWorkerHost(input)), root: path.join(app.getPath("userData"), "worker-host"), runtimeRoot: path.join(process.env.LOCALAPPDATA || app.getPath("userData"), app.isPackaged ? "Wink" : "Wink-dev", "worker-host"), ptyModule, adopt: true, log: slog });
 const terminalHost = createTerminalHost({
   authorize(event) {
     const origin = app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : new URL(DEV_URL).origin;
@@ -1681,6 +1686,7 @@ const closeGuard = createCloseGuard({
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const { response } = await dialog.showMessageBox(parent, {
       type: "none",
+      title: "Wink",
       message: nativeText("close.title"),
       detail: nativeText(key, vars),
       buttons: [nativeText("close.confirm"), nativeText("close.cancel")],
@@ -1763,6 +1769,7 @@ function createWindow() {
     if (restored.maximized) win.maximize();
   }
   win.once("closed", () => {
+    firstPageLoaded();
     if (mainWindow === win) {
       if (!quitting) reportDesktopExit("window-close", "clean");
       mainWindow = null;
@@ -1784,6 +1791,7 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("did-finish-load", () => {
+    if (!isConnectingPageUrl(win.webContents.getURL())) firstPageLoaded();
     deliverPackageInstall(win);
     deliverNotificationTarget(win);
   });
@@ -2360,6 +2368,18 @@ setCuaStateListener((connection) => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === "darwin") {
+    const menu = Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]);
+    const windowMenu = menu.items[2].submenu;
+    windowMenu.append(new MenuItem({ type: "separator" }));
+    windowMenu.append(new MenuItem({ role: "close" }));
+    windowMenu.append(new MenuItem({ role: "togglefullscreen" }));
+    // Hidden Mac menu items keep their keyboard shortcuts.
+    for (const role of ["reload", "forceReload", "toggleDevTools", "resetZoom", "zoomIn", "zoomOut"]) {
+      windowMenu.append(new MenuItem({ role, visible: false }));
+    }
+    Menu.setApplicationMenu(menu);
+  }
   keepAwake.setOnBattery(powerMonitor.isOnBatteryPower());
   powerMonitor.on("on-ac", () => keepAwake.setOnBattery(false));
   powerMonitor.on("on-battery", () => keepAwake.setOnBattery(true));
@@ -2453,13 +2473,8 @@ app.whenReady().then(async () => {
   };
   if (win.isVisible()) windowShown();
   else win.once("show", windowShown);
-  if (resetFailed) void dialog.showMessageBox(win, { type: "info", message: nativeText("settings.startFresh.error") });
-  if (!verifyProbe) startUpdater(win, nativeText, () => terminalHost.liveWorkerCount({ closing: true }), () =>
-    fetch(`http://127.0.0.1:${SERVER_PORT}/api/update/backup`, {
-      method: "POST",
-      headers: serverToken ? { Authorization: `Bearer ${serverToken}` } : {},
-      redirect: "error",
-    }));
+  if (resetFailed) void dialog.showMessageBox(win, { type: "info", title: "Wink", message: nativeText("settings.startFresh.error") });
+  if (!verifyProbe) startUpdater(win, nativeText, () => terminalHost.liveWorkerCount({ closing: true }));
   // Register before the packaged harness wait: on Darwin, closing the
   // connecting window does not quit, and a dock click in that interval
   // must be able to bring it back.

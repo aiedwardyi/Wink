@@ -12,7 +12,7 @@ const MAIL = { url: "http://127.0.0.1:9", token: "t" };
 
 function runFile(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-runs-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   return path.join(dir, "pane-runs.json");
 }
 
@@ -37,6 +37,14 @@ function launch(file) {
   return { host, children, event: { sender: owner, senderFrame: owner.mainFrame } };
 }
 
+function lock(t, file) {
+  const read = fs.readFileSync;
+  return t.mock.method(fs, "readFileSync", (target, ...rest) => {
+    if (target === file) throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    return read(target, ...rest);
+  });
+}
+
 async function restart(file) {
   const notes = [];
   const runs = createPaneRuns(file);
@@ -51,6 +59,7 @@ test("an unreadable live or closed list never rewrites or stops a kept pane", as
     const damaged = closed ? path.join(path.dirname(file), "closed-pane-runs.json") : file;
     fs.writeFileSync(damaged, "[");
     const before = fs.readFileSync(file, "utf8");
+    const locked = lock(t, damaged);
     const dropped = [];
     const client = { left: () => "kept", prewarm: async () => true, panes: async () => [{ id: "pane-1" }], drop: (id) => dropped.push(id) };
     const runs = createPaneRuns(file);
@@ -59,10 +68,11 @@ test("an unreadable live or closed list never rewrites or stops a kept pane", as
     const done = adoptWorkers({ client, runs, host: {}, wait: () => { waiting.resolve(); return retry.promise; } });
     await waiting.promise;
     assert.deepEqual(dropped, []);
-    assert.equal(fs.readFileSync(file, "utf8"), before);
-    assert.equal(fs.readFileSync(damaged, "utf8"), "[");
     assert.throws(() => runs.started({ id: "new", botId: "bot" }), /save/);
     assert.equal(runs.has("new"), false);
+    locked.mock.restore();
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+    assert.equal(fs.readFileSync(damaged, "utf8"), "[");
     runs.fence();
     retry.resolve();
     await done;
@@ -74,16 +84,89 @@ test("an open can read the lists before the next host check, unless another app 
   const closed = path.join(path.dirname(file), "closed-pane-runs.json");
   const kept = { id: "kept", botId: "bot", state: "running" };
   fs.writeFileSync(file, JSON.stringify([kept]));
-  fs.writeFileSync(closed, "[");
+  fs.writeFileSync(closed, "[]");
+  const locked = lock(t, closed);
   const older = createPaneRuns(file);
   const runs = createPaneRuns(file);
   older.fence();
-  fs.writeFileSync(closed, "[]");
+  locked.mock.restore();
   assert.equal(older.load(), false);
   assert.throws(() => older.started({ id: "late", botId: "bot" }), /save/);
   runs.started({ id: "new", botId: "bot" });
   assert.deepEqual(runs.left(), [kept]);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).map(run => run.id), ["kept", "new"]);
+});
+
+const BROKEN = { "zero bytes": "\0\0", "an empty file": "", "half a list": '[{"id":"kept","bo', "the wrong shape": '{"panes":[]}' };
+const KEPT = { id: "kept", botId: "bot", teacher: "bot", label: "KEPT-1", cwd: "/tmp", spawnedAt: 1, state: "running", kept: true };
+const shut = () => ({ id: "shut", botId: "bot", state: "closed", closedAt: Date.now(), session: { engine: "codex", nativeId: "shut", source: "startup", template: { executable: "codex", args: [] } } });
+const closedOf = (file) => path.join(path.dirname(file), "closed-pane-runs.json");
+const asides = (file) => fs.readdirSync(path.dirname(file)).filter((name) => name.includes(".bad-"));
+
+for (const [what, content] of Object.entries(BROKEN)) for (const part of ["live", "closed"]) {
+  test(`${what} in the ${part} list is set aside, the other list counts and terminals open again`, async (t) => {
+    const file = runFile(t);
+    fs.writeFileSync(file, part === "live" ? content : JSON.stringify([KEPT]));
+    fs.writeFileSync(closedOf(file), part === "closed" ? content : JSON.stringify([shut()]));
+    const { host } = launch(file);
+    t.after(() => host.dispose());
+    const { sessionId } = await host.openForBot("bot", { command: "go", operation: "first" });
+    const [aside, ...more] = asides(file);
+    assert.deepEqual(more, []);
+    assert.match(aside, part === "live" ? /^pane-runs\.bad-\d+\.json$/ : /^closed-pane-runs\.bad-\d+\.json$/);
+    assert.equal(fs.readFileSync(path.join(path.dirname(file), aside), "utf8"), content);
+    const next = createPaneRuns(file);
+    assert.deepEqual(next.left().map((run) => run.id), part === "live" ? [sessionId] : ["kept", sessionId]);
+    assert.deepEqual(next.shelved("bot").map((run) => run.id), part === "live" ? ["shut"] : []);
+    assert.equal(asides(file).length, 1);
+  });
+}
+
+test("one wrong row leaves the good rows of a list", (t) => {
+  const file = runFile(t);
+  fs.writeFileSync(file, JSON.stringify([KEPT, null, { id: "nobody" }]));
+  assert.deepEqual(createPaneRuns(file).left(), [KEPT]);
+  assert.equal(asides(file).length, 1);
+});
+
+test("a pane the worker host still runs is neither ended nor started again when its list broke", async (t) => {
+  const file = runFile(t);
+  fs.writeFileSync(file, "\0\0");
+  const calls = [];
+  const client = { left: () => "kept", ended: () => new Map(), prewarm: async () => true, panes: async () => [{ id: "kept", tag: "bot" }], drop: (id) => calls.push(["drop", id]), attach: (id) => calls.push(["attach", id]), state: () => ({}) };
+  const runs = createPaneRuns(file);
+  await adoptWorkers({ client, runs, host: {}, recover: async () => { calls.push(["restart", [...runs.restarted().keys()]]); }, wait: async () => runs.fence() });
+  assert.deepEqual(calls.filter(([call, bots]) => call !== "restart" || bots.length), []);
+});
+
+test("a broken list that cannot be set aside yet is not saved over", (t) => {
+  const file = runFile(t);
+  fs.writeFileSync(file, "\0\0");
+  const copy = t.mock.method(fs, "copyFileSync", () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); });
+  const runs = createPaneRuns(file);
+  assert.throws(() => runs.started({ id: "new", botId: "bot" }), /save/);
+  assert.equal(fs.readFileSync(file, "utf8"), "\0\0");
+  copy.mock.restore();
+  runs.started({ id: "new", botId: "bot" });
+  assert.deepEqual(createPaneRuns(file).left().map((run) => run.id), ["new"]);
+});
+
+test("a Windows crash right after a save leaves the list before it or the new one", async (t) => {
+  const file = runFile(t);
+  const flushed = async (id) => {
+    for (let tries = 0; tries < 500; tries++) {
+      if (fs.existsSync(`${file}.flushed`) && fs.readFileSync(`${file}.flushed`, "utf8").includes(id)) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail(`${id} never reached the disk`);
+  };
+  const runs = createPaneRuns(file);
+  runs.started({ ...KEPT, id: "old" });
+  await flushed('"old"');
+  runs.started({ ...KEPT, id: "new" });
+  fs.writeFileSync(file, "\0\0");
+  const found = createPaneRuns(file).left().map((run) => run.id);
+  assert.ok(["old", "old,new"].includes(found.join()), found.join());
 });
 
 test("a command and a close both require a saved record", async (t) => {

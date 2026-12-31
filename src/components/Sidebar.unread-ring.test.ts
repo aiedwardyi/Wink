@@ -392,7 +392,7 @@ describe("Sidebar unread count", () => {
       await act(async () => dispatch()({ type: "markUnread", botId: "marked" }));
       expect(unreadBadge(host, "marked")).toBe("1");
       const patch = vi.mocked(fetch).mock.calls.find(([path, init]) => path === "/api/bots/marked" && init?.method === "PATCH");
-      expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ unread: true, readAt: 11, unreadFromId: "c" });
+      expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ unread: true, readAt: 11, unreadFromId: "c", unreadAfterId: "c" });
       await act(async () => dispatch()({ type: "select", id: "later" }));
       expect(unreadBadge(host, "later")).toBeNull();
     } finally {
@@ -413,6 +413,43 @@ describe("Sidebar unread count", () => {
       expect(unreadBadge(host, "marked")).toBe("2");
     } finally {
       await unmount();
+    }
+  });
+
+  it("names the day on a bot and a group whose last line is not from today", async () => {
+    const at = (days: number) => { const day = new Date(); day.setHours(9, 5, 0, 0); day.setDate(day.getDate() - days); return day.getTime(); };
+    const { host, unmount } = await mountSidebar({
+      bots: [bot("open"), bot("now", { messages: [botText("a", at(0))] }), bot("before", { messages: [botText("b", at(1))] }), ...[2, 6, 7, 400].map((days) => bot(`d${days}`, { messages: [botText("c", at(days))] }))],
+      groups: [room("room", { messages: [botText("d", at(1))] })],
+    });
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-sidebar-row-id="room"]')).not.toBeNull());
+      const row = (id: string) => host.querySelector(`[data-sidebar-row-id="${id}"]`)!.textContent;
+      const time = new Date(at(0)).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+      expect(row("now")).toContain(time);
+      for (const id of ["before", "room"]) {
+        expect(row(id)).toContain("Yesterday");
+        expect(row(id)).not.toContain(time);
+      }
+      for (const days of [2, 6]) expect(row(`d${days}`)).toContain(new Date(at(days)).toLocaleDateString("en-US", { weekday: "long" }));
+      for (const days of [7, 400]) expect(row(`d${days}`)).toContain(new Date(at(days)).toLocaleDateString("en-US", { dateStyle: "short" }));
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("turns a row's time into Yesterday at midnight by itself", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: new Date(2026, 11, 31, 23, 59, 30) });
+    const { host, unmount } = await mountSidebar({ bots: [bot("open"), bot("late", { messages: [botText("a", new Date(2026, 11, 31, 21, 5).getTime())] })], groups: [] });
+    try {
+      const row = () => host.querySelector('[data-sidebar-row-id="late"]')?.textContent;
+      await vi.waitFor(() => expect(row()).toContain("9:05 PM"));
+      await act(async () => vi.advanceTimersByTime(60_000));
+      expect(row()).toContain("Yesterday");
+      expect(row()).not.toContain("9:05 PM");
+    } finally {
+      await unmount();
+      vi.useRealTimers();
     }
   });
 

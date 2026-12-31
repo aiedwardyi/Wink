@@ -5,6 +5,7 @@ import ts from "typescript";
 
 import { placed, sortRows } from "../shared/path-rows.ts";
 import * as askPrsModule from "./ask-prs.ts";
+import { coldReports } from "./cold-thread.ts";
 import { askPr, closedAskLine, createAskPrs, withClosed } from "./ask-prs.ts";
 import { insertMessage } from "./message-db.ts";
 import type { Message } from "./store.ts";
@@ -345,7 +346,7 @@ describe("repos a bot works in", () => {
     const store = { bot: () => ({ threadId: "thread" }), loaded: () => true, messagesFor: () => rows, notesBack: () => rows.toReversed() };
     const known = askPrsModule.createKnownRepos({
       discover: async () => [], saved: () => [], save: () => {},
-      cited: cited({ ...askPrsModule, store, reportNotes, botAsks: () => [{ ref: "Ask/One#9" }], notOwnerChats: () => [] }),
+      cited: cited({ ...askPrsModule, coldReports, store, reportNotes, botAsks: () => [{ ref: "Ask/One#9" }], notOwnerChats: () => [] }),
     });
     const check = async (links: string[], read: number) => {
       visits = 0;

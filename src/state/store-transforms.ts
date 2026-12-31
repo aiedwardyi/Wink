@@ -1,10 +1,12 @@
 import type { MausMotion } from "@/lib/mascot";
 import type { NotificationTarget } from "@/lib/notify";
 import { isLiveArrival, isShortVersion, isShownMessage } from "@/lib/shown-message";
+import { lastNews } from "@/lib/unread";
 import { canAnswerBotCard, canAnswerCard, updateOpenRequests, type CardAnswerGate } from "@/lib/open-question";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { routineChatOnScreen, unseenWakeChat } from "@/lib/routine-ring";
 import { sameModelSelection } from "../../shared/model-selection";
+import { previewMessages } from "./store";
 import type { Action, AppState, Bot, ConfigStatus, ConfigStatusFrame, Group, Message, ModelSelection, NotificationRoutingState, OptionCardData, QueueReceiptSnapshot, TerminalAttention, TerminalAttentionMap } from "./store-types";
 
 /** What the UI shows as chosen: a mid-reply pick wins over the running model. */
@@ -184,12 +186,17 @@ export function autoSpeaks(frame: { imported?: boolean; replayed?: boolean; mess
   return isLiveArrival(frame) && !frame.message?.stopped && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message) && !isShortVersion(frame.message));
 }
 
+/** Marked unread by hand, it stays so until another line comes. */
+export function unreadByHand(bot: Pick<Bot, "messages" | "activeLeafId" | "hasMore" | "unreadFromId" | "unreadAfterId">): boolean {
+  return lastNews(previewMessages(bot)) === (bot.unreadAfterId ?? bot.unreadFromId);
+}
+
 /** A conversation on an unfocused or hidden window is not being read, even
  * if it is the one on screen - an idle client watching over someone's
  * shoulder must not silently clear the badge the active device hasn't seen. */
 export function shouldClearSelectedUnread(
   state: Pick<AppState, "selectedId" | "workspaceOpen" | "appSettingsOpen" | "pluginsOpen"> & Partial<Pick<AppState, "bots" | "groups" | "routineRuns">>,
-  owner: { id: string; threadId?: string; unread?: boolean },
+  owner: { id: string; threadId?: string; unread?: boolean; unreadFromId?: string; unreadAfterId?: string },
   windowActive: boolean,
 ): boolean {
   const bot = state.bots?.find((candidate) => candidate.id === owner.id);
@@ -200,6 +207,7 @@ export function shouldClearSelectedUnread(
       routineChatOnScreen(state) &&
       state.selectedId === owner.id &&
       (!owner.threadId || !chat || chat.threadId === owner.threadId) &&
+      !(bot && unreadByHand({ ...bot, unreadFromId: owner.unreadFromId, unreadAfterId: owner.unreadAfterId })) &&
       !(bot && state.routineRuns && unseenWakeChat(state.routineRuns, bot)),
   );
 }

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
@@ -6,6 +6,7 @@ import { forgetBotDrafts } from "@/lib/drafts";
 import { api, sameFaces, sameFields, terminalAttentionForBot, terminalPanesForBot, useStoreDispatch, useStoreRead, useStoreSelect, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useNow } from "./PlanUsageBar";
 import { RoomPicture } from "./RoomPicture";
 import { serverWords } from "@/lib/server-error-text";
 import { groupPictureBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
@@ -28,13 +29,31 @@ import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { sidebarWorkers } from "@/lib/worker-status";
+import { dayNumbers } from "@/lib/turn-rail";
 import { turnElsewhere } from "@/lib/turn-stage";
+import { noAiYet } from "@/lib/no-ai-yet";
 import { terminalAttentionCopy } from "@/lib/notify";
 import { shortcutLabel } from "@/lib/shortcuts";
 
 export { compactSidebarModelLabel } from "./BotModelLine";
 
 export const COUNT_BADGE = "pointer-events-none absolute -right-1 -top-1 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-[min(4px,var(--radius-lg))] px-[3px] text-[9px] font-semibold leading-none tabular-nums ring-[1.5px]";
+
+const Today = createContext("");
+
+/** Redraws the rows' times when the day turns, and nothing else. */
+export function TodayProvider({ children }: { children: ReactNode }) {
+  return <Today.Provider value={new Date(useNow()).toDateString()}>{children}</Today.Provider>;
+}
+
+function RowTime({ at }: { at: number }) {
+  const { t, locale } = useI18n();
+  useContext(Today);
+  const [day, today] = dayNumbers([at, Date.now()]);
+  const ago = today! - day!;
+  if (ago === 1) return t("chat.yesterday");
+  return formatTime(at, localeTag(locale), ago < 1 ? "time" : ago < 7 ? "weekday" : "date");
+}
 
 function UnreadCountBadge({ count, selected }: { count: number; selected: boolean }) {
   const { t } = useI18n();
@@ -77,14 +96,15 @@ function StackedMauses({ members, density }: { members: MemberFace[]; density: S
       </div>
     );
   }
-  const shown = members.slice(0, 3);
+  const crowded = iconOnly && members.length > 3;
+  const shown = members.slice(0, crowded ? 2 : 3);
   const extra = members.length - shown.length;
   // Three faces at 30 px with this overlap are 66 px wide, past the 48 px slot.
-  const face = members.length === 3 ? 24 : 30;
+  const face = crowded || members.length === 3 ? 24 : 30;
   return (
     <div
       data-sidebar-group-avatar-slot
-      className={cn("flex shrink-0 items-center justify-center", slotSize, extra > 0 && "min-w-[84px]")}
+      className={cn("flex shrink-0 items-center justify-center", slotSize, extra > 0 && !iconOnly && "min-w-[84px]")}
     >
       <div className="flex items-center -space-x-3">
         {shown.map((b) => (
@@ -126,7 +146,7 @@ const GroupListItem = memo(function GroupListItem({
   unread?: number;
   at?: number;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const dispatch = useStoreDispatch();
   const readStore = useStoreRead();
   const { selected, working, showToolCalls, ringing } = useStoreSelect((store) => ({
@@ -273,7 +293,7 @@ const GroupListItem = memo(function GroupListItem({
                   !selected && !group.hosted && !joined && "hidden group-hover:inline group-focus-within:inline",
                 )}
               >
-                {formatTime(lastAt, localeTag(locale))}
+                <RowTime at={lastAt} />
               </span>
             )}
           </div>
@@ -352,7 +372,7 @@ const BotListItem = memo(function BotListItem({
   // the visible branch, so a version switch changes the row with the chat
   const visible = previewMessages(bot);
   const last = visible.findLast(isShownMessage);
-  const model = useStoreSelect((store) => botModel(bot, botEngine(bot, store.instances), t), sameModel);
+  const model = useStoreSelect((store) => noAiYet(store.instances) ? null : botModel(bot, botEngine(bot, store.instances), t), sameModel);
   const modelLabel = model?.label ?? null;
   const expandedModelLabel = model?.text ?? null;
   const { terminalAttention, unseenWake, whereKind, whereName = "" } = state;
@@ -496,7 +516,7 @@ const BotListItem = memo(function BotListItem({
                 !selected && "hidden group-hover:inline group-focus-within:inline",
               )}
             >
-              {formatTime(last.at, localeTag(locale))}
+              <RowTime at={last.at} />
             </span>
           )}
         </div>

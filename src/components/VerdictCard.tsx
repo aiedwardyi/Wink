@@ -53,14 +53,14 @@ export function VerdictCard(props: VerdictCardProps) {
       aria-labelledby={label}
       className="w-full min-w-0 max-w-[42rem] rounded-2xl border border-accent-border/30 bg-[color-mix(in_srgb,var(--color-accent)_8%,var(--color-app))] p-4 text-ink [overflow-wrap:anywhere] md:p-5"
     >
-      <header className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]">
+      <header className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px]">
         <span id={label} className="font-semibold tracking-wider text-accent-text uppercase">{t("room.verdict")}</span>
         <span className="rounded-full bg-accent/12 px-2.5 py-0.5 font-medium text-accent-text tabular-nums">{result.share}</span>
       </header>
-      <h2 className="mt-3 text-xl leading-tight font-semibold tracking-tight text-balance md:text-2xl">{result.decision}</h2>
-      {result.reason && <p className="mt-1.5 text-[15px] leading-relaxed text-pretty">{result.reason}</p>}
+      <h2 className="mt-2 text-[15px] leading-[22px] font-semibold text-balance">{result.decision}</h2>
+      {result.reason && <p className="mt-1 text-[13px] leading-[20px] text-pretty max-[720px]:text-[14px]">{result.reason}</p>}
       {result.alternative && (
-        <p className="mt-3 text-[14px] text-ink-secondary">
+        <p className="mt-2.5 text-[13px] leading-[20px] text-ink-secondary max-[720px]:text-[14px]">
           <span className="mr-2 font-semibold text-ink">{t("room.otherView")}</span>
           {result.alternative}
         </p>

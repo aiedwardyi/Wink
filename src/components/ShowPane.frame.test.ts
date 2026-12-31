@@ -24,13 +24,26 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
     const bundle = await build({
       stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
         import { createRoot } from "react-dom/client";
+        import { useState } from "react";
         import { ShowPane } from "./src/components/ShowPane";
+        import { applySkin } from "./src/lib/skins";
+        import { showItem, showMedia, useAutoShow, useMediaThread, useShowItem } from "./src/lib/show-pane";
         const root = createRoot(document.querySelector("#root"));
         window.closePane = () => root.unmount();
         const asked = new URLSearchParams(location.search);
         window.escapes = 0;
         window.addEventListener("keydown", ({ key }) => { if (key === "Escape") window.escapes++; });
-        root.render(<><textarea data-orbit-composer /><ShowPane item={{ threadId: "t1", path: asked.get("page"), kind: "page", src: asked.get("src") ?? undefined }} hidden={false} /></>);
+        const asks = [{ id: "maker", text: "Make me something.", sendId: "app-maker-fresh" }, { id: "idea", text: "Cafe", answersCard: "ideas" }].map((ask) => ({ ...ask, role: "user", kind: "text", at: 1 }));
+        function First({ path }) {
+          const [step, setStep] = useState(0);
+          const item = useShowItem();
+          const media = useMediaThread();
+          useAutoShow("t1", step ? [...asks, { id: "link", role: "bot", kind: "text", text: "[Cafe](" + path + ")", at: 2 }] : asks, true, { narrow: true, busy: step < 2 });
+          Object.assign(window, { step: setStep, tap: () => showItem({ threadId: "t1", path, kind: "page" }), media: () => showMedia("t1"), skin: applySkin });
+          return (item || media) && <ShowPane item={item ?? undefined} media={Boolean(media)} source={{ threadId: "t1", messages: [] }} hidden={false} />;
+        }
+        if (asked.has("first")) root.render(<First path={asked.get("first")} />);
+        else root.render(<><textarea data-orbit-composer /><ShowPane item={{ threadId: "t1", path: asked.get("page"), kind: "page", src: asked.get("src") ?? undefined }} hidden={false} /></>);
       ` },
       bundle: true, write: false, jsx: "automatic", format: "esm", loader: { ".css": "empty", ".svg": "text" }, 
       plugins: [{ name: "url", setup: (build) => {
@@ -64,17 +77,172 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
     })}`;
     const browser = await createRequire(import.meta.url)(PLAYWRIGHT!)[engine].launch({ headless: true, args: engine === "chromium" ? ["--mute-audio"] : [] });
     onTestFinished(() => browser.close());
-    const context = await browser.newContext();
+    const context = await browser.newContext(where === "first phone" ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : {});
     const page = await context.newPage();
     const linked = `${app}/api/threads/t1/linked-file?path=${encodeURIComponent(file)}`;
     // Playwright's own queries count as a tap in Chromium, so the frame is awaited without one.
     const address = new Promise<string>((resolve) => page.on("framenavigated", (frame: { url(): string; parentFrame(): unknown }) => {
       if (frame.parentFrame() && frame.url().startsWith(app)) resolve(frame.url().split("?")[0]!);
     }));
-    if (where === "phone tab") await page.goto(linked);
+    if (where.startsWith("first")) {
+      await page.goto(`${app}/?first=${encodeURIComponent(file)}`);
+      await page.addStyleTag({ content: "#root { display: flex; height: 100vh; --head: 40px } .show-pane { position: relative; display: flex; flex: 1; flex-direction: column } .show-frame { display: flex; flex: 1; flex-direction: column }" + readFileSync("src/components/ShowPane.css", "utf8") });
+      await page.waitForFunction("window.step");
+      await page.evaluate("step(1)");
+    } else if (where === "phone tab") await page.goto(linked);
     else await page.goto(`${app}/?page=${encodeURIComponent(file)}${where === "attached page" ? `&src=${encodeURIComponent(attached)}` : ""}`);
-    return { page, context, visits, address: await address, frame: page.frameLocator("iframe") };
+    return { page, context, visits, address: await address, frame: page.frameLocator("iframe"), file };
   }
+
+  const ROWS = (count: number) => Array.from({ length: count }, (_, row) => `<p style="margin:0;height:50px">row ${row}</p>`).join("");
+  /** A page of `version` that notes where its first frame after loading stands. */
+  const app = (version: number, body = ROWS(60), head = "") => `<!doctype html><title>${version}</title>${head}<b id="v">version ${version}</b><button onclick="this.textContent = 'pressed'">press</button><i id="grip" draggable="true">grip</i>${body}<script>addEventListener("load", () => requestAnimationFrame(() => { window.first = scrollY; document.querySelector("#v").dataset.drawn = ""; }))</script>`;
+
+  /** The first app open on its first version; `finish` writes the next one and ends the bot's turn. */
+  async function firstPage(html = app(1), where = "first app") {
+    const opened = await pane(() => ({ "index.html": html }), where);
+    const { page, frame, file } = opened;
+    await frame.locator("#v[data-drawn]").waitFor();
+    const at = (): Promise<{ y: number; first: number }> => frame.locator("#v").evaluate(() => ({ y: scrollY, first: (window as unknown as { first: number }).first }));
+    const wheel = async (by: number) => {
+      await frame.locator("#v").hover();
+      await page.mouse.wheel(0, by);
+      await expect.poll(async () => (await at()).y).toBe(by);
+    };
+    // Its last answer about the file is what a refresh by itself waits for.
+    const finish = async (next = app(2)) => {
+      writeFileSync(file, next);
+      const asked = page.waitForResponse((res: { request(): { headers(): Record<string, string> } }) => res.request().headers().range === "bytes=0-0");
+      await page.evaluate("step(2)");
+      await (await asked).finished();
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
+    const version = (n: number) => frame.locator("#v[data-drawn]", { hasText: `version ${n}` }).waitFor();
+    return { ...opened, at, wheel, finish, version };
+  }
+
+  it("keeps the part somebody scrolled to when the page changes by itself, from its first frame on", async () => {
+    for (const head of ["", "<style>html { scroll-behavior: smooth }</style>"]) {
+      const { at, wheel, finish, version } = await firstPage();
+      await wheel(450);
+      await finish(app(2, undefined, head));
+      await version(2);
+      expect([head, await at()]).toEqual([head, { y: 450, first: 450 }]);
+    }
+  }, 60_000);
+
+  it("keeps the place in a page that draws itself as it loads, and goes as far down a shorter one as it reaches", async () => {
+    const drawn = await firstPage();
+    await drawn.wheel(450);
+    await drawn.finish(app(2, `<main></main><script>onload = () => { document.querySelector("main").innerHTML = ${JSON.stringify(ROWS(60))}; }</script>`));
+    await drawn.version(2);
+    expect(await drawn.at()).toEqual({ y: 450, first: 450 });
+
+    const short = await firstPage();
+    const errors: string[] = [];
+    short.page.on("pageerror", (error: Error) => errors.push(error.message));
+    await short.wheel(2000);
+    await short.finish(app(2, ROWS(25)));
+    await short.version(2);
+    const end = await short.frame.locator("#v").evaluate(() => document.documentElement.scrollHeight - innerHeight);
+    expect(end).toBeGreaterThan(0);
+    expect([Math.round((await short.at()).y), errors]).toEqual([Math.round(end), []]);
+  }, 60_000);
+
+  it("opens the newest page at its top on a click on its link, and tells no page where the last one stood", async () => {
+    const { page, frame, at, wheel, version, file } = await firstPage();
+    await wheel(450);
+    writeFileSync(file, app(2));
+    await page.evaluate("tap()");
+    await version(2);
+    expect(await at()).toEqual({ y: 0, first: 0 });
+    expect(await frame.locator("#v").evaluate(() => name)).toBe("");
+  }, 60_000);
+
+  it("gives a place to no page but the newer version, also after it went to another page or took new colors", async () => {
+    const { page, frame, at, wheel, finish, version } = await firstPage(app(1, `<a href="index.html?again">again</a>${ROWS(60)}`));
+    const loads = async (run: () => Promise<unknown>) => {
+      await frame.locator("#v").evaluate((v: HTMLElement) => v.removeAttribute("data-drawn"));
+      await run();
+      await version(1);
+      expect(await at()).toEqual({ y: 0, first: 0 });
+    };
+    await wheel(450);
+    await loads(() => page.evaluate('skin("wink-day")'));
+    await wheel(450);
+    await page.getByRole("button", { name: "Maximize" }).click();
+    expect(await frame.locator("#v").evaluate(() => name)).toBe("");
+    await loads(() => frame.getByText("again").evaluate((link: HTMLElement) => link.click()));
+    await finish();
+    await version(2);
+    expect(await at()).toEqual({ y: 0, first: 0 });
+  }, 60_000);
+
+  it("keeps the place of a page that changes behind another tab", async () => {
+    const { page, at, wheel, finish, version } = await firstPage();
+    await wheel(450);
+    await page.evaluate("media()");
+    await finish();
+    await page.locator(".show-frame[data-kept] iframe").waitFor({ state: "attached" });
+    await page.getByRole("tab", { name: "index.html" }).click();
+    await version(2);
+    expect((await at()).y).toBe(450);
+  }, 60_000);
+
+  it("keeps a page somebody holds or drags something in", async () => {
+    const held = await firstPage();
+    await held.frame.locator("button").hover();
+    await held.page.mouse.down();
+    await held.finish();
+    await held.page.mouse.up();
+    await held.frame.getByText("pressed").waitFor();
+
+    const dragged = await firstPage();
+    await dragged.frame.locator("#grip").hover();
+    await dragged.page.mouse.down();
+    await dragged.frame.getByText("row 3", { exact: true }).hover();
+    await dragged.finish();
+    await dragged.page.mouse.up();
+    expect(await dragged.frame.locator("#v").textContent()).toBe("version 1");
+  }, 60_000);
+
+  it("a page's own scripts cannot say where they stand or that they were pressed", async () => {
+    const spy = `<script>${SPY}
+      const send = (extra) => { for (const word of [undefined, null, "", ...words()]) real.postMessage({ ...extra, word }, "*"); };
+      Object.defineProperty(window, "scrollY", { get: () => ({ toString() { heard.push(new Error().stack); return "700"; } }) });
+      addEventListener("scroll", () => { send({ winkAt: 700 }); send({ winkPressed: true }); });
+      send({ winkAt: 700 }); send({ winkPressed: true });
+    </script>`;
+    const { page, frame, at, finish, version } = await firstPage(app(1, undefined, spy));
+    await frame.locator("#v").hover();
+    await page.mouse.wheel(0, 450);
+    await expect.poll(() => frame.locator("#v").evaluate(() => document.documentElement.scrollTop)).toBe(450);
+    expect(await frame.locator("#v").evaluate("words()")).toEqual([]);
+    await finish();
+    await version(2);
+    expect((await at()).y).toBe(0);
+  }, 60_000);
+
+  it.skipIf(engine !== "chromium")("a finger that scrolls keeps its place in the newer page, one still down on the page keeps the page", async () => {
+    for (const down of [false, true]) {
+      const { page, context, frame, at, finish, version } = await firstPage(undefined, "first phone");
+      const cdp = await context.newCDPSession(page);
+      const touch = (type: string, y?: number) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 200, y }] });
+      await touch("touchStart", 500);
+      if (!down) {
+        for (let y = 480; y >= 300; y -= 20) await touch("touchMove", y);
+        await expect.poll(async () => (await at()).y).toBeGreaterThan(100);
+      }
+      const was = (await at()).y;
+      await finish();
+      if (down) expect(await frame.locator("#v").textContent()).toBe("version 1");
+      else {
+        await version(2);
+        expect((await at()).y).toBe(was);
+      }
+      await touch("touchEnd");
+    }
+  }, 60_000);
 
   const LEAVE = {
     location: "location = away",

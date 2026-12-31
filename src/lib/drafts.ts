@@ -1,7 +1,7 @@
 // Unsent composer input, kept per task. Switching tasks unmounts the Composer
 // and its local state. Drafts live in localStorage, so coming back to a task — in this
 // session or after a restart — finds what you were typing still there.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from "react";
 import { z } from "zod";
 import { mentionPositions, moveMentionPicks, placedMentions, type MentionPick } from "../../shared/mention-picks.js";
 import type { BoxFile, RoomRule } from "../../shared/room-routing.js";
@@ -797,6 +797,11 @@ export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }
 
+/** The same box with and without bots in the group. */
+export function groupDraftId(group: { id: string; threadId: string }): string {
+  return `group:${group.id}:${group.threadId}`;
+}
+
 export function forgetBotDrafts({ botId, threadIds }: { botId: string; threadIds: string[] }) {
   const legacy = "bot:" + botId;
   const ids = new Set([legacy, ...threadIds.map(thread => botDraftId(botId, thread))]);
@@ -1214,7 +1219,7 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
     },
     [store, id],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     const unsubscribe = subscribeToDraftRestores(id, (draft) => { if (draft.text !== undefined) setText(draft.text); });
     // Close the render-to-effect race: a rejected request may have restored
     // storage after this mount initialized but before its listener attached.
@@ -1235,6 +1240,7 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
 export function useComposerDraft(
   id: string,
   legacyId?: string,
+  legacyWins = false,
 ): [
   string,
   (next: string, caret?: number) => void,
@@ -1242,6 +1248,7 @@ export function useComposerDraft(
   (next: SetStateAction<Attachment[]>) => void,
 ] {
   const store = getStore();
+  useState(() => { if (legacyWins && legacyId && (getDraft(store, legacyId) || getDraftAttachments(store, legacyId).length)) { setDraft(store, id, ""); setDraftAttachments(store, id, []); } });
   const [text, setText] = useDraft(id, legacyId);
   const [attachments, setAttachmentState] = useState(() => {
     const current = getDraftAttachments(store, id);

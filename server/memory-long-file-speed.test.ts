@@ -112,8 +112,8 @@ it.each([256,64])("holds the server up no longer than 1.0.351 at 2 MiB of %i-byt
   w.writeMemoryFile(small,"- Test note\n");
   writeFileSync(topic(small),raw);
   time("2MiBSideAndSmallMain",()=>w.memorySystemPrompt(small));
-  // the middle of three, so one slow disk write does not decide it
-  const longest = (name: string) => samples.get(name)!.map(row => row[1]!).sort((a,b) => a-b)[samples.get(name)!.length >> 1]!;
+  // the quickest of three, so slow disk writes do not decide it
+  const longest = (name: string) => Math.min(...samples.get(name)!.map(row => row[1]!));
   const limit = longest("baselineRebuild");
   for (const name of ["recallRebuild","rebuildPast2MiB","freshDispatch","resumedDispatch","health","brief","toolEnd","accept","autoAppend","autoCorrection"]) expect(longest(name), name).toBeLessThanOrEqual(limit);
 }, 50000);

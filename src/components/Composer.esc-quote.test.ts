@@ -139,7 +139,7 @@ describe.each(["1:1", "group"] as const)("Escape in the %s box with a reply quot
     expect(quoteShown()).toBe(false);
   });
 
-  it("stops dictation before the quote", async () => {
+  it("stops dictation before the quote and the side pane", async () => {
     h.dictation = true;
     const speechStop = vi.fn(async () => {});
     (window as { ogb?: unknown }).ogb = {
@@ -153,9 +153,12 @@ describe.each(["1:1", "group"] as const)("Escape in the %s box with a reply quot
     await act(async () => mic.click());
     expect(host!.querySelector('button[aria-label="Stop dictation"]')).not.toBeNull();
     box().focus();
+    const closePane = vi.fn();
+    listen(window, (e) => { if (e.key === "Escape" && !e.defaultPrevented) closePane(); });
 
     await escape();
     expect(speechStop).toHaveBeenCalled();
+    expect(closePane).not.toHaveBeenCalled();
     expect(host!.querySelector('button[aria-label="Stop dictation"]')).toBeNull();
     expect(quoteShown()).toBe(true);
 

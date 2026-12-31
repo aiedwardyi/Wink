@@ -59,14 +59,14 @@ function pc(file: string, start: number, up = hour, bootId?: string) {
   };
 }
 
-it("rings once on 200 dates with a jumping clock and restarts on either PC", async () => {
+it.each([0, 50, 100, 150])("rings once on 50 dates from day %i with a jumping clock and restarts on either PC", async (first) => {
   process.env.TZ = "America/New_York";
   const dir = dirs.make(join(tmpdir(), "routine-clock-"));
   const jumps = [5_000, -5_000, 9 * hour, -9 * hour, 192 * hour, -192 * hour];
   const counts = { early: 0, twice: 0, never: 0, missed: 0 };
-  let seed = 358;
+  let seed = 358 + first;
   const restart = () => (seed = seed * 16807 % 2147483647) % 3 === 0;
-  for (let day = 0; day < 200; day++) {
+  for (let day = first; day < first + 50; day++) {
     const start = new Date(2026, 4, 1 + day, 8).getTime();
     for (const [n, schedule] of [daily, hourly].entries()) {
       const host = pc(join(dir, `${day}-${n}.json`), start);

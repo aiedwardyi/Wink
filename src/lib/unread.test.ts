@@ -64,7 +64,7 @@ describe("an older line of another PC between unread replies", () => {
     const messages = [row(2), { ...row(3), text: "" }, { ...row(4), text: " " }];
     expect.soft(groupUnreadCount({ unread: true, readAt: 1, messages })).toBe(1);
     expect.soft(unreadReplyCount(true, 1, messages)).toBe(1);
-    expect.soft(markUnreadPatch(messages)).toEqual({ unread: true, readAt: 1, unreadFromId: "m2" });
+    expect.soft(markUnreadPatch(messages)).toEqual({ unread: true, readAt: 1, unreadFromId: "m2", unreadAfterId: "m4" });
     const file = { ...row(5), text: "", roomFiles: [{ name: "draft.pdf" }] };
     expect(unreadReplyCount(true, 1, [...messages, file])).toBe(2);
   });
@@ -257,7 +257,7 @@ describe("unreadReplyCount", () => {
     const messages = [mine(5), reply(10), reply(11), reply(12), { role: "bot", kind: "activity", at: 13 }];
     expect(markUnreadPatch(messages).readAt).toBe(11);
     expect(unreadReplyCount(true, markUnreadPatch(messages).readAt, messages)).toBe(1);
-    expect(markUnreadPatch([mine(5)])).toEqual({ unread: true });
+    expect(markUnreadPatch([])).toEqual({ unread: true, unreadAfterId: "" });
   });
 
   it("keeps counting past a message without a timestamp", () => {

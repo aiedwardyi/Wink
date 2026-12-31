@@ -225,8 +225,18 @@ describe("media reader regressions", () => {
     expect(stage().querySelector("img")!.getAttribute("src")).toBe("/api/attachments/last.png");
   });
 
-  it("titles a picture saved under a random id as a picture, and keeps a real name", async () => {
-    const stored = { src: "/api/attachments/02b44399-f228-4eb1-af33-ed1310421b8e.png", name: "02b44399-f228-4eb1-af33-ed1310421b8e.png" };
+  it.each([
+    ["a saved reply picture", { text: "![Chart](/work/q4-chart.png)", savedPictures: { "/work/q4-chart.png": "02b44399-f228-4eb1-af33-ed1310421b8e.png" } }, "q4-chart.png"],
+    ["a group's shared picture", { text: "![Plan](plan.png)", threadId: "t1", roomBase: "/api/rooms/r1", roomLinks: { "plan.png": { id: "f".repeat(24), name: "plan.png", type: "image/png", bytes: 1 } } }, "plan.png"],
+  ])("opens and downloads %s under its own name", async (_kind, props, name) => {
+    const { host } = await render(createElement(ChatMarkdown, props));
+    await act(async () => host.querySelector("button")!.click());
+    expect(document.querySelector("[data-viewer-controls] > div")!.textContent).toBe(name);
+    expect(document.querySelector("[data-viewer-download]")!.getAttribute("aria-label")).toBe(`Download ${name}`);
+  });
+
+  it.each(["02b44399-f228-4eb1-af33-ed1310421b8e.png", "9f86d081884c7d659a2feaa0c55ad015a3bf.png"])("titles a picture saved under a random id as a picture, and keeps a real name", async (name) => {
+    const stored = { src: `/api/attachments/${name}`, name };
     await render(createElement(MediaViewer, { image: stored, onClose: vi.fn() }));
     expect(document.querySelector("[data-viewer-controls] > div")!.textContent).toBe("Picture.png");
     expect(document.querySelector("[data-viewer-download]")!.getAttribute("aria-label")).toBe("Download Picture.png");

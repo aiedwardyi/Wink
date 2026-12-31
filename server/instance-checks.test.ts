@@ -63,6 +63,7 @@ describe("first-run engine checks", () => {
       }),
       describeCached: vi.fn(async () => []),
       signedIn: () => undefined,
+      signInPending: () => false,
       standing: () => undefined,
       onProbed: (listener: () => void) => { landed = listener; return () => {}; },
     };
