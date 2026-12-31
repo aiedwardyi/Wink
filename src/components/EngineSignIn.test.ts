@@ -172,6 +172,80 @@ describe("engine sign-in row", () => {
     expect(host.textContent).toContain("Cancel");
   });
 
+  describe("a sign-in that ends on the server", () => {
+    const row = instance("claudeAgent");
+    const push = (partial: Partial<InstanceInfo>) => act(async () => root!.render(createElement(I18nProvider, null,
+      createElement(EngineSignIn, { instance: { ...row, ...partial } }))));
+
+    it.each([["failed", "Didn't finish. Try again."], ["cancelled", ""]] as const)("gives Sign In back at once when it %s", async (loginState, words) => {
+      vi.stubGlobal("fetch", vi.fn(async () => json(capture)));
+      await render(createElement(EngineSignIn, { instance: row }));
+      for (const _press of [1, 2]) {
+        await click("Sign In");
+        await push({ loginState: "pending" });
+        expect(host.textContent).toContain("Cancel");
+        await push({ loginState });
+        expect(host.textContent).not.toContain("Cancel");
+        expect(host.textContent).toContain("Sign In");
+        expect(host.textContent).toContain(words);
+      }
+    });
+
+    it.each(["failed", "cancelled"] as const)("gives Sign In back when it %s while its AI is still being checked", async (loginState) => {
+      vi.stubGlobal("fetch", vi.fn(async () => json(capture)));
+      await render(createElement(EngineSignIn, { instance: row }));
+      await click("Sign In");
+      await push({ loginState: "pending" });
+      await push({ loginState, snapshot: { state: "checking" } });
+      await push({ loginState });
+      expect(host.textContent).not.toContain("Cancel");
+      expect(host.textContent).toContain("Sign In");
+    });
+
+    it.each([undefined, "failed", "cancelled"] as const)("gives Sign In back when it ends before it showed as running, after %s", async (before) => {
+      vi.stubGlobal("fetch", vi.fn(async () => json(capture)));
+      await render(createElement(EngineSignIn, { instance: { ...row, loginState: before } }));
+      await click("Sign In");
+      expect(host.textContent).toContain("Cancel");
+      await push({ loginState: "failed" });
+      expect(host.textContent).not.toContain("Cancel");
+      expect(host.textContent).toContain("Didn't finish. Try again.");
+    });
+
+    it("gives Sign In back when its end arrives before the answer to the press", async () => {
+      let answer!: (response: Response) => void;
+      vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+      await render(createElement(EngineSignIn, { instance: row }));
+      await click("Sign In");
+      await push({ loginState: "failed" });
+      await act(async () => answer(json(capture)));
+      expect(host.textContent).not.toContain("Cancel");
+      expect(host.textContent).toContain("Didn't finish. Try again.");
+    });
+
+    it("keeps a new one open when the one cancelled just before it ends late", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => json(capture)));
+      await render(createElement(EngineSignIn, { instance: row }));
+      await click("Sign In");
+      await click("Cancel");
+      await click("Sign In");
+      await push({ loginState: "cancelled" });
+      expect(host.textContent).toContain("Cancel");
+    });
+
+    it("keeps the new one open when the one before it ends", async () => {
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => init?.method === "DELETE"
+        ? new Response(JSON.stringify({ error: "Started elsewhere", code: "sign-in-elsewhere" }), { status: 403 }) : json(capture)));
+      await render(createElement(EngineSignIn, { instance: { ...row, loginState: "pending" } }));
+      await click("Cancel");
+      await click("Sign In");
+      await push({ loginState: "cancelled" });
+      expect(host.textContent).toContain("Cancel");
+      await push({ loginState: "pending" });
+      expect(host.textContent).toContain("Cancel");
+    });
+  });
+
   it.each(["en", "ko"] as const)("uses the same browser-code hint in shared sign-in surfaces in %s", async (locale) => {
     vi.stubGlobal("localStorage", window.localStorage);
     persistPreference(locale);

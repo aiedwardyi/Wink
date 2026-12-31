@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { sameName, validName, type BinItem, type FolderEntry, type FolderFound } from "../shared/folders-pane.ts";
+import { sameName, validName as validFolderName, type BinItem, type FolderEntry, type FolderFound } from "../shared/folders-pane.ts";
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -59,11 +59,12 @@ interface Folder {
 const kept = (folder: Folder, real: string) => within(folder.root, real) && !(folder.data && within(folder.data, real));
 const listed = (folder: Folder, dir: string, name: string) => !hidden(name) && !(folder.data && within(folder.data, join(dir, name)));
 
-/** A path from the tab, as names under the bot folder. Each must be a name Windows allows, which turns away "..", drive letters, UNC paths and ":" streams. */
-export function pathNames(path: string): string[] {
+const validName = (name: string) => validFolderName(name, process.platform);
+
+export function pathNames(path: string, platform = process.platform): string[] {
   if (path === "") return [];
   const names = path.split("/");
-  if (path.length > 4096 || !names.every(validName)) fail(400, "bad path");
+  if (path.length > 4096 || !names.every((name) => validFolderName(name, platform))) fail(400, "bad path");
   if (names.some(hidden)) fail(403, "outside");
   return names;
 }
@@ -367,11 +368,11 @@ async function toBin(folder: Folder, botId: string, path: string) {
   return { id: record.id };
 }
 
-async function binList(folder: Folder, botId: string): Promise<BinItem[]> {
+async function binList(folder: Folder | null, botId: string): Promise<BinItem[]> {
   const items: BinItem[] = [];
   for (const record of await loadBin(botId)) {
     if (!(await stat(join(keep(botId), "bin", record.id)).catch(() => undefined))) continue;
-    items.push({ ...record, gone: !(await isFolder(folder, parentOf(record.path))) });
+    items.push({ ...record, gone: !folder || !(await isFolder(folder, parentOf(record.path))) });
   }
   return items.sort((a, b) => b.deleted - a.deleted);
 }
@@ -418,9 +419,10 @@ export function createFoldersPane(folderOf: (botId: string) => string | null | u
     queues.set(botId, run.catch(() => undefined));
     return run;
   };
-  const folderFor = async (botId: string): Promise<Folder> => {
+  const folderFor = async (botId: string): Promise<Folder | null> => {
     const saved = folderOf(botId);
-    const root = saved ? await realpath(saved).catch(() => undefined) : undefined;
+    if (!saved) return null;
+    const root = await realpath(saved).catch(() => undefined);
     if (!root || !(await stat(root)).isDirectory()) fail(404, "no folder");
     const data = await realpath(DATA_DIR).catch(() => resolve(DATA_DIR));
     return { root, ...(within(data, root) ? {} : { data }) };
@@ -431,11 +433,17 @@ export function createFoldersPane(folderOf: (botId: string) => string | null | u
       try {
         const folder = await folderFor(botId);
         const query = (name: string) => url.searchParams.get(name) ?? "";
+        if (req.method === "GET" && route === "bin") return json(res, 200, { items: await binList(folder, botId) });
+        if (!folder && req.method === "GET") {
+          if (route === "list" && !query("path")) return json(res, 200, { entries: [], more: false, pin: null, bin: (await loadBin(botId)).length });
+          if (route === "search") return json(res, 200, { results: [], more: false });
+          if (route === "tree") return json(res, 200, { folders: [], more: false });
+        }
+        if (!folder) fail(404, "no folder");
         if (req.method === "GET") {
-          if (route === "list") return json(res, 200, { ...(await list(folder, query("path"))), pin: await pinned(folder, botId), bin: (await loadBin(botId)).length });
-          if (route === "search") return json(res, 200, await search(folder, query("q"), () => res.destroyed));
+          if (route === "list") return json(res, 200, { platform: process.platform, ...(await list(folder, query("path"))), pin: await pinned(folder, botId), bin: (await loadBin(botId)).length });
+          if (route === "search") return json(res, 200, { platform: process.platform, ...(await search(folder, query("q"), () => res.destroyed)) });
           if (route === "tree") return json(res, 200, await tree(folder));
-          if (route === "bin") return json(res, 200, { items: await binList(folder, botId) });
         } else if (req.method === "POST") {
           if (route === "copy") return json(res, 201, await queued(botId, () => copy(folder, req, url)));
           const body = z.record(z.string(), z.unknown()).catch({}).parse(await readBody(req, 64_000));

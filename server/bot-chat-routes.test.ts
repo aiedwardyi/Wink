@@ -984,6 +984,54 @@ it("allows the current PC's answer if the peer that wins the claim rejects its s
   }).toEqual({ status: 202, error: undefined, projected: undefined, phoneStarts: [], desktopStarts: ["Yes"] });
 });
 
+it("settles a question between two PCs while neither has the whole chat in memory", async () => {
+  const writer = new Store(selection);
+  const { id, threadId } = writer.createBot({}, { seedMessages: false });
+  writer.appendMessage(threadId, { role: "user", kind: "text", text: "Plan the day" });
+  const lunch = writer.appendMessage(threadId, question("Book lunch?"));
+  const dinner = writer.appendMessage(threadId, question("Book dinner?"));
+  writer.flushSaves();
+  const { store: a, allow } = savedChats();
+  const { store: b } = savedChats();
+  const pcs: Record<string, CardClaims> = {};
+  const send = (peer: string, frame: LiveCardFrame) => {
+    pcs[peer]!.receive(frame);
+    return true;
+  };
+  pcs.a = createCardClaims(a, () => "a", () => ["b"], send, () => true);
+  pcs.b = createCardClaims(b, () => "b", () => ["a"], send, () => true);
+  const phone = client(a, id, threadId, pcs.a);
+  const desktop = client(b, id, threadId, pcs.b);
+  expect(await phone.post({ cardId: lunch.id, text: "Yes", answered: "Yes", sendId: randomUUID() })).toMatchObject({ status: 202, message: { answersCard: lunch.id } });
+  // the other PC asks before the answer's rows have come over
+  expect(await desktop.post({ cardId: lunch.id, text: "No", answered: "No", sendId: randomUUID() })).toMatchObject({ status: 409, message: { card: { answered: "Yes" } } });
+  expect(a.loaded(threadId)).toBe(false);
+  expect(desktop.starts).toEqual([]);
+  allow();
+  expect(a.activePath(threadId).slice(1).map((row) => row.card?.answered ?? row.text)).toEqual(["Yes", undefined, "Yes"]);
+  expect(a.row(threadId, dinner.id)!.card!.answered).toBeUndefined();
+});
+
+it.each(["on another branch", "taken off by an edit"])("reads the whole chat for a question whose answer stands %s", async (where) => {
+  const writer = new Store(selection);
+  const { id, threadId } = writer.createBot({}, { seedMessages: false });
+  writer.appendMessage(threadId, { role: "user", kind: "text", text: "Plan the day" });
+  const lunch = writer.appendMessage(threadId, question("Book lunch?"));
+  const answer = writer.appendMessage(threadId, { role: "user", kind: "text", text: "Yes", answersCard: lunch.id });
+  if (where === "on another branch") writer.appendMessage(threadId, { role: "bot", kind: "text", text: "Elsewhere", parentId: lunch.id });
+  else {
+    writer.patchMessage(threadId, lunch.id, { card: { ...lunch.card!, answered: "Yes", answeredBy: answer.id } });
+    writer.branchMessage(threadId, answer.id, "Let me think");
+  }
+  writer.flushSaves();
+  const whole = new Store(selection);
+  const settled = settledAsk(whole.messagesFor(threadId), lunch.id, whole.activePath(threadId));
+  const { store } = savedChats();
+  const sent = await client(store, id, threadId).post({ cardId: lunch.id, text: "No", answered: "No", sendId: randomUUID() });
+  expect(sent.status).toBe(settled ? 409 : 202);
+  expect(store.loaded(threadId)).toBe(true);
+});
+
 it.each([
   ["accepted", "a", "b", 0], ["rejected", "a", "b", 0],
   ["accepted", "b", "a", 100], ["rejected", "b", "a", 100],

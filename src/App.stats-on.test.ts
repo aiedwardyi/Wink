@@ -123,6 +123,7 @@ it("records setup controls in order with the last step when Skip closes it", asy
   await act(async () => button("Back")!.click());
   await act(async () => button("Connect an AI")!.click());
   await act(async () => button("Skip for now")!.click());
+  await act(async () => button("Open Wink")!.click());
   await settle();
   const rows = fetchMock.mock.calls.filter(([url]) => url === "/api/stats").flatMap(([, init]) => JSON.parse(init.body).events);
   expect(rows.filter((row) => row.e === "action" || row.e === "exit")).toMatchObject([
@@ -130,7 +131,7 @@ it("records setup controls in order with the last step when Skip closes it", asy
     { name: "setup-back" },
     { name: "setup-continue", attempt: 2 },
     { name: "setup-skip" },
-    { what: "onboard-exit", step: "engine" },
+    { what: "onboard-exit", step: "finish" },
   ]);
 });
 
@@ -146,6 +147,7 @@ it("does not upload setup presses made while another screen had stats explicitly
   // On reuses that new period. The setup PUT returns the saved choice without changing it.
   saved = true;
   await act(async () => button("Skip for now")!.click());
+  await act(async () => button("Open Wink")!.click());
   await settle();
   expect(puts()).toEqual([ON]);
   const batches = fetchMock.mock.calls.filter(([url]) => url === "/api/stats").map(([, init]) => JSON.parse(init.body));
@@ -169,6 +171,7 @@ it("discards setup presses when Off was saved before the first read and its repl
   await act(async () => button("Connect an AI")!.click());
   saved = true;
   await act(async () => button("Skip for now")!.click());
+  await act(async () => button("Open Wink")!.click());
   await settle();
   expect(puts()).toEqual([ON]);
   await act(async () => release());
@@ -180,6 +183,7 @@ it("discards setup presses when Off was saved before the first read and its repl
 it("turns stats on when a new user leaves setup through Skip for now", async () => {
   await toConnectAnAi();
   await act(async () => button("Skip for now")!.click());
+  await act(async () => button("Open Wink")!.click());
   expect(await until(() => puts().length)).toBe(1);
   expect(setupOpen()).toBe(false);
   expect(puts()).toEqual([ON]);

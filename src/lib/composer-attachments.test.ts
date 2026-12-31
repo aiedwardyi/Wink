@@ -77,6 +77,20 @@ describe("composeMessage with images", () => {
     );
   });
 
+  // a line sent here is read on a PC, a phone and by a teammate still on 1.0.367
+  it("sends a picture the way 1.0.367 reads it", () => {
+    const readBy367 = /<attached-image\s+path="([^"]*)"\s*\/?>/g;
+    const sent = composeMessage("look", [image("/data/attachments/9f2c.png")]);
+    expect([...sent.matchAll(readBy367)].map(([, path]) => path)).toEqual(["/data/attachments/9f2c.png"]);
+  });
+
+  it.each([["shop.png", "shop.png"], ['벚꽃 "<a> & b".png', "벚꽃 &quot;&lt;a&gt; &amp; b&quot;.png"]])("reads the name %s from a line that carries it", (name, written) => {
+    const sent = `look\n\n<attached-image path="C:\\att\\abc.png" name="${written}" />`;
+    expect(splitAttachedImages(sent)).toMatchObject({ display: "look", images: ["C:\\att\\abc.png"], names: { "C:\\att\\abc.png": name } });
+    const chips = sentAttachments(sent).map((chip) => chip.attachment);
+    expect(chips).toEqual([expect.objectContaining({ kind: "image", path: "C:\\att\\abc.png", name })]);
+  });
+
   it("escapes a hostile path the same way file paths are escaped", () => {
     const prompt = composeMessage("", [image('/x/")} onload="evil()')]);
     // every quote is entity-encoded, so the payload can never break out of
@@ -126,7 +140,7 @@ describe("splitAttachedImages", () => {
       const attachment = pasteAttachment(text);
       const stored = composeMessage("", [attachment]);
       expect(stored).toContain('encoding="xml"');
-      expect(splitAttachedImages(stored)).toEqual({ display: text, images: [], files: [], tags: [] });
+      expect(splitAttachedImages(stored)).toEqual({ display: text, images: [], names: {}, files: [], tags: [] });
       expect(attachment.text).toBe(text);
       expect(new TextEncoder().encode(attachment.text)).toEqual(new TextEncoder().encode(text));
     }

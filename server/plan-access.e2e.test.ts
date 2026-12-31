@@ -10,9 +10,10 @@ import { asked, chat, codexEnded, pastDue, read, stop, until } from "./testing/l
 const previous = PREVIOUS_CODEX_ASTRA.id;
 const picked = { astra: true, picked: previous, codexModels: [previous], availableCodex: true };
 const ready = async (h: Awaited<ReturnType<typeof chat>>) => until(async () => {
+  // busy first: a notice is written between the answer and the end of the turn
+  expect((await h.current()).busy).toBeFalsy();
   const rows = await h.rows();
   expect(rows.some(row => row.tool?.ok === false || row.text?.startsWith("done from fake codex") || row.text === "hello from fake claude")).toBe(true);
-  expect((await h.current()).busy).toBeFalsy();
   expect(await h.wait()).not.toBe("dispatching");
   return rows;
 });

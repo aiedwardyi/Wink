@@ -52,6 +52,12 @@ describe("call STATUS", () => {
 });
 
 describe("firstNeed", () => {
+  it("heads a question with the words it is given, never an approval", () => {
+    const question = { id: "q1", role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle: "어떤 색?", options: [], requestId: "r1" } };
+    expect(firstNeed([question], "Nova님의 질문")).toEqual({ id: "q1", short: "Nova님의 질문: 어떤 색?" });
+    expect(firstNeed([{ ...question, card: { ...question.card, tool: "Bash", title: "Approval needed" } }], "Nova님의 질문")?.short).toBe("Approval needed: 어떤 색?");
+  });
+
   it("says an approval's title and subtitle, and a key card's label, never the call's own key card", () => {
     expect(firstNeed([{ id: "a1", role: "bot", kind: "options", card: { title: "Run a command?", subtitle: "git push origin main", options: [], requestId: "r1", tool: "Bash" } }]))
       .toEqual({ id: "a1", short: "Run a command?: git push origin main" });

@@ -151,6 +151,12 @@ async function setup(limit = false) {
       if (post.requests !== null) expect(JSON.parse(post.requests)).toEqual([own.id]);
       return post.requests !== null;
     },
+    /** Whether a held turn's bot can show a picture from outside its folders. */
+    async shows(name: string): Promise<boolean> {
+      const said = await tool(await held(name), "show_image", { path: fileURLToPath(new URL("../build/icon.iconset/icon_16x16.png", import.meta.url)) });
+      if (/isError":true/.test(said)) expect(said).toContain("must be inside your project or workspace folder");
+      return !/isError":true/.test(said);
+    },
     /** What the terminal host asks when this turn opens a helper. */
     async helper(agents: Agents) {
       const paneId = randomUUID();
@@ -255,6 +261,7 @@ it("a question of another bot that wakes the owner's own chat", async () => {
   await h.held("asked");
   h.letGo("asked");
   expect(await h.posts("question")).toBe(false);
+  expect(await h.shows("question")).toBe(true);
   h.letGo("question");
 }, 120_000);
 
@@ -269,6 +276,7 @@ it.each([["the owner's own", undefined, true], ["one a teammate asked for", ["pe
     data.runs.push(h.run({ id: "morning-run", routineId: "morning", prompt: "look hold:routine", sourceThreadId }));
   });
   expect(await h.posts("routine")).toBe(own);
+  expect(await h.shows("routine")).toBe(false);
   await tool(await h.held("routine"), "wake_me", { at: new Date(h.now + 180_000).toISOString(), note: "look again hold:alarm" });
   h.letGo("routine");
   await until(async () => expect((await h.api("routines")).runs.find((each: { id: string }) => each.id === "morning-run")?.status).toBe("completed"));
@@ -302,6 +310,7 @@ it("a step the bot goes on with by itself", async () => {
     expect(existsSync(join(h.claude, "step.argv"))).toBe(true);
   }, { timeout: 60_000, interval: 6_000 });
   expect(await h.posts("step")).toBe(false);
+  expect(await h.shows("step")).toBe(true);
   h.letGo("step");
 }, 120_000);
 
@@ -334,5 +343,6 @@ it.each([
     h.letGo("typed");
   }
   expect(await h.posts("report")).toBe(own);
+  expect(await h.shows("report")).toBe(true);
   h.letGo("report");
 }, 120_000);

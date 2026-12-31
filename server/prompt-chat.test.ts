@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { WARM_ROW_CAP } from "./cold-thread.ts";
-import { applySyncedRows, insertMessage, messageDatabase, onKeptPath, promptRowsFor } from "./message-db.ts";
+import { applySyncedRows, closeMessageDb, insertMessage, messageDatabase, onKeptPath, promptRowsFor } from "./message-db.ts";
 import { promptChat, saveNextPrompt, savePromptRows } from "./prompt-chat.ts";
 import { sortRows } from "../shared/path-rows.ts";
 import { Store, type Message } from "./store.ts";
@@ -107,6 +107,26 @@ const VOIDS: Record<string, Change> = {
   "lines in a loop": (_store, { threadId }) => applySyncedRows(threadId, [line("one", "two"), line("two", "one")], "two"),
   "more lines than a short chat has": (_store, { threadId, summary }) => applySyncedRows(threadId, Array.from({ length: WARM_ROW_CAP }, (_, n) => line(`more-${n}`, n ? `more-${n - 1}` : summary.id))),
 };
+
+it.each(["new", "from an older version"])("saves a new line without reading the kept rows, which can be megabytes, in a file %s", (file) => {
+  const { threadId, rows } = longChat();
+  if (file !== "new") {
+    messageDatabase().exec("DROP TRIGGER prompt_rows_insert; CREATE TRIGGER prompt_rows_insert BEFORE INSERT ON messages BEGIN DELETE FROM prompt_rows WHERE thread_id = new.thread_id AND last >= (SELECT rowid FROM messages WHERE thread_id = new.thread_id AND id = new.id); END");
+    closeMessageDb();
+  }
+  const db = messageDatabase();
+  let reads = 0;
+  db.function("kept_row_read", () => ++reads);
+  db.exec("BEGIN; DROP TABLE prompt_rows; CREATE VIEW prompt_rows AS SELECT thread_id, kept_row_read() AS last FROM (SELECT DISTINCT thread_id FROM messages); CREATE TRIGGER kept_row_gone INSTEAD OF DELETE ON prompt_rows BEGIN SELECT 1; END");
+  try {
+    for (let n = 0; n < 20; n++) insertMessage(threadId, line(`next-${n}`, "sent"));
+    expect(reads).toBe(0);
+    insertMessage(threadId, { ...rows[2]!, text: "again" });
+    expect(reads).toBeGreaterThan(0);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+});
 
 /** Runs `change` once the reader has the kept rows and before the server gets them. */
 function whileRead(change: () => unknown) {

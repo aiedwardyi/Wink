@@ -5,6 +5,7 @@ import { DATA_DIR } from "./config.ts";
 import { messageDatabase } from "./message-db.ts";
 import { Store } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { appMakerId, makeLine } from "../shared/app-maker.ts";
 
 const selection = () => ({ instanceId: "claude", model: "opus" });
 const picture = "C:\\Users\\me\\shots\\Screen shot_2.png";
@@ -94,6 +95,29 @@ describe("linked file rows", () => {
     const prepare = vi.spyOn(messageDatabase(), "prepare");
     expect([...rows(threadId, picture)]).toHaveLength(1);
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it("adds the page of a running turn, from the reply being written and from the files its tools wrote", async () => {
+    const { linkedRows } = await rowsModule();
+    const { threadId } = chat();
+    const store = new Store(selection);
+    const rows = linkedRows(store, () => "Drawing it.");
+    const page = "C:\\work\\app.html";
+    store.appendMessage(threadId, { role: "user", kind: "text", text: makeLine.en, sendId: appMakerId() });
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Pack", answersCard: "ideas" });
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Large", answersCard: "size" });
+    store.messagesFor(threadId);
+    expect([...rows(threadId, page)].slice(1).map((row) => row.text)).toEqual(["Drawing it."]);
+    const step = (ok: boolean) => store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: "Write", ok, writes: [page] } });
+    step(false);
+    const done = step(true);
+    expect([...rows(threadId, page)].slice(1).map((row) => [row.id, row.text, row.wrote])).toEqual([[threadId, "Drawing it.", undefined], [done.id, undefined, [page]]]);
+    expect([...rows(threadId, picture)]).toHaveLength(1);
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Thanks." });
+    expect([...rows(threadId, page)]).toHaveLength(1);
+    const room = store.createGroup("Team", [store.createBot({}, { seedMessages: false }).id]);
+    store.appendMessage(room.threadId, { role: "bot", kind: "activity", tool: { name: "Write", ok: true, writes: [page] } });
+    expect([...rows(room.threadId, page)]).toEqual([]);
   });
 
   it("keeps only rows with link syntax", async () => {

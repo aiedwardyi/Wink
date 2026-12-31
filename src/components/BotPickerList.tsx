@@ -18,6 +18,7 @@ export function BotPickerList({
   picked,
   onToggle,
   emptyHint,
+  className,
   ordered = false,
   locked,
   disabled = false,
@@ -27,6 +28,7 @@ export function BotPickerList({
   onToggle: (id: string) => void;
   /** shown in place of the list when there is nothing to pick from */
   emptyHint: string;
+  className?: string;
   /** label each ticked bot with its place in the tick order */
   ordered?: boolean;
   /** already in: shown ticked, not untickable here */
@@ -51,7 +53,7 @@ export function BotPickerList({
         className="mb-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[13px] max-md:text-[16px] text-ink placeholder:text-ink-secondary focus:outline-none"
       />
     )}
-    <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
+    <div className={cn("flex max-h-64 flex-col gap-0.5 overflow-y-auto", className)}>
       {bots.length === 0 && <div className="px-2 py-4 text-center text-[13px] text-ink-secondary">{emptyHint}</div>}
       {bots.length > 0 && shown.length === 0 && <div className="px-2 py-4 text-center text-[13px] text-ink-secondary">{t("groupWizard.noMatch")}</div>}
       {shown.map((b) => (

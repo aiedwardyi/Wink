@@ -6,7 +6,7 @@ import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { claudeNeedsNewerMac, firstLaunchConnectInstances, supportedForSetup } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
-import { usageAccount } from "@/lib/accounts";
+import { signInAs } from "@/lib/accounts";
 import { engineBadgeText } from "@/lib/model-chip";
 import { needsPaidPlan } from "../../shared/model-selection";
 import { useClaudeInstall } from "@/lib/use-claude-install";
@@ -88,13 +88,18 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
   // Sign-in lives on the rows above, so commands only cover installs.
   const missing = supported.filter(needsCli);
   const commandRows = missing.filter((instance) => runs[instance.driverKind]?.status !== "installing");
-  // Account copies are hidden here, so a base row signs in its Main account.
-  const signInAs = (instance: InstanceInfo) => {
-    const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
-    return main && main.instanceId !== instance.instanceId
-      ? { ...instance, instanceId: main.instanceId, loginState: main.loginState, loginOpensBrowser: main.loginOpensBrowser, loginError: main.loginError } : instance;
+  const [asking, setAsking] = useState(false);
+  const ask = async () => {
+    if (asking) return;
+    setAsking(true);
+    try { await onRefresh(); } finally { setAsking(false); }
   };
-
+  const askAgain = (className: string) => <button type="button" aria-disabled={asking || undefined} onClick={() => void ask()} className={cn(className, "underline-offset-2 hover:underline")}>
+    {t(asking ? "engines.checking" : "engineConnect.tryAgain")}
+  </button>;
+  const badges = supported.map(engineBadge);
+  // A row that gave up carries its own, and an AI that is ready needs none.
+  const askBelow = detected.length > 0 && !badges.includes("checking") && !badges.includes("unavailable") && !supported.some(engineReady);
   const install = async (instance: InstanceInfo) => {
     const id = instance.instanceId;
     if (busy[id]) return;
@@ -111,7 +116,7 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
     setShowOthers(false);
     // The window, for a PC where the hidden install cannot start.
     const openWindow = () => void openInstallWindow(instance, command, resultOfPress);
-    const signIn = installSignsIn(instance.install) ? signInAs(instance).instanceId : undefined;
+    const signIn = installSignsIn(instance.install) ? (engineReady(instance) ? instance : signInAs(instances, instance)).instanceId : undefined;
     if (await startFirstInstall(instance, signIn, openWindow)) resultOfPress?.("ok");
   };
 
@@ -199,7 +204,7 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
         {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
       </div>;
     }
-    const signIn = installed && !ready && signInAs(instance);
+    const signIn = installed && !ready && signInAs(instances, instance);
     const cue = signIn && (signInAfterInstall === "manual" || run?.status === "installed") && !signIn.loginState && t("engineConnect.installed");
     const state = cue ? "done" : featured && !installed && !working && !failed ? "idle" : undefined;
     const buttonClassName = state ? cn(INSTALL_ROW, cue ? cn(PRIMARY_BUTTON, "border-transparent") : "hover:bg-control")
@@ -224,7 +229,8 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const lines = run && [...(run.download ? [t("engineConnect.downloading", { name: instance.displayName, ...run.download })] : []), ...run.lines];
     const button = run && (hidden || hiddenFailed) ? <InstallRow instance={instance} run={run} git={withGit} onTryAgain={() => void install(instance)} />
-      : checking || unavailable ? named(engineBadgeText(instance.snapshot, badge, t))
+      : unavailable ? named(<>{!asking && engineBadgeText(instance.snapshot, badge, t)}{askAgain("")}</>)
+      : checking ? named(engineBadgeText(instance.snapshot, badge, t))
       : signIn ? <EngineSignIn instance={signIn} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       requireFresh={needsCheck(instance, signIn.instanceId)}
       onStart={cue ? () => { setInstallStep(instance.instanceId, undefined); forgetFirstInstall(instance.driverKind); } : undefined}
@@ -265,9 +271,10 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
         </div>
       </Fold>}
     </div>
-    {(missing.length > 0 || gitUnderRow) && <div className="mt-4 flex shrink-0 flex-wrap md:mt-3 short:mt-2 items-center justify-center gap-1">
-      <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => setCommands((current) => !current)}
-        className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t(commands ? "engineConnect.hideCommands" : "engineConnect.commands")}</button>
+    {(missing.length > 0 || gitUnderRow || askBelow) && <div className="mt-4 flex shrink-0 flex-wrap md:mt-3 short:mt-2 items-center justify-center gap-1">
+      {askBelow && askAgain("px-2 py-1 text-[12px] text-ink-secondary hover:text-ink")}
+      {(missing.length > 0 || gitUnderRow) && <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => setCommands((current) => !current)}
+        className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t(commands ? "engineConnect.hideCommands" : "engineConnect.commands")}</button>}
       {(folded.length > 0 || (hiddenInstall && showOthers)) && <button type="button" aria-expanded={showOthers} onClick={() => setShowOthers((current) => !current)}
         className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("engineConnect.others")}</button>}
     </div>}

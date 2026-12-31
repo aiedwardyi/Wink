@@ -131,6 +131,7 @@ describe("landOnSearchHit", () => {
       type: "focusMessage",
       threadId: "t",
       messageId: "m",
+      fromSearch: true,
       query: "최세훈",
     });
   });

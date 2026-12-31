@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { recordEvents } from "../../testing/events.ts";
-import { MspMuseAgentDriver, MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS, museDirectHost, museServeArgs } from "./muse.ts";
+import { MspMuseAgentDriver, MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS, museDirectHost, museNoSandbox, museServeArgs } from "./muse.ts";
 import { classifyMuseError, museDefaultCli } from "../acp/muse.ts";
 import { setWslGateForTests } from "../../wsl-gate.ts";
 import { resetPathCacheForTests } from "../../env-path.ts";
@@ -86,6 +86,24 @@ describe("museServeArgs", () => {
     expect(museServeArgs(null, false)).toEqual(["--contributor-mode", "off"]);
     expect(museServeArgs("Muse Code 1.4.14 (1.4.14-R7309.1)", true)).toEqual(["--contributor-mode", "off"]);
   });
+});
+
+it.each([
+  ["win32", "Muse Code 1.5.5 (1.5.5-R11585.1)", false, true],
+  ["win32", "1.6.0-R1.1", false, true],
+  ["win32", "Muse Code 2.0.1", false, true],
+  ["win32", "Muse Code 1.5.4 (1.5.4-R1.1)", false, false],
+  ["win32", null, false, false],
+  ["win32", "Muse Code 1.5.5", true, false],
+  ["linux", "Muse Code 1.5.5", false, false],
+  ["darwin", "Muse Code 1.5.5", false, false],
+] as const)("on %s with %s (WSL %s) the sandbox is off: %s", (platform, version, wsl, off) => {
+  const mock = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  try {
+    expect(museNoSandbox(version, wsl)).toBe(off);
+  } finally {
+    mock.mockRestore();
+  }
 });
 
 describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)", () => {

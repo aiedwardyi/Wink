@@ -6,6 +6,7 @@ import { AccountService } from "../../server/accounts.ts";
 import { BotAccounts } from "../../server/bot-accounts.ts";
 import { DATA_DIR, instanceConfigs } from "../../server/config.ts";
 import { ProviderRegistry } from "../../server/harness/registry.ts";
+import type { ProviderSnapshot } from "../../server/contracts.ts";
 import type { Store } from "../../server/store.ts";
 import { makeFakeDriver } from "../../server/testing/fake-driver.ts";
 import { pickerRows } from "./cross-model-picker";
@@ -84,6 +85,39 @@ it.each([1, 2])("keeps Claude and Codex base picker rows after server transforms
   expect(rows.map((row) => row.instance.instanceId)).toEqual(["claude", "codex"]);
   expect(rows.map((row) => row.cells[0]?.options[0]?.id)).toEqual([models.claudeAgent, models.codex]);
   expect(rows.map((row) => row.instance.snapshot.authenticated)).toEqual([true, true]);
+});
+
+it("offers Sign In for a signed-out Main account, also after a restart, unless its AI does not answer", async () => {
+  const dir = join(DATA_DIR, "picker-signed-out");
+  mkdirSync(dir, { recursive: true });
+  const bases = { claude: { driver: "claudeAgent" } };
+  const accounts = new AccountService(dir, () => bases);
+  const added = await accounts.add("claude");
+  await accounts.identify(added.id, "main-identity");
+  await accounts.setDefault("claude", added.id);
+  await accounts.stop(added.id);
+  const row = async (base: ProviderSnapshot, checked?: ProviderSnapshot) => {
+    const fake = makeFakeDriver({ kind: "claudeAgent" }).driver;
+    const create = fake.create;
+    fake.create = async (input) => ({ ...await create(input), account: input.account, snapshot: async () => base });
+    const registry = new ProviderRegistry([fake]);
+    registries.push(registry);
+    await registry.load(instanceConfigs({ instances: bases }, accounts.snapshot));
+    registry.blockAccount(added.id, true);
+    if (checked) registry.recordAccountCheck(added.id, checked);
+    const bots = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
+    const instances = bots.pickerInstances(bots.accountInstances(await registry.describeCached()));
+    expect(instances.find((instance) => instance.instanceId === added.id)?.snapshot.state).toBe(checked?.state ?? "unavailable");
+    return pickerRows(instances, { instanceId: "claude", model: "" })[0]!;
+  };
+  for (const checked of [{ state: "available", authenticated: false }, undefined, { state: "unavailable", reason: "Session expired" }] as const) {
+    expect(await row({ state: "available", authenticated: true }, checked)).toMatchObject({
+      instance: { instanceId: "claude", snapshot: { state: "available", authenticated: false } }, signIn: { instanceId: added.id },
+    });
+  }
+  for (const checked of [undefined, { state: "unavailable", reason: "Session expired" }] as const) {
+    expect((await row({ state: "unavailable", cliMissing: false }, checked)).instance.snapshot.state).toBe("unavailable");
+  }
 });
 
 it("projects Main's catalog without replacing either account's usage catalog", async () => {

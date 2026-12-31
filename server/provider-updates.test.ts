@@ -1015,6 +1015,7 @@ it.each([
   [{ reason: "offline", output: "one\ntwo" }, { status: "failed", reason: "offline", lines: ["one", "two"] }],
   [{ output: "" }, { status: "failed", lines: [] }],
   [{ output: "", unstarted: true }, { status: "window", lines: [] }],
+  [{ output: "", unstarted: true, reason: "blocked" }, { status: "failed", reason: "blocked", lines: [] }],
 ])("says how a first install failed: %o", async (error, shown) => {
   const f = fixture();
   f.install.mockRejectedValue(Object.assign(new Error("failed"), error));

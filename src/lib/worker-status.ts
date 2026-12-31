@@ -1,6 +1,6 @@
 import { activeWorker } from "./worker-state.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
-import { listedRuns, rosterLabels, shownWorkers, workerRuns, type WorkerShownState } from "./worker-runs.ts";
+import { listedRuns, openPanes, rosterLabels, shownWorkers, workerRuns, type WorkerShownState } from "./worker-runs.ts";
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -12,8 +12,9 @@ export function openWorkerCount(runs: readonly { state: WorkerShownState; run?: 
 
 export function sidebarWorkers(messages: Parameters<typeof workerRuns>[0], panes: Parameters<typeof rosterLabels>[0], t: Translate, permissions?: Parameters<typeof workerRuns>[1]) {
   if (!panes?.length) return;
-  const live = new Set(panes.map((pane) => pane.sessionId));
-  const listed = listedRuns(shownWorkers(workerRuns(messages, permissions), live), live, rosterLabels(panes));
+  const runs = workerRuns(messages, permissions);
+  const live = openPanes(new Set(panes.map((pane) => pane.sessionId)), runs);
+  const listed = listedRuns(shownWorkers(runs, live), live, rosterLabels(panes));
   if (!listed.some(({ state }) => activeWorker(state))) return;
   const count = openWorkerCount(listed, live);
   return { count, label: t(count === 1 ? "workers.countOne" : "workers.countMany", { count }) };

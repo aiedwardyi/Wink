@@ -231,6 +231,20 @@ describe("GroupWizard members", () => {
     }
   });
 
+  it("uses the gap above New bot to show the fifth model without moving the button", async () => {
+    bots = Array.from({ length: 5 }, (_, i) => ({ ...defaultBots[0]!, id: String(i), name: `Bot ${i}` }));
+    const { host, root } = await renderWizard();
+    try {
+      const last = pickRow(host, "Bot 4");
+      expect(Boolean(last.querySelector("[data-bot-model-line]"))).toBe(true);
+      const list = last.parentElement!;
+      expect(list.className.split(" ")).toEqual(expect.arrayContaining(["overflow-y-auto", "box-content", "pb-2", "-mb-2"]));
+      expect(button(host, "+ New bot").classList.contains("mt-2")).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps the card inside a short screen: the body scrolls and Create stays in view", async () => {
     const { host, root } = await renderWizard();
     try {

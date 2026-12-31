@@ -14,7 +14,7 @@ import { INSTALL_TIMEOUT_MS } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { engineRowName } from "@/lib/sign-out-reason";
 import { engineBadgeText } from "@/lib/model-chip";
-import { accountReady, usageAccount } from "@/lib/accounts";
+import { accountReady, needsSignIn, usageAccount } from "@/lib/accounts";
 import { gitRowId, startFirstInstall, useFirstInstalls } from "@/lib/first-install";
 import { ConnectionError, isDriveFull } from "@/lib/error-text";
 import { trackButton, trackFeature, trackOnboard } from "@/lib/usage-stats";
@@ -43,11 +43,6 @@ export function installCommandFor(install: EngineInstall | undefined, host?: Pla
 }
 
 export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
-
-/** Installed but missing the cloud account session. */
-export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot));
-}
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
   const { state, authenticated } = instance.snapshot;
@@ -412,7 +407,9 @@ function refusal(error: unknown): MessageKey {
     : code === "host-unknown" ? "engines.signInHostUnknown" : DIDNT_FINISH;
 }
 
-type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
+type SignInCapture = { url?: string; code?: string; inputGeneration?: number; loginGeneration?: number };
+const NO_TRY = Infinity;
+const ended = ({ loginState }: InstanceInfo) => loginState === "failed" || loginState === "cancelled";
 
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
 export const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
@@ -425,7 +422,10 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const [capture, setCapture] = useState<SignInCapture>({});
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
-  const cancelled = useRef(false);
+  // The number of the try this window follows: a row of an earlier one says nothing. An older server numbers none.
+  const own = useRef(0);
+  const latest = useRef(instance);
+  latest.current = instance;
   const signInResult = useRef<ReturnType<typeof trackButton> | null>(null);
   const { draft, change: setLoginCode, receipt, begin } = useSavedField();
   const loginCode = draft ?? "";
@@ -437,7 +437,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const loadCapture = () => {
     const request = generation.current;
     void api(`/api/accounts/${encodeURIComponent(instance.instanceId)}/sign-in`).then(({ url, code, inputGeneration }: SignInCapture) => {
-      if (request === generation.current && !cancelled.current) setCapture({ url, code, inputGeneration });
+      if (request === generation.current) setCapture({ url, code, inputGeneration });
     }, () => {});
   };
 
@@ -448,29 +448,36 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     setFailed(instance.loginState === "failed" && loginFailure(instance));
     setCapture({});
     setBusy(false);
-    cancelled.current = false;
+    own.current = 0;
     if (joinable(instance)) loadCapture();
     return () => { generation.current += 1; signInResult.current = null; };
   }, [instance.instanceId]);
-  useEffect(() => {
-    setCurrent(instance);
-    if (joinable(instance) && !cancelled.current && !waiting) {
-      signInResult.current = null;
-      setWaiting(true);
-      loadCapture();
+  const earlier = (row: InstanceInfo) => !signedIn(row) && row.loginGeneration !== undefined && row.loginGeneration < own.current;
+  const follow = (row: InstanceInfo, waits: boolean) => {
+    if (earlier(row)) return;
+    if (joinable(row) && (waits || own.current !== NO_TRY)) {
+      own.current = row.loginGeneration ?? 0;
+      if (!waits) {
+        signInResult.current = null;
+        setWaiting(true);
+        loadCapture();
+      }
     }
-    const ended = rejected && current.loginState === "pending" && (instance.loginState === "failed" || instance.loginState === "cancelled");
-    if (ended) setFailed(instance.loginState === "failed" && loginFailure(instance));
-    if (ended || signedIn(instance) || (instance.loginState === "pending" && !joinable(instance))) {
+    const over = waits && own.current !== NO_TRY && ended(row) && (rejected || row.snapshot.state !== "checking");
+    if (over) setFailed(row.loginState === "failed" && loginFailure(row));
+    if (over || signedIn(row) || (row.loginState === "pending" && !joinable(row))) {
       setWaiting(false);
       setCapture({});
     }
+  };
+  useEffect(() => {
+    setCurrent(instance);
+    follow(instance, waiting);
   }, [instance]);
 
   useEngineLoginRefresh(waiting, (instances) => {
-    if (cancelled.current) return;
     const found = instances.find((row) => row.instanceId === instance.instanceId);
-    if (!found) return;
+    if (!found || earlier(found)) return;
     const next = requireFresh && found.snapshot.retainedSignIn ? { ...found, snapshot: { ...found.snapshot, authenticated: undefined } } : found;
     setCurrent(next);
     if (joinable(next)) loadCapture();
@@ -486,7 +493,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     trackOnboard("signin", instance.driverKind);
     trackFeature("engine.signin", { kind: instance.driverKind });
     const request = ++generation.current;
-    cancelled.current = false;
+    const replaces = own.current === NO_TRY || instance.loginState === "pending";
+    own.current = instance.loginGeneration === undefined && !replaces && !ended(instance) ? 0 : NO_TRY;
     setWaiting(true);
     setFailed(false);
     setCapture({});
@@ -497,8 +505,11 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       if (request !== generation.current) return;
       signInResult.current?.("ok");
       setCapture(result);
+      own.current = result.loginGeneration ?? (replaces ? own.current : 0);
+      if (result.loginGeneration) follow(latest.current, true);
     } catch (error) {
       if (request !== generation.current) return;
+      own.current = 0;
       setWaiting(false);
       signInResult.current?.("error");
       signInResult.current = null;
@@ -510,7 +521,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const cancel = async () => {
     if (busy) return;
     const request = ++generation.current;
-    cancelled.current = true;
+    own.current = NO_TRY;
     signInResult.current?.("cancelled");
     signInResult.current = null;
     setWaiting(false);
@@ -545,7 +556,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       if (request !== generation.current) return;
       if (!(error instanceof Error && "code" in error && error.code === "sign-in-elsewhere")) setFailed(DIDNT_FINISH);
       else {
-        cancelled.current = true;
+        own.current = NO_TRY;
         setWaiting(false);
         setCapture({});
         setLoginCode("");
@@ -558,7 +569,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 
-export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejected, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onStart?: () => void; onUpdated?: (instance: InstanceInfo) => void; requireFresh?: boolean; rejected?: boolean; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
+export function EngineSignIn({ instance, onStart, onCancel, onUpdated, requireFresh, rejected, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onStart?: () => void; onCancel?: () => void; onUpdated?: (instance: InstanceInfo) => void; requireFresh?: boolean; rejected?: boolean; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
   const { t } = useI18n();
   const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated, { requireFresh, rejected });
   const connectedLine = <span className="text-[12px] text-ink-secondary">{t("connections.connected")}</span>;
@@ -569,9 +580,9 @@ export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejec
   // The card shows this line under its title while the code row is open.
   const browserLine = lineInTitle && waiting && !capture.code && Boolean(capture.inputGeneration);
   const openLink = capture.url && <a href={capture.url} target="_blank" rel="noreferrer" className={row ? "font-normal text-ink-secondary hover:text-ink hover:underline" : "text-ink underline"}>{deviceFlow ? t("engines.openLink") : t("engines.openAgain")}</a>;
-  const cancelButton = <button type="button" onClick={() => void cancel()} disabled={busy} className={row ? "hover:underline disabled:opacity-50" : "text-ink underline disabled:opacity-50"}>{t("engines.cancel")}</button>;
+  const cancelButton = <button type="button" onClick={() => { onCancel?.(); void cancel(); }} disabled={busy} className={row ? "hover:underline disabled:opacity-50" : "text-ink underline disabled:opacity-50"}>{t("engines.cancel")}</button>;
   return (
-    <div aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
+    <div data-one-press="" aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
       {waiting ? <>
         {row?.(<>{openLink}{cancelButton}</>)}
         {!browserLine && <span>{capture.code ? t("engines.enterCode") : t(row && !deviceFlow ? "engines.finishInOpenedBrowser" : "engines.finishInBrowser")}</span>}
@@ -664,7 +675,7 @@ function SetupCard({ instance, className, intent = "cloud", signIn = false, onIn
   }
 
   return (
-    <div className={cn(!macInstall && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
+    <div data-one-press="" className={cn(!macInstall && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
       {!macInstall && <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-inset text-ink-secondary">
           {signInOnly ? <LogIn size={14} /> : <Download size={14} />}

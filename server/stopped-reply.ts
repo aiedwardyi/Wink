@@ -30,6 +30,7 @@ export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId"
 export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?: string) => void, speaker: (threadId: string) => GroupTurn | undefined = () => undefined) {
   const open = new Map<string, Open>();
   return {
+    text: (threadId: string) => open.get(threadId)?.text,
     /** `cut` reads how a turn.completed ended the turn early: cancelled by Stop, failed by a crash or timeout; undefined when it finished. */
     observe(event: RuntimeEvent, cut: () => AskEnd | undefined) {
       if (event.type === "content.delta" && event.streamKind === "assistant_text") {
@@ -56,8 +57,8 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?
         if (block.saved || !block.text.trim()) return;
         const end = event.type === "runtime.error" ? "failed" : cut();
         if (!end && block.quiet) return;
-        const row: StoppedRow = { text: block.text, engine: block.engine };
-        if (!end) Object.assign(row, { replyTurnId: block.turnId, unfinished: true });
+        const row: StoppedRow = { text: block.text, engine: block.engine, replyTurnId: block.turnId };
+        if (!end) row.unfinished = true;
         const turn = block.turn;
         if (turn) Object.assign(row, { from: turn.from }, turn.ask ? {} : { askEnd: end, ...(turn.turnLineId ? { turnLineId: turn.turnLineId } : {}) });
         save(event.threadId, row, block.turnId);

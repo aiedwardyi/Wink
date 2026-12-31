@@ -131,7 +131,26 @@ it("rides the finger over the message box, out of the tray's clip, while it is d
   expect(dock()!.hasAttribute("data-sheet-moving")).toBe(true);
   const motion = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../motion.css"), "utf8");
   expect(motion).toMatch(/\[data-composer-tray\]:has\(\[data-dock-card\]\[data-sheet-moving\]\) \{\s*overflow: visible;/);
-  expect(motion).toMatch(/\[data-dock-card\]\[data-sheet-moving\] \{\s*position: relative;\s*z-index: 1;/);
+  expect(motion).toMatch(/\[data-dock-card\]\[data-sheet-moving\] \{\s*position: relative;\s*z-index: 20;/);
+});
+
+it("takes the chat down with it and gives a reader near its end their place back", async () => {
+  screen(true);
+  const chat = document.createElement("div"), main = document.createElement("main");
+  chat.setAttribute("data-orbit-transcript", "");
+  host.before(main);
+  main.append(chat, host);
+  await renderFold();
+  Object.defineProperty(dock()!, "offsetHeight", { value: 200 });
+  Object.defineProperties(chat, { scrollHeight: { value: 900 }, clientHeight: { get: () => 300 - (Number.parseFloat(chat.style.marginBottom) || 0) } });
+  chat.scrollTop = 560;
+  springAt("0px 80px");
+  await pull(dock()!, 80, 200, true);
+  await vi.waitFor(() => expect(chat.style.marginBottom).toBe("-80px"));
+  chat.scrollTop = 520;
+  await act(async () => { touch(dock()!, "touchend", 180, 400); });
+  await vi.waitFor(() => expect([chat.style.marginBottom, chat.scrollTop]).toEqual(["", 560]));
+  main.replaceWith(host);
 });
 
 it("folds on a swipe down and lands from where the finger let go on the large fold clock, still open", async () => {

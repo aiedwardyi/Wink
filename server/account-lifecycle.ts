@@ -266,7 +266,7 @@ export class AccountLifecycle {
     if (drain?.phase === "failed") await this.accounts.clearDrain(id);
     else if (drain) throw new AccountError("This account is draining");
     const logins = this.registry.logins;
-    if (logins.joins(id, owner, this.registry.signInMode(id, device))) return this.registry.signInCapture(id, owner);
+    if (logins.joins(id, owner, this.registry.signInMode(id, device))) return { ...this.registry.signInCapture(id, owner), loginGeneration: logins.generation(id) };
     // Any other start replaces the waiting sign-in, so its pending job must not read as this account's active work.
     if (logins.state(id) === "pending" && !this.registry.signingOutNow(id)) await this.registry.cancelSignIn(id);
     const account = this.accounts.get(id);
@@ -338,7 +338,7 @@ export class AccountLifecycle {
       this.hooks.changed?.(id);
     });
     this.pending.set(id, finished);
-    return capture;
+    return { ...capture, loginGeneration: generation };
   }
 
   // Clears only through a successful sign-in; sessions, generation and Main stay.
@@ -735,7 +735,7 @@ export class AccountLifecycle {
       this.hooks.changed?.();
     });
     this.pending.set(account.id, finished);
-    return capture;
+    return { ...capture, loginGeneration: generation };
   }
 
   private keepResult(id: string, result: SignInResult) {

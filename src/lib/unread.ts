@@ -97,10 +97,13 @@ export function unreadReplyCount(
   return Math.max(1, (page && start >= 0 ? page.count : 0) + newReplies(messages, unreadAt));
 }
 
+/** The last line that is not the person's own, "" in an empty chat. */
+export const lastNews = (messages: ReadonlyArray<CountedMessage>) => (messages.findLast(row => !readBoundary(row)) ?? messages.at(-1))?.id ?? "";
+
 /** Replies can share a millisecond or arrive out of order. Older windows still use readAt. */
 export function markUnreadPatch(messages: ReadonlyArray<CountedMessage>) {
   const last = messages.findLast(row => row.at !== undefined && isReply(row));
-  return { unread: true as const, ...(last?.at !== undefined && { readAt: last.at - 1, unreadFromId: last.id }) };
+  return { unread: true as const, unreadAfterId: lastNews(messages), ...(last?.at !== undefined && { readAt: last.at - 1, unreadFromId: last.id }) };
 }
 
 export function formatCollapsedUnreadBadge(count: number): string | null {

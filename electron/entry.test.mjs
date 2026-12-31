@@ -28,3 +28,23 @@ it("requires both child markers and catches child import failures", () => {
   fs.writeFileSync(path.join(root, "verify-child.mjs"), 'throw new Error("fixture");');
   expect(spawnSync(process.execPath, [entry, "--orbit-verify-child"], { env: { ...process.env, ORBIT_VERIFY_CHILD: nonce }, windowsHide: true }).status).toBe(70);
 });
+
+it.each([
+  ["leaves its program folder for the home folder", [], true, process.platform === "win32" ? "home" : "program"],
+  ["stays where a developer started it", ["--import", "data:text/javascript,process.defaultApp=true"], true, "program"],
+  ["starts all the same without a home folder", [], false, "program"],
+])("%s", (_name, flags, homeThere, expected) => {
+  const scratch = path.join(os.tmpdir(), "wink-lv0-host");
+  fs.mkdirSync(scratch, { recursive: true });
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(scratch, "entry-test-")));
+  roots.push(root);
+  const program = path.join(root, "program");
+  const home = path.join(root, "home");
+  fs.mkdirSync(program);
+  if (homeThere) fs.mkdirSync(home);
+  for (const name of ["entry.mjs", "pane-reap.mjs"]) fs.copyFileSync(new URL(`./${name}`, import.meta.url), path.join(program, name));
+  fs.writeFileSync(path.join(program, "main.mjs"), "process.stdout.write(process.cwd());");
+  const run = spawnSync(process.execPath, [...flags, path.join(program, "entry.mjs")], { cwd: program, env: { ...process.env, USERPROFILE: home, HOME: home }, encoding: "utf8", windowsHide: true });
+  expect(run.stderr).toBe("");
+  expect(run.stdout).toBe(path.join(root, expected));
+});

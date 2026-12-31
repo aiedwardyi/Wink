@@ -488,13 +488,14 @@
         };
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+        let home = "/";
         async function finish() {
           // The worker shows an offline page when this PC can't be reached later.
           try {
             await navigator.serviceWorker.register("/sw.js");
             await Promise.race([navigator.serviceWorker.ready, wait(3000)]);
           } catch {}
-          location.replace(glasses ? "/glasses" : "/");
+          location.replace(glasses ? "/glasses" : home);
         }
 
         async function pair(path, body) {
@@ -510,6 +511,8 @@
               const answer = await res.json().catch(() => null);
               if (!res.ok) return typeof answer?.error === "string" ? answer.error : "failed";
               if (answer?.app) return { app: answer.app };
+              // No real thread: naming one would switch the PC to it.
+              if (typeof answer?.bot === "string") home = `/?${new URLSearchParams({ bot: answer.bot, thread: answer.bot })}`;
               return answer === null && path === "/api/phone/google" ? "failed" : null;
             } catch {
               if (attempt >= 2) return "network";

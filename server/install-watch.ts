@@ -109,6 +109,18 @@ export async function installerWork(pid: number): Promise<Map<number, number>> {
   return new Map((await installerProcesses(pid)).map(({ id, work }) => [id, work]));
 }
 
+/** How far a program's memory went up and down, for one that Wink watches on Windows without PowerShell. */
+export function memoryMoves() {
+  let last = 0, moved = 0;
+  return async (pid: number) => {
+    // "name","number","session","1","12,356 K": only the marks inside the number depend on the language.
+    const now = Number((await run("tasklist.exe", ["/FO", "CSV", "/NH", "/FI", `PID eq ${pid}`])).split('","').at(-1)?.replace(/\D/g, ""));
+    moved += Math.abs(now - last) * 1024;
+    last = now;
+    return new Map([[pid, moved]]);
+  };
+}
+
 /** Whether the installer itself writes this file, since another program can download the same AI beside it.
  * Undefined where nobody can tell: Windows says how much a program wrote, not where. */
 async function installerWrites(pid: number, file: string): Promise<boolean | undefined> {
@@ -300,9 +312,9 @@ export function watchInstall(kind: string, deps: {
 }
 
 // Windows words its own messages in the PC's language, so its numbers come first: disk full; virus found, blocked by
-// policy, blocked by app control, access denied.
+// policy, blocked by app control, access denied. Node knows no name for the first four and says UNKNOWN.
 const NO_SPACE = /\b80070070\b|\b80070027\b|ENOSPC|no space left|not enough space|curl: \(23\)/i;
-const BLOCKED = /\b800700E1\b|\b800700E2\b|\b800704EC\b|\b800711C7\b|\b80070005\b|ScriptContainedMaliciousContent|PSSecurityException|UnauthorizedAccessException|\bE(?:ACCES|PERM)\b|permission denied|operation not permitted|access is denied/i;
+const BLOCKED = /\bwink-error EBUSY\b|\bspawn UNKNOWN\b|\bUNKNOWN: |\b800700E1\b|\b800700E2\b|\b800704EC\b|\b800711C7\b|\b80070005\b|ScriptContainedMaliciousContent|PSSecurityException|UnauthorizedAccessException|\bE(?:ACCES|PERM)\b|permission denied|operation not permitted|access is denied/i;
 const OFFLINE = /NameResolutionFailure|ConnectFailure|ProxyNameResolutionFailure|ENOTFOUND|EAI_AGAIN|curl: \([67]\)/;
 
 export async function failureReason({ output, stalled, stage, missing, online, home = homedir() }: {

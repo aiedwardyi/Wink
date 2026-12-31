@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { duoLine } from "../shared/start-cards.ts";
+import { duoLine, freePlayer } from "../shared/start-cards.ts";
 import { askUserCardPatchSchema, choiceLabel, settledAsk } from "./ask-user.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
@@ -150,7 +150,7 @@ export function duoNote(group: GroupRecord, threadId: string, text: string | und
   const lead = store.bot(group.duo.lead)?.name;
   const scout = store.bot(group.memberIds[1])?.name;
   if (!lead || !scout || (text !== duoLine("en", lead, scout) && text !== duoLine("ko", lead, scout))) return;
-  return "The original game is open. Keep that run alive. Work on a group copy named star-hop-next.html. Another game is optional. Start now and never wait for it. Scout goes first. Play the actual game. Try real jumps. State one thing you saw and tag the builder. The builder changes only that in the copy, checks the same jumps, and tags Scout. Scout tries the changed game, reports one more thing and tags the builder. The builder changes and checks it, then ends with one plain sentence naming both changes and one link to the new copy. Never reopen the running game. No intermediate links. Use only short everyday words, one thought per line, no introductions. Keep the artwork, labels, languages and controls. Adjust existing roofs or stars. Keep their shapes separate. No invented play or fixes.";
+  return `The original game is open. Keep that run alive. Work on a group copy named star-hop-next.html. Another game is optional. Start now and never wait for it. ${scout} goes first. Play the actual game. Try real jumps. State one thing you saw and tag the builder. The builder changes only that in the copy, checks the same jumps, and tags ${scout}. ${scout} tries the changed game, reports one more thing and tags the builder. The builder changes and checks it, then ends with one plain sentence naming both changes and one link to the new copy. Never reopen the running game. No intermediate links. Use only short everyday words, one thought per line, no introductions. Keep the artwork, labels, languages and controls. Adjust existing roofs or stars. Keep their shapes separate. No invented play or fixes.`;
 }
 
 export function duoGame(group: GroupRecord, threadId: string) {
@@ -326,15 +326,13 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         }
         if (store.groupsFile === "unreadable" || store.botsFile === "unreadable") return json(res, 409, { error: "chat list unavailable" });
         // No await between checking the pair and saving it, including when two windows click together.
-        const names = new Set(store.bots.map((member) => member.name.trim().toLowerCase()));
-        let free = "Scout";
-        for (let n = 2; names.has(free.toLowerCase()); n++) free = `Scout ${n}`;
+        const locale = body.locale === "ko" ? "ko" : "en";
         const id = randomUUID();
         const cwd = ensureWorkspace(id);
         const game = join(cwd, "star-hop.html");
         const html = readFileSync(new URL("./star-hop.html", import.meta.url), "utf8");
-        writeFileSync(game, html.replace("navigator.language", JSON.stringify(body.locale === "ko" ? "ko" : "en")));
-        const scout = store.createBot({ name: free, modelSelection: { ...bot.modelSelection }, section: bot.section, autoApprove: bot.autoApprove });
+        writeFileSync(game, html.replace("navigator.language", JSON.stringify(locale)));
+        const scout = store.createBot({ name: freePlayer(locale, store.bots), modelSelection: { ...bot.modelSelection }, section: bot.section, autoApprove: bot.autoApprove });
         const group = store.createGroup(name, [bot.id, scout.id], false, bot.section, { ...setup, duo: { lead: bot.id, id, cwd } });
         rooms?.created();
         return json(res, 201, { group: { ...publicGroupState(group), messages: [] }, scout: scout.name, lead: bot.name, game, sendId: id });

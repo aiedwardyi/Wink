@@ -64,8 +64,8 @@ export function useMediaViewer() {
   return useContext(MediaContext);
 }
 
-/** `onOpen` takes the click in place of the viewer; `badge` is drawn over the picture, inside its button. */
-export function ReadableImage({ src, displaySrc = src, retryPicture, alt = "", onOpen, badge, ...props }: { src?: string; displaySrc?: string; retryPicture?: boolean; alt?: string; className?: string; loading?: "lazy"; "data-phone-media"?: string; onOpen?: () => void; onError?: () => void; badge?: ReactNode }) {
+/** `name`: the file's own, when its address does not carry it. `onOpen` takes the click in place of the viewer; `badge` is drawn over the picture, inside its button. */
+export function ReadableImage({ src, displaySrc = src, name, retryPicture, alt = "", onOpen, badge, ...props }: { src?: string; displaySrc?: string; name?: string; retryPicture?: boolean; alt?: string; className?: string; loading?: "lazy"; "data-phone-media"?: string; onOpen?: () => void; onError?: () => void; badge?: ReactNode }) {
   const { t } = useI18n();
   const viewer = useMediaViewer();
   const ref = useRef<HTMLButtonElement>(null);
@@ -73,8 +73,8 @@ export function ReadableImage({ src, displaySrc = src, retryPicture, alt = "", o
   const [linked, setLinked] = useState(false);
   const image = useMemo(() => {
     const found = markdownImage(src, alt);
-    return found && retryPicture ? { ...found, retryPicture: true } : found;
-  }, [src, alt, retryPicture]);
+    return found && { ...found, ...(name && { name }), ...(retryPicture && { retryPicture }) };
+  }, [src, alt, name, retryPicture]);
   useLayoutEffect(() => {
     if (ref.current?.closest("a, [data-file-link]")) setLinked(true);
   }, []);

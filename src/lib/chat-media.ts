@@ -81,7 +81,7 @@ export interface MediaMessage {
   roomLinks?: Readonly<Record<string, { id: string; name: string; type: string; bytes: number }>>;
 }
 
-/** a: an uploaded picture, s: a captured reply picture or one attached as a file, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
+/** a: an uploaded picture, s: a saved picture that has its own name, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
 export interface MediaRef {
   kind: "a" | "s" | "u" | "l" | "f" | "r";
   name: string;
@@ -124,13 +124,16 @@ export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] 
 
 function ownRefs(message: MediaMessage): MediaRef[] {
   const refs: MediaRef[] = [];
-  const attached = (path: string) => { if (attachmentImageUrl(path)) refs.push({ kind: "a", name: attachmentBasename(path), ref: "" }); };
+  const attached = (path: string, name = attachmentBasename(path)) => {
+    const url = attachmentImageUrl(path);
+    if (url) refs.push(name === attachmentBasename(path) ? { kind: "a", name, ref: "" } : { kind: "s", name, ref: url });
+  };
   if (message.image) attached(message.image);
   if (message.kind !== "text" || !message.text) return refs;
   const { text } = message;
   if (message.role === "user") {
-    const { images, files } = splitAttachedImages(text);
-    images.forEach(attached);
+    const { images, names, files } = splitAttachedImages(text);
+    images.forEach((path) => attached(path, names[path]));
     for (const file of files) {
       const saved = savedPictureUrl(file);
       refs.push(saved ? { kind: "s", name: file.name, ref: saved } : { kind: "f", name: file.name, ref: file.path, size: file.size });

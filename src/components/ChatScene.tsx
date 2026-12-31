@@ -1,7 +1,13 @@
 // The animated backdrop of the scene themes. Each scene is its own lazy chunk,
 // so other themes load and run none of it.
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import nightTall from "@/assets/astra-dark-tall.webp";
+import nightWave from "@/assets/astra-dark.webp";
+import dayTall from "@/assets/astra-tall.webp";
+import dayWave from "@/assets/astra.webp";
+import { reducedMotion } from "@/lib/reduced-motion";
 import { SKINS, SKIN_CHANGE_EVENT, type SkinId } from "@/lib/skins";
+import { useStartLight } from "@/lib/start-flow";
 import { startScene, type ChatSceneModule, type SceneHost, type SceneModule } from "@/scenes/scene-host";
 import { useWaveCovered, useWaveReady } from "./use-wave-ready";
 import "@/scenes/scenes.css";
@@ -27,6 +33,26 @@ const BUBBLES = '[data-orbit-message="bot"] [data-orbit-message-content]';
 export const sceneOf = (skin: SkinId): SceneId | undefined => SCENE_SKINS[skin];
 const loaded: Partial<Record<SceneId, SceneModule>> = {};
 export const loadScene = (scene: SceneId): Promise<SceneModule> => LOAD[scene]().then((module) => (loaded[scene] = module.default));
+
+/** The code and the still of the background the first chat will have. The answer makes the scene itself, at rest until that chat takes it. */
+export async function readyScene(): Promise<(() => void) | undefined> {
+  const skin = skinNow();
+  const scene = skin && sceneOf(skin);
+  if (!scene) return;
+  if (scene === "astra") {
+    const tall = window.matchMedia("(orientation: portrait)").matches;
+    const still = new Image();
+    still.src = skin === "astra" ? (tall ? dayTall : dayWave) : (tall ? nightTall : nightWave);
+    void still.decode().catch(() => undefined);
+  }
+  const { default: module } = await LOAD[scene]();
+  return () => {
+    if (resting.length || reducedMotion() || skinNow() !== skin) return;
+    const layer = document.createElement("div");
+    layer.setAttribute("data-chat-scene", "");
+    closeScene(scene, startScene(layer, module));
+  };
+}
 
 const skinNow = () => SKINS.find(({ id }) => id === document.documentElement.dataset.skin)?.id;
 
@@ -86,6 +112,9 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
   const turn = useRef({ working, threadId, hidden: covered });
   const ready = useWaveReady(wave, Boolean(loaded.astra)) || !wave;
   const drawnSkin = useRef(skin);
+  const lamp = useStartLight(threadId);
+  const page = useRef(false);
+  page.current = wave && lamp === "0.25";
 
   // A layout effect: the closing chat's scene is free by now, and this chat has not painted yet.
   useLayoutEffect(() => {
@@ -98,6 +127,7 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
       if (!live || !layer.current) return;
       started = host.current = openScene(scene, module, layer.current, turn.current.working);
       if (turn.current.working) started.emit({ name: "busy" });
+      if (page.current) started.emit({ name: "loop" });
       playOwed(started, scene, layer.current, turn.current);
     };
     const module = loaded[scene];
@@ -115,6 +145,15 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
     drawnSkin.current = skin;
     host.current?.emit({ name: "skin" });
   }, [skin]);
+
+  // Beside the start page the wave rolls on; when the page goes it comes to rest.
+  const lit = useRef(false);
+  useEffect(() => {
+    if (!wave || !(lamp || lit.current)) return;
+    lit.current = Boolean(lamp);
+    host.current?.emit({ name: "skin" });
+    host.current?.emit({ name: page.current ? "loop" : turn.current.working ? "busy" : "reply" });
+  }, [wave, lamp]);
 
   useEffect(() => {
     sendRef.current = () => {
@@ -134,9 +173,10 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
     if (was.working !== working) {
       const bubbles = was.threadId === threadId ? layer.current.parentElement?.querySelectorAll(BUBBLES) : undefined;
       h.emit(working ? { name: "busy" } : { name: "reply", at: bubbles?.[bubbles.length - 1] });
+      if (page.current) h.emit({ name: "loop" });
     }
     playOwed(h, scene, layer.current, turn.current);
   }, [working, threadId, covered, skin, scene]);
 
-  return <div ref={layer} data-chat-scene="" data-covered={wave && covered || undefined} aria-hidden="true" />;
+  return <div ref={layer} data-chat-scene="" data-covered={wave && covered || undefined} data-lamp={wave ? lamp : undefined} aria-hidden="true" />;
 }

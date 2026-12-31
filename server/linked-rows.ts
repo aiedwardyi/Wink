@@ -1,5 +1,6 @@
 // The rows a linked-file request checks: only a row with link syntax can link a file, and the 237k-row Wink chat has 521 (loading all of it took 952 ms and kept 146 MB).
 import { webhookWork } from "../shared/open-question.ts";
+import { appMakerPick } from "../shared/app-maker.ts";
 import { coldLinkRows } from "./cold-thread.ts";
 import type { LinkedMessage } from "./linked-files.ts";
 import { keepLinkPositions, LINK_MARKS, linkRows, messageDatabase, storedHead, unfilledRows } from "./message-db.ts";
@@ -23,7 +24,7 @@ function* fromThread(messages: readonly Message[]): Iterable<LinkedMessage> {
 type Kept = { rows: LinkedMessage[]; chars: number };
 
 /** Messages that may link a file: stored link rows, kept and updated as rows arrive; one read answers every file in the chat. */
-export function linkedRows(store: Pick<Store, "messagesFor" | "onChange" | "group">) {
+export function linkedRows(store: Pick<Store, "messagesFor" | "onChange" | "group" | "loaded" | "botByThread">, live: (threadId: string) => string | undefined = () => undefined) {
   const memo = new Map<string, Kept>();
   let total = 0;
   const drop = (threadId: string) => {
@@ -76,5 +77,11 @@ export function linkedRows(store: Pick<Store, "messagesFor" | "onChange" | "grou
     if (memo.has(threadId) || !unfilledRows(messageDatabase(), "lookup_rows")) return;
     return coldLinkRows(threadId).then((positions) => keepLinkPositions(threadId, positions));
   };
-  return Object.assign(read, { prepare });
+  // A running turn's page can stand in no saved line yet; its chat is in memory. A group's line needs its sender.
+  const running = (threadId: string, target: string): LinkedMessage[] => {
+    const rows = /\.html?$/i.test(target) && store.loaded(threadId) && store.botByThread(threadId) ? store.messagesFor(threadId) : [];
+    const pick = appMakerPick(rows);
+    return pick ? [{ id: threadId, role: "bot", text: live(threadId) }, ...rows.slice(rows.indexOf(pick)).flatMap((row) => row.tool?.ok && row.tool.name === "Write" ? [{ ...linked(row), wrote: row.tool.writes }] : [])] : [];
+  };
+  return Object.assign((threadId: string, target: string) => [...read(threadId, target), ...running(threadId, target)], { prepare });
 }

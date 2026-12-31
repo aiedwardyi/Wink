@@ -295,8 +295,8 @@ function streamViaRelay(r: Rig, path: string, headers: Record<string, string>): 
   });
 }
 
-async function mint(w: World): Promise<{ id: string; url: string; code: string; token: string }> {
-  const res = await w.local("/api/phone/pairing", { method: "POST" });
+async function mint(w: World, bot?: string): Promise<{ id: string; url: string; code: string; token: string }> {
+  const res = await w.local("/api/phone/pairing", { method: "POST", body: bot === undefined ? undefined : { bot } });
   expect(res.status).toBe(200);
   const body = pairingSchema.parse(JSON.parse(res.body));
   return { ...body, token: new URL(body.url).hash.slice("#k=".length) };
@@ -836,6 +836,43 @@ describe("phone pairing through the relay", () => {
     const race = await Promise.all(Array.from({ length: 3 }, () => redeem(w, second.code)));
     expect(race.map((res) => res.status).sort()).toEqual([200, 409, 409]);
     expect(JSON.parse((await w.local("/api/phone/devices")).body).phones).toHaveLength(2);
+  });
+
+  it("tells whose chat a code is for only to the phone it lets in", async () => {
+    const w = await world();
+    const { url, code, token } = await mint(w, "nova");
+    expect(url).not.toContain("nova");
+    const wrong = code === "000000" ? "111111" : "000000";
+    expect((await redeem(w, wrong)).body).not.toContain("nova");
+    const requestId = randomUUID();
+    for (let i = 0; i < 2; i++) expect(JSON.parse((await redeem(w, token, { requestId })).body)).toMatchObject({ ok: true, bot: "nova" });
+    await mint(w, "nova");
+    const later = await mint(w, "mira");
+    expect(JSON.parse((await redeem(w, later.code)).body).bot).toBe("mira");
+    await mint(w, "nova");
+    const settings = await mint(w);
+    expect(JSON.parse((await redeem(w, settings.code)).body)).not.toHaveProperty("bot");
+  });
+
+  it("lets a phone that is in already use a chat's code and stay the same phone", async () => {
+    const w = await world();
+    const cookie = await pairPhone(w);
+    const page = () => viaRelay(w.r, "/pair", { headers: { cookie } });
+    await mint(w);
+    expect(await page()).toMatchObject({ status: 302, headers: { location: "/" } });
+    const { id, code } = await mint(w, "nova");
+    expect(await page()).toMatchObject({ status: 200, body: "PAIR PAGE" });
+    expect((await viaRelay(w.r, "/pair?g=1", { headers: { cookie } })).status).toBe(302);
+    const again = await redeem(w, code, { headers: { cookie } });
+    expect(JSON.parse(again.body)).toMatchObject({ ok: true, bot: "nova" });
+    expect(again.headers["set-cookie"]).toBeUndefined();
+    const { phones, paired } = JSON.parse((await w.local("/api/phone/devices")).body);
+    expect(phones).toHaveLength(1);
+    expect(paired).toMatchObject({ id, phone: { id: phones[0].id } });
+    expect((await page()).status).toBe(302);
+    await mint(w, "nova");
+    w.clock.advance(PAIRING_TTL_MS);
+    expect((await page()).status).toBe(302);
   });
 
   it("limits pairing by the relay's peer address, never by forwarded headers", async () => {

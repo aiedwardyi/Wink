@@ -4,6 +4,8 @@ export interface FocusComposerOptions {
   targetDocument?: Document;
   settingsOpen?: boolean;
   terminalOpen?: boolean;
+  /** The person just used one of the message box's own buttons: an open pane beside it does not count, only keys that are in it. */
+  ownButton?: boolean;
   onDeclined?: () => void;
 }
 
@@ -123,10 +125,11 @@ export function shouldFocusComposerOnTranscriptClick(
 }
 
 export function focusComposerIfAllowed(doc: Document, options: FocusComposerOptions): boolean {
+  const active = doc.activeElement;
+  const own = options.ownButton && (!active || active === doc.body || Boolean(options.composer?.closest("[data-composer-root]")?.contains(active)));
   return !composerNeedsTap(doc) &&
     !isDialogActive(doc) &&
-    !isSettingsActive(doc, options.settingsOpen) &&
-    !isTerminalActive(doc, options.terminalOpen) &&
+    (own || (!isSettingsActive(doc, options.settingsOpen) && !isTerminalActive(doc, options.terminalOpen))) &&
     !isSearchActive(doc) &&
     !isSidebarNavigationActive(doc, options.activatedElement) &&
     focusComposer(doc, options.composer);

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SHORTCUTS, US_OPTION, optionTypes, shortcutCode, shortcutKeys, shortcutLabel } from "./shortcuts";
+import { SHORTCUTS, US_OPTION, optionTypes, shortcutCode, shortcutKeys, shortcutLabel, shortcutLetter } from "./shortcuts";
 import { mountGlobalTooltips } from "./tooltips";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -54,6 +54,46 @@ describe("shortcut labels", () => {
       expect(read(path), path).not.toMatch(/\((Alt|Option|\$\{[^}]+\})\+/);
     }
     expect(read("lib/i18n-catalog.ts")).not.toMatch(/"[^"]*\(Alt[+ ][A-Z]\)"/);
+  });
+});
+
+describe("Ctrl and Cmd letters", () => {
+  it.each([
+    ["US", "f", "KeyF", "find"],
+    ["US", "K", "KeyK", "palette"],
+    ["US", "z", "KeyZ", "undo"],
+    ["US", "y", "KeyY", ""],
+    ["German", "z", "KeyY", "undo"],
+    ["German", "y", "KeyZ", ""],
+    ["French", "z", "KeyW", "undo"],
+    ["French", "w", "KeyZ", ""],
+    ["Dvorak", "f", "KeyU", "find"],
+    ["Dvorak", "k", "KeyV", "palette"],
+    ["Dvorak", "Z", "Slash", "undo"],
+    ["Dvorak", "u", "KeyF", ""],
+    ["Dvorak", "t", "KeyK", ""],
+    ["Korean", "ㄹ", "KeyF", "find"],
+    ["Korean", "ㅏ", "KeyK", "palette"],
+    ["Korean", "ㅋ", "KeyZ", "undo"],
+    ["Korean", "ㅁ", "KeyA", ""],
+    ["Korean IME", "Process", "KeyF", "find"],
+    ["Russian", "а", "KeyF", "find"],
+    ["Russian", "л", "KeyK", "palette"],
+    ["Russian", "я", "KeyZ", "undo"],
+    ["Russian", "ф", "KeyA", ""],
+    ["Greek", "φ", "KeyF", "find"],
+    ["Hindi", "ि", "KeyF", "find"],
+    ["Dead key", "Dead", "KeyK", ""],
+    ["Dvorak", ";", "KeyZ", ""],
+    ["Dvorak", ":", "KeyZ", ""],
+    ["French BEPO", "ê", "KeyZ", ""],
+    ["Croatian AltGr", "[", "KeyF", ""],
+    ["Croatian AltGr", "đ", "KeyF", ""],
+    ["Mac Option", "ƒ", "KeyF", ""],
+    ["Mac Option", "˚", "KeyK", ""],
+  ])("%s matches the letter first for %s on %s", (_layout, key, code, expected) => {
+    const matches = (["find", "palette", "undo"] as const).filter((id) => shortcutLetter({ key, code }, id));
+    expect(matches).toEqual(expected ? [expected] : []);
   });
 });
 

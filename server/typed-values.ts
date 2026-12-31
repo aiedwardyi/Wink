@@ -206,11 +206,43 @@ export function typedValueLines(messages: readonly Message[], excludeIds: Readon
   return finish(typedLineSteps(messages, excludeIds));
 }
 
+type Said = { sentence: string; entries: Array<Omit<TypedLine, "index">> };
+const saidBy = new WeakMap<Message, { text: string; said: Said[] }>();
+
+/** What one typed row states, kept with the row: a long chat's thousands of lines held the server ~600 ms each time they were read. */
+export function* saidSteps(message: Message): Generator<void, readonly Said[]> {
+  const { text } = message;
+  if (!text || !copiedFrom(message)) return [];
+  const known = saidBy.get(message);
+  if (known?.text === text) return known.said;
+  const said: Said[] = [];
+  const batch = summaryBatch();
+  for (const sentence of sentences(userTyping(text, false))) {
+    if (batch(sentence)) yield;
+    if (!sentence) continue;
+    const { values, words } = valuesIn(sentence);
+    if ((!values.length && !words.length) || credential(sentence)) continue;
+    const entries: Said["entries"] = [];
+    for (const [found, extra] of [[values, false], [words, true]] as const) {
+      if (!found.length) continue;
+      const keys = keysOf(sentence, found);
+      for (const clip of clips(sentence, found)) {
+        const names = clip.values.map((value) => keys.get(value)!);
+        const entry: Said["entries"][number] = { line: spaced(clip.text), keys: names.length === 1 ? names : [...new Set(names)] };
+        if (extra) entry.words = true;
+        entries.push(entry);
+      }
+    }
+    said.push({ sentence, entries });
+  }
+  saidBy.set(message, { text, said });
+  return said;
+}
+
 export function* typedLineSteps(messages: readonly Message[], excludeIds: ReadonlySet<string> = new Set()): Generator<void, TypedLine[]> {
   const lines: TypedLine[] = [];
   const recent: Array<{ text: string; flat?: string }> = [];
   const full = summaryBatch();
-  const sentenceBatch = summaryBatch();
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
     if (full(message.text)) yield;
@@ -220,29 +252,14 @@ export function* typedLineSteps(messages: readonly Message[], excludeIds: Readon
       if (recent.length > PASTED_FROM_MESSAGES) recent.shift();
       continue;
     }
-    if (!copiedFrom(message)) continue;
     const date = new Date(message.at);
     const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-    for (const sentence of sentences(userTyping(message.text, false))) {
-      if (sentenceBatch(sentence)) yield;
-      if (!sentence) continue;
-      const { values, words } = valuesIn(sentence);
-      if ((!values.length && !words.length) || credential(sentence)) continue;
+    for (const { sentence, entries } of yield* saidSteps(message)) {
       if (sentence.length >= PASTED_MIN_CHARS) {
         const said = flat(sentence);
         if (recent.some((reply) => (reply.flat ??= flat(reply.text)).includes(said))) continue;
       }
-      for (const [found, extra] of [[values, false], [words, true]] as const) {
-        if (!found.length) continue;
-        const keys = keysOf(sentence, found);
-        for (const clip of clips(sentence, found)) {
-          const line = `- ${day} ${spaced(clip.text)}`;
-          const names = clip.values.map((value) => keys.get(value)!);
-          const entry: TypedLine = { index, line, keys: names.length === 1 ? names : [...new Set(names)] };
-          if (extra) entry.words = true;
-          lines.push(entry);
-        }
-      }
+      for (const entry of entries) lines.push({ index, ...entry, line: `- ${day} ${entry.line}` });
     }
   }
   return lines;

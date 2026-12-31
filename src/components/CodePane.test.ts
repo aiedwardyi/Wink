@@ -28,7 +28,7 @@ const flow = { branch: "feat", total: 1, pushed: 1, commits: [{ sha: "abc1234def
   pr: { number: 7, url: "https://github.com/o/r/pull/7", title: "Add the code view", into: "main", state: "open", checks: [{ name: "ci", state: "pass" }], reviews: [], decision: null, threads: 0 } };
 const asked = () => vi.mocked(fetch).mock.calls.map(([url]) => decodeURIComponent(String(url)));
 const settle = () => act(async () => { await new Promise(done => setTimeout(done, 0)); });
-const emit = async (items: MapWorker[] = workers) => { streamed = true; await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: items }) })); }); await settle(); };
+const emit = async (items: MapWorker[] = workers, reading?: true) => { streamed = true; await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: items, reading }) })); }); await settle(); };
 const click = async (el: HTMLElement | null | undefined) => { expect(el).toBeTruthy(); await act(async () => { el?.click(); }); await settle(); };
 const named = (selector: string, text: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(el => el.textContent === text);
 const filesToggle = () => host.querySelector<HTMLElement>(".code-toggle");
@@ -708,6 +708,62 @@ it("scrolls a long helper picker inside the window", async () => {
 
 it("keeps diff stat counts in the mono font", () => {
   expect(readFileSync("src/components/CodePane.css", "utf8")).toMatch(/\.code-add, \.code-remove \{[^}]*var\(--font-mono/);
+});
+
+const unread = ({ id, nick }: MapWorker): MapWorker => ({ id, nick, git: false, editedAt: 0, files: [], reading: true });
+
+it("puts nobody on top until it is known who wrote last, and keeps the open list of names", async () => {
+  const [alpha, beta] = workers as [MapWorker, MapWorker];
+  await act(async () => root.render(createElement(CodePane, { botId: "names", threadId: "t1" })));
+  await emit([unread(beta), unread(alpha)], true);
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  const names = () => [...document.querySelectorAll(".code-pick-row b")].map(({ textContent }) => textContent);
+  for (const rows of [[unread(beta), alpha], [beta, alpha]]) {
+    await emit(rows, true);
+    expect(host.querySelector(".code-pick")?.textContent).toBe("Worker");
+    expect(host.querySelector(".code-pick i")).toBeNull();
+    expect(host.querySelector(".code-stream")?.textContent).toBe("Loading changes");
+    expect(names()).toEqual(["BETA", "ALPHA"]);
+  }
+  expect(asked()).toEqual([]);
+  await emit([beta, alpha]);
+  expect(host.querySelector(".code-pick")?.textContent).toBe("ALPHA");
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  expect(names()).toEqual(["BETA", "ALPHA"]);
+});
+
+it("leaves a helper picked while the others are read on top, with its files", async () => {
+  const [alpha, beta] = workers as [MapWorker, MapWorker];
+  await act(async () => root.render(createElement(CodePane, { botId: "picks", threadId: "t1" })));
+  await emit([unread(alpha), beta], true);
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  await click(document.querySelector<HTMLElement>('[data-list-press="b"]'));
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  await emit([alpha, beta]);
+  expect(host.querySelector(".code-pick")?.textContent).toBe("BETA");
+});
+
+it("keeps a row as it last was while a restarted Wink reads it again", async () => {
+  await show();
+  await emit(workers.map(unread), true);
+  expect(host.querySelector(".code-pick")?.textContent).toBe("ALPHA");
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+});
+
+it("keeps the last visit's changes on screen until the whole answer is there", async () => {
+  const at = (active: boolean) => act(async () => root.render(createElement(CodePane, { botId: "back", threadId: "t1", active })));
+  const [own, helper] = [{ ...workers[0]!, id: "back-own" }, { ...workers[1]!, id: "back-helper" }];
+  await at(true);
+  await emit([helper, own]);
+  const file = host.querySelector('[data-path="src/a.ts"]')!;
+  await at(false);
+  await at(true);
+  await emit([helper], true);
+  expect(host.querySelector(".code-pick")?.textContent).toBe("ALPHA");
+  expect(file.isConnected).toBe(true);
+  await emit([helper, { ...own, editedAt: 3, files: [...own.files, { path: "new.ts", added: 1, removed: 0 }] }]);
+  expect(file.isConnected).toBe(true);
+  expect(host.querySelector('[data-path="new.ts"]')).not.toBeNull();
 });
 
 it("lets the first live answer choose the helper, and shows another project nothing from this one", async () => {

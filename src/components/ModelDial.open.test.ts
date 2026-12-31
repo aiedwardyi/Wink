@@ -205,6 +205,23 @@ describe("the dial's idle warm", () => {
     expect(document.querySelectorAll("[data-model-picker-content] .dial-card")).toHaveLength(5);
   });
 
+  it("paints a face as the start page opens, whatever style is saved", async () => {
+    desktop();
+    localStorage.setItem("omb-model-picker-view", "quick");
+    const render = await picker();
+    const { setStartLight } = await import("@/lib/start-flow");
+    await render(false);
+    expect(warm()).toBeNull();
+    await act(async () => setStartLight("thread-1", "0.25"));
+    expect(warm()!.style.visibility).toBe("");
+    expect(warm()!.style.opacity).toBe("0.004");
+    for (let drawn = 0; drawn < 4; drawn++) {
+      expect(warm()).not.toBeNull();
+      await paint();
+    }
+    expect(warm()).toBeNull();
+  });
+
   it("never warms the list picker", async () => {
     desktop();
     localStorage.setItem("omb-model-picker-view", "list");

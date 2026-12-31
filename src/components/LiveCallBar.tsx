@@ -321,6 +321,7 @@ export function useCallEntry(botId: string) {
 }
 
 function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
+  const { locale } = useI18n();
   const { state } = useStore();
   const entry = useCallEntry(bot.id);
   const [live] = useState(() => {
@@ -388,8 +389,8 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
   }, [bot.id, call, moved, onEnd]);
 
   useEffect(() => {
-    call.observe({ busy: Boolean(bot.busy), messages, threadId: bot.threadId, needs: firstNeed(messages) });
-  }, [bot.busy, bot.threadId, call, messages]);
+    call.observe({ busy: Boolean(bot.busy), messages, threadId: bot.threadId, needs: firstNeed(messages, locale === "en" ? undefined : translate(locale, "ask.asks", { name: bot.name })) });
+  }, [bot.busy, bot.name, bot.threadId, call, locale, messages]);
 
   useEffect(() => onQueueCancelled((sendIds) => call.dequeued(sendIds)), [call]);
 

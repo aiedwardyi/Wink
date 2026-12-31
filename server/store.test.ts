@@ -592,6 +592,16 @@ describe("Store", () => {
     expect(reloaded.bot(bot.id)?.unreadFromId).toBeUndefined();
   });
 
+  it.each([{ unread: false }, { unread: true }, { readAt: 20 }])("keeps the line a chat was marked unread at through a restart, until %j", (next) => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.patchBot(bot.id, { unread: true, unreadAfterId: "" });
+    const reloaded = new Store(selection);
+    expect(reloaded.bot(bot.id)?.unreadAfterId).toBe("");
+    reloaded.patchBot(bot.id, next);
+    expect(reloaded.bot(bot.id)?.unreadAfterId).toBeUndefined();
+  });
+
   it("stamps readAt when unread clears, not when it is set, and keeps it across a restart", () => {
     const store = new Store(selection);
     const bot = store.createBot();

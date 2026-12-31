@@ -50,6 +50,7 @@ const group = (messages: Message[], hasMore = false) => ({
 let store: ReturnType<typeof useStore>;
 let unmount: (() => Promise<void>) | undefined;
 let calls: string[] = [];
+const openPane = vi.fn();
 
 afterEach(async () => {
   await unmount?.();
@@ -85,7 +86,7 @@ async function open(view: View, thread: Message[], page = thread.length, busy = 
     store = useStore();
     const chat = store.state.bots[0];
     const room = store.state.groups[0];
-    return view === "chat" ? chat ? createElement(ChatView, { bot: chat }) : null : room ? createElement(GroupView, { group: room }) : null;
+    return view === "chat" ? chat ? createElement(ChatView, { bot: chat, onOpenTerminalPane: openPane }) : null : room ? createElement(GroupView, { group: room }) : null;
   }
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -154,6 +155,43 @@ it.each(views)("jumps to an old line and back to the latest one of a %s", async 
   expect(host.textContent).not.toContain("changed on another PC");
   await act(async () => labelled(host, "Jump to latest messages")[0]!.click());
   await vi.waitFor(() => expect(shownIds(host).at(-1)).toBe("answer"));
+});
+
+it("opens no terminal from a jumped to helper whose pane closed", async () => {
+  const session = "5d09c0d0-2844-43b0-982e-88305df70570";
+  const started: Message = { id: "started", at: 1, role: "bot", kind: "launch", text: `Launched BAKE | Opus 5.5 | high\nSession: ${session}`, workerActivity: { state: "ended", at: 2, open: false } };
+  const done: Message = { id: "done", at: 2, role: "bot", kind: "note", text: "[pane 5d09c0d0] [BAKE] from A (a): DONE branch=x sha=y dirty=no", workerSessionId: session };
+  const later = Array.from({ length: 300 }, (_, i): Message => ({ id: `later${i}`, at: 3, role: "user", kind: "text", text: `line ${i};` }));
+  const host = await open("chat", chain("chat", [ask, started, done, ...later]), 50);
+  await act(async () => store.dispatch({ type: "setTerminalPanes", panes: {}, threads: { [threadId]: [{ sessionId: session, label: "BAKE | Opus 5.5 | high", botId: "a" }] } }));
+  await act(async () => store.dispatch({ type: "focusMessage", threadId, messageId: "done" }));
+  const row = await vi.waitFor(() => {
+    const found = host.querySelector<HTMLElement>("[data-worker-run] > button");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  await act(async () => row.click());
+  expect(openPane).not.toHaveBeenCalled();
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("shows a jumped to helper as ended in a group when an older line says its pane closed", async () => {
+  const session = "5d09c0d0-2844-43b0-982e-88305df70570";
+  const launch = (id: string, nick: string): Message => ({ id, at: 1, role: "bot", kind: "launch", text: `Launched ${nick} | Opus 5.5 | high\nLabel: ${nick} | Opus 5.5 | high\nSession: ${session}` });
+  const later = Array.from({ length: 300 }, (_, i): Message => ({ id: `later${i}`, at: 3, role: "user", kind: "text", text: `line ${i};` }));
+  const host = await open("group", chain("group", [ask, { ...launch("first", "BAKE"), workerActivity: { state: "ended", at: 2, open: false } }, launch("second", "COOL"), ...later]), 50);
+  await act(async () => store.dispatch({ type: "setTerminalPanes", panes: {}, threads: { [threadId]: [{ sessionId: session, label: "COOL | Opus 5.5 | high", botId: "a" }] } }));
+  await act(async () => store.dispatch({ type: "focusMessage", threadId, messageId: "second" }));
+  await vi.waitFor(() => expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(2));
+  expect([...host.querySelectorAll("[data-worker-run] [data-worker-state]")].map((row) => row.getAttribute("data-worker-state"))).toEqual(["ended", "ended"]);
+});
+
+it.each(["chat", "group", "peer"] as const)("names a sent picture by its own file name in a %s", async (where) => {
+  const view = where === "group" ? "group" : "chat";
+  const shop: Message = { id: "shop", at: 1, role: "user", kind: "text", text: 'Look\n\n<attached-image path="C:\\data\\attachments\\5d09c0d0-2844-43b0-982e-88305df70570.png" name="shop.png" />', ...(where === "peer" && { from }) };
+  const host = await open(view, chain(view, [shop, answer]));
+  const picture = host.querySelector<HTMLElement>('[data-mid="shop"] button:has(img)')!;
+  expect([picture.getAttribute("aria-label"), picture.title, picture.querySelector("img")!.alt]).toEqual(["Preview attached image shop.png", "Preview shop.png", "shop.png"]);
 });
 
 describe("two versions of a line, the first below old notices only this PC has", () => {

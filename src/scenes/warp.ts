@@ -205,7 +205,6 @@ function create(api: SceneApi) {
         gl.compileShader(s);
         gl.attachShader(p, s);
       }
-      gl.bindAttribLocation(p, 0, "a");
       gl.linkProgram(p);
       return [p, !!gl.getProgramParameter(p, gl.LINK_STATUS)] as const;
     };
@@ -214,8 +213,9 @@ function create(api: SceneApi) {
       frameProg = fp;
       gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      const loc = gl.getAttribLocation(fp, "a");
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
       for (const name of FRAME_UNIFORMS) U[name] = gl.getUniformLocation(fp, name);
       gl.bindTexture(gl.TEXTURE_2D, plate);
       for (const [key, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, key, value);
@@ -324,5 +324,5 @@ function create(api: SceneApi) {
 }
 
 // A turn can run for minutes, so it also rests while the window is in the background.
-const warp: ChatSceneModule = { pauseOnBlur: true, create };
+const warp: ChatSceneModule = { pauseOnBlur: true, shaders: [VERT, FRAG], create };
 export default warp;

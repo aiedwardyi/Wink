@@ -277,7 +277,6 @@ test("Auto installs only the original session start hook and sends no permission
 });
 
 for (const approval of ["auto", "ask"]) test(`PowerShell launches ${approval} with permission hooks only for Ask`, { skip: process.platform !== "win32" }, async t => {
-  const { mkdtempSync, rmSync } = await import("node:fs");
   const { randomUUID } = await import("node:crypto");
   const { createPaneRuns } = await import("./pane-runs.mjs");
   const { WORKER_SESSION_PS1 } = await import("./worker-session.mjs");
@@ -293,7 +292,7 @@ for (const approval of ["auto", "ask"]) test(`PowerShell launches ${approval} wi
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fixture", binDir: dir }),
     notePane: async (_, scope, text) => note.resolve({ scope, text }),
   });
-  t.after(async () => { await f.host.dispose(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await f.host.dispose(); await removeTempDir(dir); });
   await f.host.openForBot("bot", { command: "codex --model fixture 'inspect sibling files and git status'" });
   const [child] = f.children;
   const { ORBIT_PANE: pane, ORBIT_SESSION_GENERATION: launchGeneration, ORBIT_SESSION_AUTH: auth } = child.options.env;

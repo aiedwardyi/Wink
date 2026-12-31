@@ -81,7 +81,8 @@ export interface PairingReceipt {
 }
 
 export type PairError = "no-pairing" | "wrong-credential" | "too-many-attempts" | "save-failed";
-export type PairResult = { ok: true; phone: PublicPhone; token: string } | { ok: false; error: PairError };
+/** An empty token: the phone keeps the one it has. */
+export type PairResult = { ok: true; phone: PublicPhone; token: string; bot?: string } | { ok: false; error: PairError };
 export type AdmitResult = { ok: true; phone: PublicPhone; token: string } | { ok: false; error: "save-failed" };
 
 interface Replay {
@@ -130,7 +131,7 @@ export class PhoneDevices {
   private readonly dataDir: string;
   private readonly clock: Clock;
   private phones: PhoneRecord[] = [];
-  private window: (PairingWindow & { attemptsLeft: number }) | null = null;
+  private window: (PairingWindow & { attemptsLeft: number; bot?: string }) | null = null;
   private receipt: PairingReceipt | null = null;
   private replay: Replay | null = null;
   private replayTimer: Cancel | null = null;
@@ -189,7 +190,7 @@ export class PhoneDevices {
   }
 
   /** Opens a fresh window, replacing any open one. */
-  openPairing(): PairingWindow {
+  openPairing(bot?: string): PairingWindow {
     this.clearReplay();
     this.receipt = null;
     const window = {
@@ -198,9 +199,15 @@ export class PhoneDevices {
       token: mintToken("pairing"),
       expiresAt: this.clock.now() + PAIRING_TTL_MS,
       attemptsLeft: MAX_PAIRING_ATTEMPTS,
+      bot,
     };
     this.window = window;
     return { id: window.id, code: window.code, token: window.token, expiresAt: window.expiresAt };
+  }
+
+  /** The open code leads to a chat, also a phone that is in already. */
+  opensChat(): boolean {
+    return !!this.window?.bot && this.window.expiresAt > this.clock.now();
   }
 
   /** Ends window `id` and its receipt; a newer window stays open. */
@@ -226,7 +233,7 @@ export class PhoneDevices {
   }
 
   /** Redeems the QR token or the 6 digit code. A repeat with the same request id and credential gets the same phone. */
-  redeem(credential: string, name: string | undefined, requestId: string | undefined): PairResult {
+  redeem(credential: string, name: string | undefined, requestId: string | undefined, known: PublicPhone | null = null): PairResult {
     const now = this.clock.now();
     const presented = credential.length <= MAX_CREDENTIAL_LENGTH ? credential : "";
     const id = requestId !== undefined && REQUEST_ID_RE.test(requestId) ? requestId : null;
@@ -246,8 +253,9 @@ export class PhoneDevices {
       return { ok: false, error: "too-many-attempts" };
     }
     this.window = null;
-    const result = this.admit(name, "code");
-    if (!result.ok) return result;
+    const admitted: PairResult = known ? { ok: true, phone: known, token: "" } : this.admit(name, "code");
+    if (!admitted.ok) return admitted;
+    const result = { ...admitted, bot: window.bot };
     this.receipt = { id: window.id, phone: result.phone };
     if (id) {
       this.replay = { requestId: id, credentialHash: sha256(presented), expiresAt: window.expiresAt, result };

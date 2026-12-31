@@ -23,12 +23,12 @@ export const readGuestLink = (roomId: string, joined: boolean) => ask((joined ? 
 export const endGuestLink = (roomId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "DELETE");
 export const removeGuest = (roomId: string, guestId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "DELETE", `/${guestId}`);
 
-/** A group nobody was invited to yet is shared first, as Invite does. */
-export async function makeGuestLink(group: Group | { joined: string }, onShared: (group: Group) => void, name?: string): Promise<GuestLinkAnswer> {
+/** A group nobody was invited to yet is shared first, as Invite does. Whoever `left` meanwhile gets no link. */
+export async function makeGuestLink(group: Group | { joined: string }, onShared: (group: Group) => void, name?: string, left?: () => boolean): Promise<GuestLinkAnswer> {
   if ("joined" in group) return ask(joinedRoomBase(group.joined), "POST", "", name);
   if (group.hosted) return ask(hostRoomBase(group.hosted.roomId), "POST", "", name);
   const shared = await shareGroup(group.id);
   if (!("code" in shared)) return { problem: shareErrorKey(shared) };
   onShared(shared.group);
-  return shared.group.hosted ? ask(hostRoomBase(shared.group.hosted.roomId), "POST", "", name) : { problem: "errors.request" };
+  return shared.group.hosted && !left?.() ? ask(hostRoomBase(shared.group.hosted.roomId), "POST", "", name) : { problem: "errors.request" };
 }

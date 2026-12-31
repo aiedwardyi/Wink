@@ -107,7 +107,7 @@ describe("packaging identity", () => {
       companion,
       /isPackaged \? DEFAULT_COMPANION_CONTROL_PLANE_URL/,
     );
-    assert.match(main, /startUpdater\(win, nativeText, \(\) => terminalHost\.liveWorkerCount\(\{ closing: true \}\), \(\) =>\s*fetch\(`http:\/\/127\.0\.0\.1:/);
+    assert.match(main, /startUpdater\(win, nativeText, \(\) => terminalHost\.liveWorkerCount\(\{ closing: true \}\)\);/);
     assert.match(main, /OMB_PACKAGED: "1"/);
   });
 

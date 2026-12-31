@@ -481,7 +481,7 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(buildRow.previousElementSibling?.getAttribute("data-room-bot")).toBe("scout");
     expect(buildRow.textContent).toContain("BUILD");
     await click(buildRow.querySelector("button"));
-    expect(onOpenTerminalPane).toHaveBeenCalledWith("aaaaaaaa-1");
+    expect(onOpenTerminalPane).toHaveBeenCalledWith("aaaaaaaa-1", true);
 
     const doneRow = list.querySelector<HTMLElement>('[data-member-worker="dddddddd-1"]')!;
     expect(doneRow).not.toBeNull();
@@ -489,14 +489,14 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(doneRow.textContent).toContain("OLD");
     expect(doneRow.querySelector('[data-worker-state="done"]')?.textContent).toBe("Done");
     await click(doneRow.querySelector("button"));
-    expect(onOpenTerminalPane).toHaveBeenCalledWith("dddddddd-1");
+    expect(onOpenTerminalPane).toHaveBeenCalledWith("dddddddd-1", true);
 
     const orphanRow = list.querySelector<HTMLElement>('[data-member-worker="bbbbbbbb-1"]')!;
     expect(orphanRow).not.toBeNull();
     expect(list.textContent).toContain("Not in the group");
     expect(orphanRow.closest("ul")?.previousElementSibling?.textContent).toBe("Not in the group");
     await click(orphanRow.querySelector("button"));
-    expect(onOpenTerminalPane).toHaveBeenCalledWith("bbbbbbbb-1");
+    expect(onOpenTerminalPane).toHaveBeenCalledWith("bbbbbbbb-1", true);
 
     // Spoken label on the pane toggle matches the 3 visible terminal worker rows.
     expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 working, 0 waiting, 0 failed, 1 done. Show workers");

@@ -534,6 +534,16 @@ describe("Folders tab", () => {
     expect(chat).not.toHaveBeenCalled();
   });
 
+  it("accepts a question mark when renaming in a folder on a Mac from another computer", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ entries: TOP, more: false, pin, bin: 0, platform: "darwin" }));
+    await show();
+    await key(part(row("Brief.pdf"), ".folders-name"), "F2");
+    const input = part<HTMLInputElement>(document, ".folders-newbox input");
+    await type(input, "What next?");
+    await key(input, "Enter");
+    await vi.waitFor(() => expect(posts).toEqual([{ route: "rename", body: { path: "Brief.pdf", name: "What next?.pdf" } }]));
+  });
+
   it("renames with F2, leaves Enter to the IME while it composes, and sends only files to the Recycle Bin with Del", async () => {
     await show();
     await key(part(row("사건 총람.xlsx"), ".folders-name"), "F2");

@@ -56,5 +56,7 @@ describe("web Alt+digit pane pick", () => {
     }));
     expect(workerPaneOrder(panes, workerRuns(messages))).toEqual(["second", "first", "ended"]);
     expect(workerPaneOrder([{ ...panes[0], exited: true }, panes[1]])).toEqual(["second", "first"]);
+    messages[0]!.workerActivity = { state: "ended", at: 4, open: false };
+    expect(workerPaneOrder(panes, workerRuns(messages))).toEqual(["first", "ended"]);
   });
 });

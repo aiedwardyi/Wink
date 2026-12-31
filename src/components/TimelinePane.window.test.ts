@@ -613,6 +613,65 @@ describe("TimelinePane viewport windowing", () => {
     expect([...host.querySelectorAll("[data-timeline-pick] .timeline-key")].map((e) => e.textContent)).toContain("Pick 80");
   });
 
+  it.each([40, 200])("shows the newest picks first and keeps them in place while the rest of %i comes in", async (count) => {
+    entriesData = makePicks(count);
+    let rest = () => {};
+    const read = new Promise<void>((resolve) => { rest = resolve; });
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).endsWith("?newest")) return Response.json({ entries: entriesData.slice(-16), more: true });
+      await read;
+      return Response.json({ entries: entriesData });
+    });
+    await renderPane({ botId: `bot-first-${count}` });
+    await drainFrames();
+    const pane = host.querySelector(".timeline-pane")!;
+    const at = (key: string) => {
+      const { y, scale } = parseTransform(sheet().style.transform);
+      return y + [...host.querySelectorAll<HTMLElement>("[data-timeline-pick]")].find((el) => el.querySelector(".timeline-key")?.textContent === key)!.offsetTop * scale;
+    };
+    await wheel(-1500);
+    await drainFrames();
+    const before = at(`Pick ${count - 8}`);
+    expect(pane.getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => { rest(); });
+    await drainFrames();
+    expect(at(`Pick ${count - 8}`)).toBeCloseTo(before, 0);
+    expect(pane.getAttribute("aria-busy")).toBeNull();
+  });
+
+  it.each([[40, false], [200, false], [200, true]])("ends at the oldest of %i when Oldest was tapped before all came in, unless the person moved since: %s", async (count, moved) => {
+    entriesData = makePicks(count);
+    let rest = () => {};
+    const read = new Promise<void>((resolve) => { rest = resolve; });
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).endsWith("?newest")) return Response.json({ entries: entriesData.slice(-16), more: true });
+      await read;
+      return Response.json({ entries: entriesData });
+    });
+    await renderPane({ botId: `bot-oldest-${count}-${moved}` });
+    await drainFrames();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-end="oldest"]')!.click(); });
+    await drainFrames(60, 20);
+    if (moved) await wheel(40);
+    await act(async () => { rest(); });
+    await drainFrames(60, 20);
+    const keys = [...host.querySelectorAll("[data-timeline-pick] .timeline-key")].map((e) => e.textContent);
+    expect(keys.includes("Pick 0") && parseTransform(sheet().style.transform).y > -100).toBe(!moved);
+  });
+
+  it("says it is loading when a search finds nothing in the newest picks yet", async () => {
+    entriesData = makePicks(40);
+    vi.stubGlobal("fetch", (url: string) => String(url).endsWith("?newest") ? Promise.resolve(Response.json({ entries: entriesData.slice(-16), more: true })) : new Promise(() => {}));
+    await renderPane({ botId: "bot-first-search" });
+    const input = host.querySelector<HTMLInputElement>(".timeline-search input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Pick 7");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector(".show-media-empty")?.textContent).toBe("Loading…");
+  });
+
   it("keeps the view steady when a new pick arrives while scrolled to the middle", async () => {
     entriesData = makePicks(100, 10);
     await renderPane({ botId: "bot-mid-arrive" });

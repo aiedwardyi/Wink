@@ -191,10 +191,10 @@ type RosterPane = PaneLabel & { sessionId: string; exited?: boolean; changedAt?:
 
 /** A terminal view's chip input from its own pane roster: exited panes stay listed so their last screen can still open. */
 export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPane[]) {
-  const live = new Set(panes.filter((pane) => !pane.exited).map((pane) => pane.sessionId));
+  const live = openPanes(new Set(panes.filter((pane) => !pane.exited).map((pane) => pane.sessionId)), runs);
   const activities = paneActivities(panes);
   const shown = shownWorkers(runs, live, activities);
-  const livePanes = new Set(panes.map((pane) => pane.sessionId));
+  const livePanes = new Set(panes.filter((pane) => pane.exited || live.has(pane.sessionId)).map((pane) => pane.sessionId));
   const listed = panePrefixes(livePanes);
   const permissionPanes = new Set<string>();
   for (const { run, state } of shown) {
@@ -258,6 +258,28 @@ export function shownState(run: WorkerRun, livePanes: Set<string> | null, activi
   const sessionId = run.sessionId ?? (run.pane8 && lookup(run.pane8));
   const activity = (sessionId ? activities?.get(sessionId) : undefined) ?? run.activity;
   return activity && activity.at >= (run.activitySince ?? 0) ? activity.state : run.state;
+}
+
+type PaneWord = NonNullable<WorkerRun["activity"]>;
+
+/** Which of two words on whether a pane is open is the newest, wherever its row stands. In one millisecond a pane opens first and closes after. */
+function newestWord(held: PaneWord | undefined, next: PaneWord | undefined) {
+  if (!held || !next) return held ?? next;
+  return next.at > held.at || (next.at === held.at && held.open !== false) ? next : held;
+}
+
+/** The panes still open: a launch row says its pane closed before the next look at the panes does. */
+export function openPanes(panes: Set<string>, runs: readonly WorkerRun[]): Set<string> {
+  const lookup = panePrefixes(panes);
+  const last = new Map<string, PaneWord>();
+  for (const run of runs) {
+    const id = listedSessionId(run, panes, lookup);
+    // an older page can still say open after the pane closed
+    const word = id && newestWord(last.get(id), run.activity);
+    if (word) last.set(id, word);
+  }
+  const closed = new Set([...last].filter(([, activity]) => activity.open === false).map(([id]) => id));
+  return closed.size ? new Set([...panes].filter((id) => !closed.has(id))) : panes;
 }
 
 export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>) {
@@ -332,6 +354,8 @@ type WorkerRow = {
   launch?: Launch;
   note?: PaneNote;
   settled?: "resolved" | "superseded";
+  /** Its pane is closed by now, whatever this row said when it was written. */
+  closed?: boolean;
   ambiguous?: boolean;
 };
 
@@ -448,7 +472,7 @@ function resolvePermissions(events: WorkerRow[], projected: ReadonlySet<string>)
 }
 
 /** What `steps` return, taken without a pause. */
-function finish<T>(steps: Generator<undefined, T>): T {
+export function finish<T>(steps: Generator<undefined, T>): T {
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -465,7 +489,7 @@ function* timelineSteps(messages: readonly WorkerMessage[], startIndex: number, 
   const rows: WorkerRow[] = [];
   const panes = new Map<string, WorkerRow[]>();
   const completions = new Map<string, Map<string, number>>();
-  const closed = new Set<string>();
+  const words = new Map<string, PaneWord>();
   const unique = new Map<string, string | null>();
   const byName = new Map<string, string | null>();
   const latest = new Map<string, Launch>();
@@ -514,8 +538,8 @@ function* timelineSteps(messages: readonly WorkerMessage[], startIndex: number, 
       times.set(sessionId, Math.max(times.get(sessionId) ?? 0, row.at));
       completions.set(pane, times);
     }
-    if (sessionId && message.workerActivity?.open === false) closed.add(sessionId);
-    else if (sessionId && message.workerActivity?.open) closed.delete(sessionId);
+    const word = sessionId && message.workerActivity?.open !== undefined && newestWord(words.get(sessionId), message.workerActivity);
+    if (word) words.set(sessionId, word);
     // A cached report can be the only full ID left for a following plain
     // note. The permission resolver above uses only launches and requests.
     if (sessionId && (launch || message.workerPermission || note?.status)) {
@@ -541,7 +565,8 @@ function* timelineSteps(messages: readonly WorkerMessage[], startIndex: number, 
     if (message.workerPermission === "open" && message.workerSessionId && message.workerSessionMatch !== "inferred" && (completions.get(pane)?.get(message.workerSessionId) ?? 0) > row.at) {
       row.settled = "superseded";
     }
-    if (message.workerPermission === "open" && row.sessionId && closed.has(row.sessionId)) row.settled = "superseded";
+    row.closed = Boolean(row.sessionId && words.get(row.sessionId)?.open === false);
+    if (message.workerPermission === "open" && row.closed) row.settled = "superseded";
     if (!message.workerPermission && row.sessionId === undefined) row.sessionId = unique.get(pane);
     if (row.sessionId) {
       row.pane = `${row.member}:${row.sessionId}`;
@@ -621,7 +646,7 @@ export function* projectionSteps(messages: readonly WorkerMessage[], older?: rea
       }
       continue;
     }
-    if (message.workerActivity?.open) {
+    if (message.workerActivity?.open && !row.closed) {
       open.push(message);
       openPanes.add(pane);
     }
@@ -678,7 +703,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       if (message.workerScript !== undefined) run.script = message.workerScript;
       if (message.remoteWorker) run.remote = true;
       run.pc = message.workerPc ?? run.pc;
-      run.activity = message.workerActivity;
+      // A launch that carries no word yet outdates what an earlier one said.
+      run.activity = message.workerActivity || (run.activity?.at ?? 0) >= at ? newestWord(run.activity, message.workerActivity) : undefined;
       if (resumedAt !== undefined) {
         run.messageIds.push(message.id);
         events.get(run)!.push({ at: resumedAt, index, state: "working", resume: true });

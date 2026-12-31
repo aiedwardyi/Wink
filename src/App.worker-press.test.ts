@@ -122,6 +122,11 @@ async function open(desktop: boolean, helpers = 1) {
       messages.push(message);
       await pushed({ kind: "message", threadId: "t1", message });
     },
+    row,
+    close: async (n: number) => {
+      const message = { ...messages[n - 1], workerActivity: { state: "ended", at: Date.now(), open: false } };
+      await pushed({ kind: "message.patch", threadId: "t1", message });
+    },
     hello: () => pushed({ kind: "hello", resumed: false, cursor: "s:0" }),
     until: (text: string) => vi.waitFor(() => { if (!screen().includes(text)) throw new Error(`${screen()} instead of ${text}`); }, { timeout: 8_000 }),
   };
@@ -202,6 +207,21 @@ it.each(["browser", "app"] as const)("keeps the open terminal when the pressed h
   await f.click("WORK-1");
   await f.later(4_000);
   expect(f.screen()).toContain("Terminal / Scout");
+});
+
+it("drops a helper from Workers as soon as its launch row says it closed, before the next look at the list", async () => {
+  const f = await open(false, 2);
+  await f.hello();
+  await f.ready("WORK-1");
+  await f.key("KeyW", { altKey: true });
+  await f.until("workers");
+  const list = () => [...document.querySelectorAll<HTMLButtonElement>('aside[data-tab="workers"] [data-worker-list] li button[data-list-press]')].map((item) => item.dataset.listPress);
+  await vi.waitFor(() => expect(list()).toHaveLength(2));
+  const reads = f.reads.length;
+  await f.close(1);
+  expect(f.reads).toHaveLength(reads);
+  expect(list()).toEqual([f.panes[2].sessionId]);
+  expect(f.row("WORK-1")?.hasAttribute("aria-expanded")).toBe(true);
 });
 
 it.each([[2, 1, true], [20, 10, false]] as const)("presses a Workers row among %i helpers, WORK-%i, gone %s", async (count, n, gone) => {

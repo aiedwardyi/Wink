@@ -16,6 +16,7 @@ import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers } from "./worker-host-adopt.mjs";
 import { createWorkerLaunch } from "../server/worker-launch.ts";
 import { workerLaunchResponse } from "../server/worker-panes.ts";
+import { removeTempDir } from "../server/testing/cleanup.ts";
 
 const MINUTE = 60_000;
 const REST = "\x1b[2J\x1b[H● All done\r\n\r\n❯ \r\n";
@@ -55,7 +56,7 @@ function desk(t, overrides = {}) {
     return child;
   };
   start();
-  t.after(async () => { await f.host.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await f.host.dispose(); await removeTempDir(dir); });
   f.pty = pty;
   f.restart = async () => { await f.host.dispose(); start(); };
   f.read = () => JSON.parse(fs.readFileSync(file, "utf8"));

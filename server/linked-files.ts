@@ -63,6 +63,8 @@ export interface LinkedMessage {
   replyTurnId?: string;
   role?: string;
   text?: string;
+  /** Files its tool call wrote: Wink opens a first app that no line links yet. */
+  wrote?: readonly string[];
   fromBotId?: string;
   /** Who a shared group's line is by; its link opens nothing here when that is not this PC. */
   author?: { kind: string; owner?: string };
@@ -377,6 +379,10 @@ function linkCandidates(options: ServeLinkedFileOptions, target: string, folder 
       continue;
     }
     if (message.role !== undefined && message.role !== "bot") continue;
+    if (options.own && !peer && !folder && message.wrote?.some((path) => samePath(path, target))) {
+      rows.push({ id: message.id, match: () => ({ id: message.id, roots: options.rootsFor(message), link: target }) });
+      continue;
+    }
     const text = message.text ?? "";
     // Parsing every message of a long chat took seconds; only a message naming the file can link it.
     if (!forms.some((form) => text.includes(form)) && !(forms[0] && decodedRuns(text).includes(forms[0]))) continue;
@@ -551,8 +557,10 @@ const framed = (req: IncomingMessage) => header(req.headers["sec-fetch-dest"]) =
 
 // The frame cannot leave Wink, so a tapped link to another site goes to the window around it, which opens it outside. A link that climbs out of `root`, the page's own address, would reach Wink's, and one for a new tab opens nothing in the frame.
 // Escape goes to that window too, once the page had its turn and left it: an open dialog or popover of the page takes its own.
+// A press or a key is told too, before the page can stop it; a finger that only scrolls ends in pointercancel.
+// How far down it stands is told as well, and a newer version gets that as its frame's `name`; it goes there after the page's own load listeners, which may draw it.
 // Only this script and the window around it know `word`: strict, and in a block, so nothing the page puts in its way can read it or call the listener itself.
-const pageLinks = (root: string, word: string) => `<script>"use strict";document.currentScript.remove();{const up=parent,word="${word}",later=setTimeout;addEventListener("keydown",e=>{if(e.key==="Escape"&&e.isTrusted&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&!document.querySelector(":is(:modal,:popover-open:not([popover=manual i]))"))later(()=>{if(!e.defaultPrevented)up.postMessage({winkEscape:true,word},"*")})});addEventListener("click",e=>{const a=e.composedPath().find(n=>n.matches?.("a,area")&&n.href);if(!a||e.defaultPrevented)return;const u=new URL(a.href.baseVal??a.href,document.baseURI),r=${JSON.stringify(root)};if(!/^https?:$/.test(u.protocol))return;if(u.host!==new URL(document.baseURI).host){e.preventDefault();if(e.isTrusted)up.postMessage({winkLink:u.href,word},"*")}else if(!u.pathname.startsWith(r)||a.target){e.preventDefault();location.href=u.pathname.startsWith(r)?u.href:r+"-"}})}</script>`;
+const pageLinks = (root: string, word: string) => `<script>"use strict";document.currentScript.remove();{const up=parent,word="${word}",later=setTimeout,at=parseFloat(name)||0,down=new Set,tell=y=>up.postMessage({winkAt:y,word},"*");let kept=false;name="";tell(at);addEventListener("scroll",()=>tell(scrollY),true);if(at)addEventListener("DOMContentLoaded",()=>addEventListener("load",()=>{scrollTo({top:at,behavior:"instant"});tell(scrollY)}));addEventListener("keydown",e=>{if(e.key==="Escape"&&e.isTrusted&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&!document.querySelector(":is(:modal,:popover-open:not([popover=manual i]))"))later(()=>{if(!e.defaultPrevented)up.postMessage({winkEscape:true,word},"*")})});for(const press of ["pointerdown","pointercancel","pointerup","dragstart","keydown","input"])addEventListener(press,e=>{if(!e.isTrusted)return;if(press==="pointerdown")down.add(e.pointerId);else{down.delete(e.pointerId);kept||=press!=="pointercancel"}up.postMessage({winkPressed:kept||down.size>0,word},"*")},true);addEventListener("click",e=>{const a=e.composedPath().find(n=>n.matches?.("a,area")&&n.href);if(!a||e.defaultPrevented)return;const u=new URL(a.href.baseVal??a.href,document.baseURI),r=${JSON.stringify(root)};if(!/^https?:$/.test(u.protocol))return;if(u.host!==new URL(document.baseURI).host){e.preventDefault();if(e.isTrusted)up.postMessage({winkLink:u.href,word},"*")}else if(!u.pathname.startsWith(r)||a.target){e.preventDefault();location.href=u.pathname.startsWith(r)?u.href:r+"-"}})}</script>`;
 const TAB_LINKS = `const {word}=document.currentScript.dataset;onmessage=e=>{if(e.source===frames[0]&&e.data?.winkLink&&e.data.word===word&&navigator.userActivation?.isActive!==false)open(location.pathname+"?wink-to="+encodeURIComponent(e.data.winkLink),"_blank","noopener,noreferrer")}`;
 const TAB_POLICY = `default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'sha256-${createHash("sha256").update(TAB_LINKS).digest("base64")}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 

@@ -519,12 +519,14 @@ describe("Moving tiles", () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(media(query), "matches", { value: query.includes("reduce") && reduce }));
     await mount("precision-arcade");
   };
-  // One frame, then the timer queued behind it.
+  // One frame, then the tasks behind it: without idle moments each tile takes one.
   const painted = async () => {
     flush();
     await act(async () => {
-      if (vi.isFakeTimers()) vi.advanceTimersByTime(0);
-      else await new Promise((done) => setTimeout(done, 0));
+      for (let task = 0; task <= animated.length; task++) {
+        if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(1);
+        else await new Promise((done) => setTimeout(done, 0));
+      }
     });
   };
   const tile = (skin: string) => document.querySelector(`button [data-skin="${skin}"]`)!.closest("button")!;
@@ -532,6 +534,7 @@ describe("Moving tiles", () => {
     act(async () => void tile(skin).dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, relatedTarget: document.body }), { pointerType })));
   const live = () => running.filter((run) => !run.stopped);
   afterEach(() => {
+    for (const name of ["requestIdleCallback", "onscrollend"]) Reflect.deleteProperty(window, name);
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -543,23 +546,20 @@ describe("Moving tiles", () => {
     expect(running).toHaveLength(animated.length);
   });
 
-  it("starts every tile together once the last scene chunk has arrived", async () => {
+  it("starts a tile once its own scene chunk has arrived, whatever the others do", async () => {
     const arrive = new Map<string, () => void>();
     chunks.load = (scene) => new Promise((done) => arrive.set(scene, () => done(fakeScene)));
     await open();
     await painted();
     const scenes = [...arrive.keys()];
     expect(scenes).toHaveLength(new Set(animated.map((skin) => sceneOf(skin as SkinId))).size);
-    for (const scene of scenes.slice(0, -1)) {
+    for (const [i, scene] of scenes.entries()) {
       arrive.get(scene)!();
-      await act(async () => {});
-      expect(running).toHaveLength(0);
+      await painted();
+      const here = scenes.slice(0, i + 1);
+      expect(running.map((run) => run.skin).sort()).toEqual(animated.filter((skin) => here.includes(sceneOf(skin as SkinId)!)));
+      for (const run of running) expect(run.events).toEqual(["loop"]);
     }
-    arrive.get(scenes.at(-1)!)!();
-    await act(async () => {});
-    expect(running).toHaveLength(animated.length);
-    flush(1);
-    for (const run of running) expect(run.frames).toBe(1);
   });
 
   it("starts the other tiles when one scene chunk fails to load", async () => {
@@ -605,18 +605,199 @@ describe("Moving tiles", () => {
     expect(document.querySelector('[data-skin-tile="ledger"]')).toBe(last);
   });
 
-  it("only holds graphics contexts for visible tiles and restarts them on return", async () => {
+  it("builds a tile once and rests it out of sight without ending it", async () => {
     const notify = observed();
     await open();
     await painted();
-    expect(live()).toHaveLength(0);
-    const thread = tile("glass-waves").querySelector("[data-mini-thread]")!;
+    const run = running.find((run) => run.skin === "glass-waves")!;
+    const layer = tile("glass-waves").querySelector("[data-mini-scene]")!;
     for (const visible of [true, false, true]) {
-      await act(async () => notify.get(thread)!(visible));
-      await painted();
-      expect(live().map((run) => run.skin)).toEqual(visible ? ["glass-waves"] : []);
-      expect(thread.querySelector("[data-live]") !== null).toBe(visible);
+      await act(async () => notify.get(layer)!(visible));
+      const before = run.frames;
+      flush(3);
+      expect(run.frames > before).toBe(visible);
+      expect(layer.hasAttribute("data-live")).toBe(true);
     }
+    expect(running).toHaveLength(animated.length);
+    expect(live()).toHaveLength(animated.length);
+  });
+
+  const idling = (comes = (_limit?: number) => true) => {
+    let idle: (() => void)[] = [];
+    Object.assign(window, { requestIdleCallback: (run: () => void, options?: IdleRequestOptions) => comes(options?.timeout) && idle.push(run), onscrollend: null });
+    // The frame an idle moment follows, then the moment.
+    return Object.assign(() => act(async () => {
+      flush();
+      const due = idle;
+      idle = [];
+      for (const run of due) run();
+    }), { waiting: () => idle.length });
+  };
+
+  it("builds one tile in an idle moment and plays it at once", async () => {
+    const idle = idling();
+    await open();
+    await painted();
+    for (let built = 0; built < animated.length; built++) {
+      expect(running).toHaveLength(built);
+      for (const run of running) expect(run.events).toEqual(["loop"]);
+      await idle();
+    }
+    expect(running).toHaveLength(animated.length);
+  });
+
+  it("builds nothing while the page scrolls, and goes on once it rests", async () => {
+    const idle = idling();
+    await open();
+    await painted();
+    await idle();
+    window.dispatchEvent(new Event("scroll"));
+    for (let i = 0; i < 5; i++) await idle();
+    expect(running).toHaveLength(1);
+    expect(running[0]!.events).toContain("loop");
+    await act(async () => void window.dispatchEvent(new Event("scrollend")));
+    for (let i = 0; i < animated.length; i++) await idle();
+    expect(running).toHaveLength(animated.length);
+  });
+
+  it("builds on while the page never comes to rest, what is in sight first", async () => {
+    const idle = idling((limit) => limit !== undefined);
+    await open();
+    vi.spyOn(tile("snow-night").querySelector("[data-mini-scene]")!, "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 10, 100, 100) as never);
+    await painted();
+    expect(running.map((run) => run.skin)).toEqual(["snow-night"]);
+    for (let i = 1; i < animated.length; i++) await idle();
+    expect(running).toHaveLength(animated.length);
+  });
+
+  it.each(["scrolls", "rests"])("leaves nothing behind when the picker closes while the page %s", async (page) => {
+    const held = new Set<unknown>();
+    const listen = window.addEventListener.bind(window);
+    vi.spyOn(window, "addEventListener").mockImplementation((...[type, run, options]: Parameters<typeof listen>) => {
+      listen(type, run, options);
+      if (!String(type).startsWith("scroll") || typeof options !== "object") return;
+      held.add(run);
+      options.signal?.addEventListener("abort", () => held.delete(run));
+    });
+    const idle = idling();
+    await open();
+    await painted();
+    await idle();
+    if (page === "scrolls") window.dispatchEvent(new Event("scroll"));
+    await idle();
+    expect(held.size).toBeGreaterThan(0);
+    await act(async () => root.unmount());
+    expect(held.size).toBe(0);
+    await idle();
+    expect(frames).toHaveLength(0);
+    expect(idle.waiting()).toBe(0);
+  });
+
+  const inSight = () => vi.spyOn(window.HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 10, 100, 100) as never);
+
+  it("builds and plays what is in sight in one task when Themes opens, with no idle moment", async () => {
+    const idle = idling(() => false);
+    inSight();
+    await open();
+    await painted();
+    expect(running).toHaveLength(animated.length);
+    for (const run of running) expect(run.events).toContain("loop");
+    expect(idle.waiting()).toBe(0);
+  });
+
+  it("builds nothing on opening while a scroll that began during the download goes on", async () => {
+    let arrive = () => {};
+    const landed = new Promise<void>((done) => (arrive = done));
+    chunks.load = () => landed.then(() => fakeScene);
+    const idle = idling();
+    inSight();
+    await open();
+    await painted();
+    window.dispatchEvent(new Event("scroll"));
+    arrive();
+    for (let i = 0; i < 5; i++) await idle();
+    expect(running).toHaveLength(0);
+    await act(async () => void window.dispatchEvent(new Event("scrollend")));
+    for (let i = 0; i < animated.length; i++) await idle();
+    expect(running).toHaveLength(animated.length);
+  });
+
+  it("builds More themes one by one, also in sight, so the page above keeps moving", async () => {
+    const idle = idling();
+    inSight();
+    await open();
+    await painted();
+    const before = running.length;
+    await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    await painted();
+    expect(running).toHaveLength(before);
+    await idle();
+    expect(running).toHaveLength(before + 1);
+  });
+
+  it("gives the page a task between two tiles where the browser has no idle moments", async () => {
+    await open();
+    flush();
+    const built: number[] = [];
+    await act(async () => {
+      for (let task = 0; task <= animated.length; task++) {
+        await new Promise((done) => setTimeout(done, 0));
+        built.push(running.length);
+      }
+    });
+    expect(built).toEqual([0, ...animated.map((_, i) => i + 1)]);
+  });
+
+  it("prepares nothing on a canvas of its own where the browser has no idle moments", async () => {
+    chunks.load = async () => ({ ...fakeScene, shaders: ["", ""] });
+    const getContext = vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    await open();
+    await painted();
+    expect(getContext).not.toHaveBeenCalledWith("webgl", expect.anything());
+    expect(running).toHaveLength(animated.length);
+  });
+
+  it("compiles nothing again when Themes opens a second time", async () => {
+    idling();
+    inSight();
+    const compileShader = vi.fn();
+    const shaders = ["vertex", "fragment"];
+    chunks.load = async () => ({ ...fakeScene, shaders });
+    const gl = { compileShader, createProgram() {}, createShader() {}, shaderSource() {}, attachShader() {}, linkProgram() {}, isContextLost: () => true, getExtension: () => ({ loseContext() {} }) };
+    vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(gl as never);
+    await open();
+    await painted();
+    const first = compileShader.mock.calls.length;
+    expect(first).toBeGreaterThan(0);
+    await act(async () => root.unmount());
+    await render();
+    await painted();
+    expect(live()).toHaveLength(animated.length);
+    expect(compileShader).toHaveBeenCalledTimes(first);
+  });
+
+  it("prepares no program for a scene without shaders", async () => {
+    idling();
+    inSight();
+    const createProgram = vi.fn();
+    chunks.load = async (scene) => scene.startsWith("snow") ? fakeScene : { ...fakeScene, shaders: [] };
+    const gl = { createProgram, linkProgram() {}, isContextLost: () => true, getExtension: () => ({ loseContext() {} }) };
+    vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue(gl as never);
+    await open();
+    await painted();
+    expect(createProgram).toHaveBeenCalledTimes(new Set(movingOrder.map((skin) => sceneOf(skin as SkinId))).size - 1);
+  });
+
+  it("ends the graphics context it prepares shaders in", async () => {
+    idling();
+    inSight();
+    const loseContext = vi.fn();
+    chunks.load = async () => ({ ...fakeScene, shaders: ["", ""] });
+    vi.spyOn(window.HTMLCanvasElement.prototype, "getContext").mockReturnValue({ getExtension: (name: string) => name === "WEBGL_lose_context" ? { loseContext } : null } as never);
+    await open();
+    await painted();
+    expect(loseContext).toHaveBeenCalledOnce();
+    expect(running).toHaveLength(animated.length);
   });
 
   it("falls back to the still when selecting Glass Waves evicts its preview context", async () => {
@@ -632,6 +813,20 @@ describe("Moving tiles", () => {
     expect(layer.hasAttribute("data-live")).toBe(false);
     expect(live().map((run) => run.skin)).toEqual(movingOrder.slice(1));
     expect(button.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("builds a preview that lost its context again once it comes back into sight, not while it stays there", async () => {
+    const notify = observed();
+    await open();
+    await painted();
+    const layer = tile("glass-waves").querySelector("[data-mini-scene]")!;
+    layer.dispatchEvent(new Event("webglcontextlost"));
+    for (const [visible, live] of [[true, false], [false, false], [true, true]] as const) {
+      await act(async () => notify.get(layer)!(visible));
+      await painted();
+      expect(layer.hasAttribute("data-live")).toBe(live);
+    }
+    expect(running).toHaveLength(animated.length + 1);
   });
 
   it("leaves the still tile when a scene cannot start", async () => {

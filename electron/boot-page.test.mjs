@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { describe, expect, it, vi } from "vitest";
+import { translate } from "./i18n.mjs";
 import { nativePageLook } from "./skin-overlay.cjs";
 
 import {
@@ -88,6 +91,50 @@ describe("packaged connecting page", () => {
     expect(html).toContain("padding-top:32px");
     expect(html).toContain("-webkit-app-region:drag");
     expect(html).toContain("height:32px");
+  });
+});
+
+describe("the app page before React draws", () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const cover = html.match(/<div id="root"><div id="connecting">(<svg .*<\/svg>)<span>(.*)<\/span><\/div><\/div>\s*<script>([\s\S]*?)<\/script>/);
+
+  it("goes on with the connecting page's own mark and words", () => {
+    const page = decodeURIComponent(buildConnectingPage({ locale: "en", message: translate("en", "packaged.connecting"), mark: true }));
+    expect(page).toContain(`${cover[1]}${cover[2]}</p>`);
+  });
+
+  it("shows them in the desktop app only, in the app's language", () => {
+    const open = (ogb, saved = null) => {
+      const words = { textContent: cover[2] };
+      const root = { dataset: {}, lang: "en" };
+      vm.runInNewContext(cover[3], { ...(ogb && { ogb }), localStorage: { getItem: () => saved }, document: { documentElement: root, querySelector: () => words } });
+      return { shown: root.dataset.desktop, lang: root.lang, words: words.textContent };
+    };
+    const pc = (tag, preference = "system") => ({ platform: "win32", getLocale: () => tag, getLocalePreference: () => preference });
+    const en = { shown: "win32", lang: "en", words: translate("en", "packaged.connecting") };
+    const ko = { shown: "win32", lang: "ko", words: translate("ko", "packaged.connecting") };
+    expect(html).toMatch(/#connecting \{ display: none; \}\s*\[data-desktop\] #connecting \{/);
+    expect(open(null).shown).toBeUndefined();
+    expect(open(pc("en-US"))).toEqual(en);
+    expect(open(pc("ko-KR"))).toEqual(ko);
+    expect(open(pc("ko-KR"), "en")).toEqual(en);
+    expect(open(pc("en-US"), "ko")).toEqual(ko);
+    expect(open(pc("en-US", "ko"), "system")).toEqual(en);
+  });
+});
+
+describe("the worker host's files", () => {
+  it("are copied only once the first page has loaded", async () => {
+    const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+    const launchWorkerHost = vi.fn();
+    const page = Promise.withResolvers();
+    const launch = vm.runInNewContext(main.match(/createWorkerHostClient\(\{ launch: (.*?\)\)),/)[1], { firstPage: page.promise, launchWorkerHost });
+    const launched = launch("input");
+    await Promise.resolve();
+    expect(launchWorkerHost).not.toHaveBeenCalled();
+    page.resolve();
+    await launched;
+    expect(launchWorkerHost).toHaveBeenCalledWith("input");
   });
 });
 

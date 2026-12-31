@@ -1,7 +1,8 @@
 import type { IncomingMessage } from "node:http";
 import { mailboxMessageId, mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
 import type { createMailboxReceipts } from "./mailbox-receipts.ts";
-import { messageDatabase, readMessage } from "./message-db.ts";
+import { coldMailboxNote } from "./cold-thread.ts";
+import { readMessage } from "./message-db.ts";
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { steadyNow } from "../shared/steady-time.ts";
 import { newestLaunch, paneLaunch, supersededReport } from "./worker-permissions.ts";
@@ -77,8 +78,8 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   const result = await deps.receipts.accept(scope, messageId, async key => {
     // An outbox can outlive the receipt cache, also when a clock jump aged the cache overnight.
     if (input.queued || input.turnEnded) {
-      const saved = messageDatabase().prepare("SELECT id FROM messages WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text' AND json_extract(json, '$.mailbox.key') = ? ORDER BY at DESC LIMIT 1").get(key);
-      if (saved) return { ok: true, id: String(saved.id) };
+      const id = await coldMailboxNote(key);
+      if (id) return { ok: true, id };
     }
     deps.refresh(input.text);
     if (kind === "auto") {

@@ -50,7 +50,7 @@ function Route({ bot, path }: { bot: string; path: string }) {
 
 const depth = (folder: string) => folder ? folder.split("/").length : 0;
 
-export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { edit: Edit; botId: string; botName: string; names: Names; onDone: (path: string | null, done: Done) => void; onCancel: () => void }) {
+export function EditDialog({ edit, botId, botName, platform = "win32", names, onDone, onCancel }: { edit: Edit; botId: string; botName: string; platform?: string; names: Names; onDone: (path: string | null, done: Done) => void; onCancel: () => void }) {
   const { t } = useI18n();
   const id = useId();
   const [renamed, setRenamed] = useState<string>();
@@ -92,7 +92,7 @@ export function EditDialog({ edit, botId, botName, names, onDone, onCancel }: { 
   let problem: Problem | null = null;
   let ready = !busy;
   if (edit.kind === "rename") {
-    if (!validName(stem) || !validName(next)) problem = "folders.invalid";
+    if (!validName(next, platform) || (platform === "win32" && !validName(stem, platform))) problem = "folders.invalid";
     else if (clash(from, next, name)) problem = "folders.inUse";
     ready &&= next !== name;
   } else if (edit.kind === "move") {

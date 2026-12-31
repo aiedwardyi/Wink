@@ -239,15 +239,30 @@ function botImported(botId: string): boolean {
   return savedLines(readOrEmpty(botImportFile(botId))).some((line) => TAG.test(line));
 }
 
+// 1.0.367 and older read this one, and also wrote it for people who never pressed the X: told, never believed.
+const OLD_CLOSED = "start-card-closed";
+
+/** The chat whose X 1.0.367 heard: only that version wrote start-card-shown, and a close it made up names no chat. */
+function pressedBefore(dir: string): string {
+  try {
+    return existsSync(join(dir, "start-card-shown")) ? readFileSync(join(dir, OLD_CLOSED), "utf8") : "";
+  } catch {
+    return "";
+  }
+}
+
 // Only the fact of dismissal travels. The thread that must stay empty belongs to this PC.
 export function syncStartCard(folder: string | null, dataDir = DATA_DIR, received?: () => void) {
-  const local = join(dataDir, "about-you", "start-card-closed");
+  const local = join(dataDir, "about-you", "start-page-closed");
+  const before = existsSync(local) ? "" : pressedBefore(join(dataDir, "about-you"));
+  if (before) closeStartCard(before, null, dataDir);
   if (!folder) return local;
   try {
-    const shared = join(folder, "memory", "start-card-closed");
+    const shared = join(folder, "memory", "start-page-closed");
     if (existsSync(local)) {
       if (!existsSync(shared)) {
         mkdirSync(join(folder, "memory"), { recursive: true });
+        writeFileAtomic(join(folder, "memory", OLD_CLOSED), "");
         writeFileAtomic(shared, "");
       }
     } else if (existsSync(shared)) {
@@ -260,7 +275,8 @@ export function syncStartCard(folder: string | null, dataDir = DATA_DIR, receive
   return local;
 }
 
-export function startCard(threadId: string, folder: string | null, dataDir = DATA_DIR, received?: () => void) {
+/** Without a chat: a new person's first sheet asks before their first bot is there. */
+export function startCard(threadId: string | undefined, folder: string | null, dataDir = DATA_DIR, received?: () => void) {
   const local = syncStartCard(folder, dataDir, received);
   if (!existsSync(local)) return "show";
   return readFileSync(local, "utf8") === threadId ? "here" : "closed";
@@ -268,7 +284,7 @@ export function startCard(threadId: string, folder: string | null, dataDir = DAT
 
 export function closeStartCard(threadId: string, folder: string | null, dataDir = DATA_DIR) {
   mkdirSync(join(dataDir, "about-you"), { recursive: true, mode: 0o700 });
-  writeFileAtomic(join(dataDir, "about-you", "start-card-closed"), threadId, { mode: 0o600 });
+  writeFileAtomic(join(dataDir, "about-you", "start-page-closed"), threadId, { mode: 0o600 });
   syncStartCard(folder, dataDir);
 }
 

@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import type { MediaFile } from "@/lib/show-media";
-import { saveFile } from "@/lib/open-file";
+import { FILE_LINK_MESSAGES, openInApp, saveFile } from "@/lib/open-file";
 import { showName } from "@/lib/show-pane";
 import { hostRoomBase, ownerAction, ownerProblem } from "@/lib/team-rooms";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -278,12 +278,14 @@ export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at
   const box = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState({ top: 0, left: 0 });
   const [localPath, setLocalPath] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   const { value: shown, closing } = usePresence(at);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!at) return;
+    setReason("");
     setLocalPath(null);
     let alive = true;
     // null for a folder or a missing file, so Save as stays off for both
@@ -320,7 +322,8 @@ export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at
     setPlace({ top: Math.max(EDGE, Math.min(at.y, window.innerHeight - height - EDGE)), left: Math.max(EDGE, Math.min(at.x, window.innerWidth - width - EDGE)) });
   }, [at, localPath]);
 
-  if (!shown) return null;
+  const reasonKey = reason && FILE_LINK_MESSAGES.get(reason);
+  if (!shown) return reason ? <span className="ml-1.5 text-[12px] text-danger">{reasonKey ? t(reasonKey) : reason}</span> : null;
   const resolved = localPath && (!base || insideBase(base, localPath)) ? localPath : null;
   const actions: FileAction[] = ["open"];
   if (window.ogb?.showInFolder) actions.push("show");
@@ -329,9 +332,11 @@ export function FileMenu({ at, path, base, src, onOpen, onError, onClose }: { at
   const run = (action: FileAction) => {
     onClose();
     shown.opener.focus({ preventScroll: true });
-    if (action === "open") onOpen();
-    else if (action === "show") void window.ogb?.showInFolder?.(path, base).catch((error) => onError?.(error instanceof Error ? error.message : "That file could not be opened"));
-    else if (action === "save") {
+    if (action === "open" && (src || onError)) onOpen();
+    else if (action === "open" || action === "show") {
+      const open = action === "open" ? openInApp : window.ogb?.showInFolder;
+      void open?.(path, base).catch((error) => (onError ?? setReason)(error instanceof Error ? error.message : "That file could not be opened"));
+    } else if (action === "save") {
       if (src) saveFile(src, showName(path));
       else saveFile("", showName(resolved!), resolved!);
     }

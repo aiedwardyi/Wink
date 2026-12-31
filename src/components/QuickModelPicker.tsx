@@ -576,7 +576,7 @@ export function QuickModelPicker({
       </div>
 
       <div className="quick-models-scroll" key={viewedBlocked ? viewedRow?.instance.instanceId : undefined}>
-        {viewedRow && (badge === "not-installed" || badge === "sign-in") && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" className="quick-setup" /></div>}
+        {viewedRow && (badge === "not-installed" || badge === "sign-in") && <div className="quick-setup-wrap"><EngineSetup instance={badge === "sign-in" ? viewedRow.signIn : viewedRow.instance} intent="cloud" className="quick-setup" /></div>}
         {rated && (
           <div className="quick-models-head">
             <span aria-hidden="true" />

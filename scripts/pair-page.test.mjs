@@ -100,6 +100,21 @@ describe("pair page", () => {
     expect(posted[0].credential).toBe("123456");
   });
 
+  it.each([
+    ["a chat's code", { ok: true, bot: "a&b" }, "/?bot=a%26b&thread=a%26b"],
+    ["a code from Settings, or an older Wink", { ok: true }, "/"],
+  ])("opens the right page after %s, scanned or typed", async (_from, answer, target) => {
+    const went = vi.spyOn(location, "replace").mockImplementation(() => {});
+    const pc = async (url) => (url === "/api/phone/pair" ? Response.json(answer) : new Promise(() => {}));
+    open("/pair#k=wkp_token", pc);
+    await vi.waitFor(() => expect(went).toHaveBeenCalledTimes(1));
+    const page = open("/pair", pc);
+    paste(page.code, "123456");
+    page.form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(went).toHaveBeenCalledTimes(2));
+    expect(went.mock.calls).toEqual([[target], [target]]);
+  });
+
   it("still stops typing at 6 digits", () => {
     const page = open("/pair");
     type(page.code, "1234567");

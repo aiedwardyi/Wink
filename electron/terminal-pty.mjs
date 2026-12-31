@@ -28,7 +28,8 @@ function relayPort() {
 
 export function spawnTerminalPty(modulePath, shell, args, options) {
   const conout = process.platform === "win32" ? relayPort() : null;
-  const worker = new Worker(new URL(import.meta.url), { workerData: { modulePath, shell, args, options, gate: spawnGate, conout }, transferList: conout ? [conout] : [], resourceLimits: SMALL_STACK });
+  // node-pty's socket closes its own file number. A tracked one is closed again when the thread ends, and may be another file's by then.
+  const worker = new Worker(new URL(import.meta.url), { workerData: { modulePath, shell, args, options, gate: spawnGate, conout }, transferList: conout ? [conout] : [], resourceLimits: SMALL_STACK, trackUnmanagedFds: false });
   const dataListeners = new Set();
   const exitListeners = new Set();
   const errorListeners = new Set();

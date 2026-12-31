@@ -495,3 +495,65 @@ it("drops Git's failure when Git came from elsewhere", async () => {
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(row()!.textContent).not.toContain("Git");
 });
+
+/** From here on a press installs Claude alone. */
+const gitIsThere = () => vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+  if (init?.method === "POST") installs.claudeAgent = { status: "installing", lines: [] };
+  return Response.json(url === "/api/instances" ? { instances } : { installs });
+});
+
+it("never says that Git wasn't installed after a Cancel that came when Git was just done", async () => {
+  withGit({ status: "installing", lines: [] });
+  await render();
+  await press();
+  await tick();
+  // Git's record is gone at once, Claude's installer takes a moment to end.
+  let end = () => {};
+  const restore = network((_url, init, server) => {
+    if (init?.method !== "DELETE") return server();
+    delete installs.git;
+    return new Promise((resolve) => { end = () => { delete installs.claudeAgent; resolve(Response.json({ installs })); }; });
+  });
+  await act(async () => button("Cancel")!.click());
+  await tick();
+  await act(async () => end());
+  restore();
+  gitIsThere();
+  await press();
+  installs.claudeAgent = { status: "installed", lines: [] };
+  installed("claude");
+  await tick();
+  expect(row()!.textContent).toBe("ClaudeInstalled. Sign in to finish.Sign In");
+});
+
+it("drops Git's failure with the next install when the server no longer knows of one", async () => {
+  withGit({ status: "failed", lines: [] });
+  await render();
+  await press();
+  await tick();
+  installs = {};
+  await tick();
+  gitIsThere();
+  await press();
+  installs.claudeAgent = { status: "installed", lines: [] };
+  installed("claude");
+  await tick();
+  expect(row()!.textContent).toBe("ClaudeInstalled. Sign in to finish.Sign In");
+});
+
+it("keeps Git's failure when the answer to the next press was cut short", async () => {
+  withGit({ status: "failed", lines: [] });
+  await render();
+  await press();
+  installs.claudeAgent = { status: "failed", lines: [] };
+  await tick();
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") { installs.claudeAgent = { status: "installing", lines: [] }; return new Response('{"installs":{"clau'); }
+    return Response.json(url === "/api/instances" ? { instances } : { installs });
+  });
+  await press();
+  installs.claudeAgent = { status: "installed", lines: [] };
+  installed("claude");
+  await tick();
+  expect(row()!.textContent).toContain("Git wasn't installed. Claude works without it. Try Again");
+});

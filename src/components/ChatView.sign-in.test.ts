@@ -122,7 +122,8 @@ async function render(bot: Bot, instances: InstanceInfo[], request: typeof fetch
   });
   const ping = () => stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ kind: "ping", now: Date.now() }) }));
   const open = () => act(async () => stream.onopen!());
-  return { host, dispatch: store!.dispatch, show, ping, open };
+  const hear = (frame: object) => act(async () => stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) })));
+  return { host, dispatch: store!.dispatch, show, ping, open, hear };
 }
 
 const ready = { ...base, snapshot: main.snapshot };
@@ -150,6 +151,84 @@ const dismiss = async (host: HTMLElement) => act(async () => notice(host)!.query
 const writes = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method && init.method !== "GET");
 
 describe("actionable chat notices", () => {
+  it.each(["refused", "failed"])("keeps Sign In after one more line whose start was %s, also after another chat was open", async (start) => {
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (url === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {} });
+      if (url === "/api/instances") return Response.json({ instances: [base] });
+      if (init?.method === "POST" && url === "/api/bots/a/messages") return Response.json({ error: "This account is signed out. Sign in again, then send your message." }, { status: 409 });
+      if (url === "/api/threads/thread-a/messages?limit=200") return Response.json({ messages: bot.messages, hasMore: false });
+      return new Promise<Response>(() => {});
+    });
+    const { host, dispatch, show, hear } = await render(bot, [base], request);
+    await hear({ kind: "hello", resumed: false, cursor: "c1" });
+    expect(notice(host)?.querySelector("[data-sign-in]")).toBeTruthy();
+    if (start === "refused") await act(async () => dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, sendId: "more", text: "And this" }));
+    await hear({ kind: "turn.dispatch", threadId: bot.threadId, createdAt: new Date().toISOString() });
+    if (start === "failed") {
+      await show({ ...bot, busy: true, activity: "working" });
+      expect(notice(host)).toBeNull();
+      await show(bot);
+    }
+    expect(notice(host)?.querySelector("[data-sign-in]")).toBeTruthy();
+    await show(null);
+    await show(bot);
+    expect(notice(host)?.querySelector("[data-sign-in]")).toBeTruthy();
+  });
+
+  const FOLDER = { folder: "C:\\gone" };
+  const REFUSAL = { safetyRefusal: "Claude", engineId: "claude" } as const;
+  it.each([["a missing folder", FOLDER, "C:\\gone"], ["a safety refusal", REFUSAL, "Claude"]] as const)("offers Sign In below %s and keeps that line", async (_name, tool, words) => {
+    const current = failed(error("own", tool));
+    const { host, dispatch } = await render(current, [ready]);
+    const line = () => host.querySelector('[data-mid="own"]')?.textContent;
+    const before = line();
+    expect(before).toContain(words);
+    expect(notice(host)).toBeNull();
+    await act(async () => dispatch({ type: "instances", instances: [base] }));
+    expect(notice(host)?.querySelector("[data-sign-in]")).toBeTruthy();
+    expect(line()).toBe(before);
+    await dismiss(host);
+    expect(line()).toBe(before);
+  });
+
+  it("offers Sign In below a sign-in error of an account that was removed", async () => {
+    const { host } = await render(failed(error("gone", { signIn: true, accountId: "acct_gone" })), [base]);
+    expect(notice(host)?.querySelector("[data-sign-in]")).toBeTruthy();
+  });
+
+  it.each([["a missing folder", FOLDER], ["a safety refusal", REFUSAL]] as const)("moves to the account that is signed in below %s instead of asking for a sign-in", async (_name, tool) => {
+    const stopped: InstanceInfo = { ...base, accountOf: "claude", accountMain: true, accountState: "stopped" };
+    const other: InstanceInfo = { ...main, instanceId: "acct_b", accountMain: false };
+    const request = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/recover-account") ? Response.json({ switched: true }) : new Promise<Response>(() => {}));
+    const { host } = await render(failed(error("own", tool)), [stopped, other], request);
+    expect(notice(host)).toBeNull();
+    expect(writes().map(([url]) => url)).toEqual(["/api/bots/a/tasks/thread-a/claude/recover-account"]);
+  });
+
+  it.each([
+    ["Sign In", bot, base],
+    ["a used up plan", failed(error("limit", { engineId: "claude", usageLimit: { resetsAt: null } })), ready],
+  ] as const)("brings %s back after X when a line is sent and it is still true", async (_name, current, account) => {
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method === "POST" && url === "/api/bots/a/messages") return Response.json({ error: "This account is signed out. Sign in again, then send your message." }, { status: 409 });
+      if (url === "/api/threads/thread-a/messages?limit=200") return Response.json({ messages: current.messages, hasMore: false });
+      return new Promise<Response>(() => {});
+    });
+    const { host, show } = await render(current, [account], request);
+    await dismiss(host);
+    await show(null);
+    await show(current);
+    expect(notice(host)).toBeNull();
+    const box = host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "And this");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true })));
+    await vi.waitFor(() => expect(writes().map(([url]) => url)).toContain("/api/bots/a/messages"));
+    await vi.waitFor(() => expect(notice(host)).toBeTruthy());
+  });
+
   it.each([undefined, "acct_gemini"])("offers Sign In after an inconclusive Gemini error with a saved login (%s)", async accountId => {
     const current = failed(error("timeout", { signIn: true, accountId, engineId: agy.instanceId }));
     const login = { ...agy, instanceId: accountId ?? agy.instanceId, accountOf: agy.instanceId, snapshot: main.snapshot, accountMain: true };
@@ -221,6 +300,16 @@ describe("actionable chat notices", () => {
     await login("complete");
     expect(signIn()).toBeTruthy();
     expect(writes().map(([url]) => url)).toEqual(["/api/instances/muse/sign-in"]);
+  });
+
+  it("knows a new sign-in by its number when it never saw it run", async () => {
+    const complete = (loginGeneration: number): InstanceInfo => ({ ...muse, loginState: "complete", loginGeneration });
+    const { host, dispatch } = await render(museFailure("refused"), [complete(1)]);
+    await act(async () => dispatch({ type: "instances", instances: [complete(1)] }));
+    expect(notice(host)?.querySelector("[data-sign-in]")).toBeTruthy();
+    await act(async () => dispatch({ type: "instances", instances: [complete(2)] }));
+    expect(notice(host)).toBeNull();
+    expect(host.textContent).toContain("Muse is ready");
   });
 
   it("keeps a dismissed Muse refusal quiet through stale checks and resolves a signed-out to signed-in change", async () => {

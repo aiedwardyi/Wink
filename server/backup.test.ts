@@ -16,7 +16,7 @@ const copyPlan = vi.hoisted(() => ({
   blocked: null as string | null,
 }));
 const modes = vi.hoisted(() => new Map<string, number>());
-const saves = vi.hoisted(() => [] as Array<{ pauseMs?: number }>);
+const saves = vi.hoisted(() => [] as Array<{ minAgeMs?: number; pauseMs?: number }>);
 const rests = vi.hoisted(() => [] as unknown[]);
 
 vi.mock("node:timers/promises", async (importOriginal) => {
@@ -544,7 +544,7 @@ describe("keeping", () => {
 });
 
 describe("startBackups", () => {
-  it("waits a few minutes after start and for no turn running, then backs up daily and before an update", async () => {
+  it("waits a few minutes after start and for no turn running, then backs up", async () => {
     seed();
     const dataDir = DATA_DIR;
     const dir = join(temp(), "Wink Backups");
@@ -561,14 +561,36 @@ describe("startBackups", () => {
       busy = false;
       vi.advanceTimersByTime(60_000);
       await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining("backup: saved 3 chats and 1 bots")), { timeout: 15_000 });
-      vi.useRealTimers();
-      await backups.beforeUpdate();
-      // the daily save rests between chats, the one a person waits for does not
-      expect(saves.slice(-2).map(({ pauseMs }) => pauseMs)).toEqual([undefined, 0]);
-      expect(listBackups(dir)).toHaveLength(2);
       expect(latestBackup(dir)?.summary.bots).toBe(1);
     } finally {
       backups.stop();
+    }
+  });
+
+  it("backs up once a day while bots work around the clock, resting between chats", async () => {
+    seed();
+    const dir = join(temp(), "Wink Backups");
+    writeFileSync(join(DATA_DIR, "backup.json"), JSON.stringify({ dir }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    saves.length = 0;
+    const log = vi.fn();
+    const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [], idle: () => false, log });
+    const settled = () => vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), { timeout: 15_000 });
+    try {
+      vi.advanceTimersByTime(19 * 60_000);
+      expect(saves).toHaveLength(0);
+      vi.advanceTimersByTime(60_000);
+      expect(saves).toHaveLength(1);
+      await settled();
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("backup: saved 3 chats and 1 bots"));
+      vi.advanceTimersByTime(30 * 60_000);
+      expect(saves).toHaveLength(2);
+      await settled();
+      expect(saves.map(({ minAgeMs, pauseMs }) => [minAgeMs, pauseMs])).toEqual(Array(2).fill([24 * 60 * 60_000, undefined]));
+      expect(listBackups(dir)).toHaveLength(1);
+    } finally {
+      backups.stop();
+      vi.useRealTimers();
     }
   });
 
@@ -576,11 +598,12 @@ describe("startBackups", () => {
     seed();
     const sync = temp();
     writeFileSync(join(DATA_DIR, "backup.json"), JSON.stringify({ dir: join(sync, "Wink Backups") }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const log = vi.fn();
     const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [sync], idle: () => true, log });
     try {
-      await backups.beforeUpdate();
-      expect(log).toHaveBeenCalledWith(expect.stringMatching(/^backup: failed, .*sync folder.*Earlier backups are kept\.$/));
+      vi.advanceTimersByTime(5 * 60_000);
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringMatching(/^backup: failed, .*sync folder.*Earlier backups are kept\.$/)), { timeout: 15_000 });
     } finally {
       backups.stop();
     }

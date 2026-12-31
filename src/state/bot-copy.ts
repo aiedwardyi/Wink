@@ -45,6 +45,7 @@ const COPY = {
   unread: "of the moment",
   readAt: "of the moment",
   unreadFromId: "of the moment",
+  unreadAfterId: "of the moment",
   readThrough: "of the moment",
   earlierReplies: "of the moment",
   busy: "of the moment",
@@ -52,6 +53,7 @@ const COPY = {
   dispatchKey: "of the moment",
   activity: "of the moment",
   pendingModelSelection: "of the moment",
+  modelTaken: "of the moment",
   keepGoing: "of the moment",
 
   cwd: "its own folder",

@@ -1,5 +1,6 @@
 import { ProviderBrandMark } from "@/components/ProviderIcons";
-import { engineOffline, needsSignIn } from "@/components/EngineSetup";
+import { engineOffline } from "@/components/EngineSetup";
+import { needsSignIn } from "@/lib/accounts";
 import { pickerModels, pickerRows, selectPickerModel } from "@/lib/cross-model-picker";
 import { useI18n } from "@/lib/i18n";
 import { modelEffortLabel } from "@/lib/model-chip";

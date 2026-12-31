@@ -138,6 +138,15 @@ describe("chat scene host", () => {
     expect(host.running()).toBe(false);
   });
 
+  it.each([["#ffffff", false], ["#fff", false], ["#0b0e19", true], ["#000", true]])("tells light from dark in %s, also in the short form the build writes", (color, dark) => {
+    const look = document.body.appendChild(document.createElement("div"));
+    look.style.setProperty("--color-app", color);
+    let seen: boolean | undefined;
+    host = startScene(document.createElement("div"), { pauseOnBlur: false, create: (api) => ((seen = api.dark()), { frame: () => true, event: () => undefined, dispose: () => undefined }) }, root, look);
+    look.remove();
+    expect(seen).toBe(dark);
+  });
+
   it("draws nothing while its layer is scrolled out of view and picks up when it is back", () => {
     let seen: (entries: { isIntersecting: boolean }[]) => void = () => undefined;
     vi.stubGlobal("IntersectionObserver", class {

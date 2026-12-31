@@ -195,6 +195,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
       return {};
     },
     turnStartClaims: claims, preparingSends: new Map(),
+    broadcast: (frame: Record<string, unknown>) => frames.push(frame), wireBot: ({ id }: { id: string }) => ({ id }),
     takeStartingHold: () => () => {},
     queueMicrotask,
     continueQueuedDrainIfIdle,
@@ -460,6 +461,13 @@ describe("task resume during cancelled preparation", () => {
     await f.finishPreparation();
     expect(f.starts).toEqual([]);
     expect(f.routineRun.status).toBe("cancelled");
+  });
+
+  it("tells every client of a resumed turn before its start is over", async () => {
+    const f = rig();
+    await f.resume();
+    expect(f.frames.map(({ kind }) => kind).slice(0, 2)).toEqual(["bot", "bot"]);
+    expect(f.frames.at(-1)).toMatchObject({ kind: "task.resume", error: null });
   });
 
   it("coalesces double clicks to one resumed turn", async () => {

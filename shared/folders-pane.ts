@@ -7,6 +7,7 @@ export interface FolderEntry {
 }
 
 export interface FolderListing {
+  platform: string;
   entries: FolderEntry[];
   more: boolean;
   /** The Incoming Documents folder, while this bot has one and it is still there. */
@@ -19,6 +20,7 @@ export interface FolderFound extends FolderEntry {
 }
 
 export interface FolderSearch {
+  platform: string;
   results: FolderFound[];
   more: boolean;
 }
@@ -48,8 +50,8 @@ export interface CopyManifest {
 
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i;
 
-/** Windows rules for one file or folder name. */
-export function validName(name: string): boolean {
+export function validName(name: string, platform: string): boolean {
+  if (platform !== "win32") return name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\0") && name.length <= 255;
   return name.trim() !== "" && name.length <= 255 && !/[<>:"/\\|?*]/.test(name) && ![...name].some((char) => char.charCodeAt(0) < 32)
     && !/[. ]$/.test(name) && !RESERVED.test(name);
 }

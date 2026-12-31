@@ -67,6 +67,8 @@ type InternalRouteDeps = {
   /** Whether the turn running there may search the owner's chats. A job it hands another bot can do the same. */
   ownerSearch?: (botId: string, threadId: string) => boolean;
   visibleBots?: (source: CommsSource) => BotRecord[];
+  /** Whether this is one of the bot's own chats with its owner: no routine's, no joined group's. */
+  ownersChat?: (bot: BotRecord, threadId: string) => boolean;
   /** Whether people outside the team read what the turn running there says. */
   readByGuests?: (botId: string, threadId: string) => boolean;
   /** Forum privacy scope of the caller's turn (carried across immediate and queued peer requests). */
@@ -654,6 +656,10 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const source = deps.resolveCommsCaller?.(req.headers?.authorization);
       if (tokenMismatch(source, from.id, fromThreadId)) return json(res, 403, { error: "source thread does not belong to sender" });
       const picture = deps.captureRoomPicture?.(from, fromThreadId);
+      const turn = callersTurn(source, fromThreadId, from.id);
+      // whatever joined or woke the turn: only the owner reads this chat
+      const inOwnersChat = turn?.owner === "user" && !turn.unshared && !turn.limited && !owner.group && deps.ownersChat?.(from, fromThreadId)
+        && (source?.scope?.role ?? "owner") === "owner" && !source?.scope?.privateHelper && privatePeer(from.id, fromThreadId);
       const roots = [
         store.taskByThread(from.id, fromThreadId)?.cwd,
         owner.group ? store.groupTaskByThread(owner.group.id, fromThreadId)?.pinnedCwd : undefined,
@@ -663,7 +669,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       let saved: ReturnType<typeof importLocalImage>;
       try {
         // a shared group's guests would get the file too
-        saved = importLocalImage(String(body.path ?? ""), roots, !picture && callersTurn(source, fromThreadId, from.id)?.asOwner === true);
+        saved = importLocalImage(String(body.path ?? ""), roots, !picture && (turn?.asOwner === true || inOwnersChat === true));
       } catch (e) {
         return json(res, (e as { status?: number }).status ?? 400, { error: (e as Error).message });
       }

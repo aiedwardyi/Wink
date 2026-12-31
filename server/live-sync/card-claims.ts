@@ -1,6 +1,7 @@
 import { ANSWERED_IN_CHAT, isAskUserCard, shownAnswer } from "../../shared/open-question.ts";
 import { choiceLabel, settledAsk } from "../ask-user.ts";
 import { KeyedTurns } from "../send-idempotency.ts";
+import { answerLines } from "../open-cards.ts";
 import { queuedCardAnswer } from "../steer-queue.ts";
 import type { Message, Store } from "../store.ts";
 import type { LiveCardFrame } from "./protocol.ts";
@@ -20,6 +21,14 @@ const CLAIM_DEADLINE_MS = 75;
 
 export type CardClaims = ReturnType<typeof createCardClaims>;
 
+/** In a chat not loaded, whether every line behind a card's answer is still on the path; an edit can take one off it. */
+function answeredHere(store: Store, threadId: string, cardId: string, answeredBy?: string) {
+  const ids = answerLines(threadId, cardId).map((line) => line.id);
+  if (answeredBy) ids.push(answeredBy);
+  const shown = store.onActivePath(threadId, ids);
+  return ids.every((id) => shown.has(id));
+}
+
 // Only the option number crosses the feed. The losing window already has the question.
 function choiceFor(store: Store, threadId: string, cardId: string): Choice {
   const row = store.row(threadId, cardId);
@@ -28,9 +37,9 @@ function choiceFor(store: Store, threadId: string, cardId: string): Choice {
   if (card.dismissed) return "dismissed";
   const bot = store.botByThread(threadId);
   const held = bot && queuedCardAnswer(bot.id, threadId, cardId);
-  const answered = held?.answered ?? (store.loaded(threadId) || card.answered
+  const answered = held?.answered ?? (store.loaded(threadId) || (card.answered && !answeredHere(store, threadId, cardId, card.answeredBy))
     ? settledAsk(store.messagesFor(threadId), cardId, bot ? store.activePath(threadId) : undefined)?.message.card?.answered
-    : undefined);
+    : card.answered);
   if (!answered) return;
   return optionFor(card, answered);
 }
@@ -110,7 +119,7 @@ export function createCardClaims(store: Store, deviceId: () => string, connected
         // The linked row accepts the send before the engine finishes starting.
         unsubscribe = store.onChange(change => {
           if (change.type !== "message" || change.threadId !== threadId || change.message.answersCard !== cardId) return;
-          if (change.imported && !store.groupByThread(threadId) && !store.activePath(threadId).some(row => row.id === change.message.id)) return;
+          if (change.imported && !store.groupByThread(threadId) && !store.onActivePath(threadId, [change.message.id]).size) return;
           const accepted = change.imported ? shownAnswer(change.message) : answered ?? shownAnswer(change.message);
           claim.choice = optionFor(asked.card!, accepted);
           release();

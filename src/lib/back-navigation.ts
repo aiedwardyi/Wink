@@ -26,6 +26,7 @@ export class BackNavigation {
   private retreat = 0;
   private landing = 0;
   private leaving: (() => void) | null = null;
+  private change: (() => void) | null = null;
 
   constructor(private history: Pick<History, "go" | "pushState"> & { state?: unknown }, private note: (back?: string[]) => void = () => {}) {
     // a reload keeps our entries but not the layers they stood for
@@ -44,7 +45,7 @@ export class BackNavigation {
       return;
     }
     let common = 0;
-    while (common < this.layers.length && common < next.length && this.layers[common].key === next[common].key) common++;
+    while (!this.change && common < this.layers.length && common < next.length && this.layers[common].key === next[common].key) common++;
     this.layers.splice(0, common, ...next.slice(0, common));
     if (common < this.layers.length) {
       this.retreat = this.layers.length - common;
@@ -54,6 +55,8 @@ export class BackNavigation {
       this.history.go(-this.retreat);
       return;
     }
+    this.change?.();
+    this.change = null;
     for (const layer of next.slice(common)) {
       this.layers.push(layer);
       this.history.pushState({ orbitBack: layer.key, depth: this.layers.length }, "");
@@ -98,6 +101,12 @@ export class BackNavigation {
     // only a Back press lands here: the app's own rewinds are pending or leaving
     if (this.layers.length > depth) this.note(this.layers.slice(depth).map((layer) => layer.key));
     while (this.layers.length > depth) this.layers.pop()?.close();
+  }
+
+  /** Runs `change` on our first entry, then pushes the rest again: a pushed entry copies the address below it. */
+  onFirstEntry(change: () => void) {
+    this.change = change;
+    this.sync(this.pending ?? this.layers.slice());
   }
 
   /** Rewinds our pushed entries before `go`, so a page that replaces this one can't Back into them. */

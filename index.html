@@ -38,9 +38,27 @@
       // An iPhone zooms into every field under 16 px and stays there. This limit stops only that, two fingers still zoom.
       if (/iPhone|iPod/.test(navigator.userAgent)) document.querySelector('meta[name="viewport"]').content += ", maximum-scale=1";
     </script>
+    <style>
+      /* The desktop app's connecting page (electron/boot-page.mjs) goes on here until React draws. A browser never had it. */
+      #connecting { display: none; }
+      [data-desktop] #connecting { position: fixed; inset: 0; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--color-app); color: var(--color-ink-secondary); font-size: 15px; line-height: 1.5; -webkit-app-region: drag; }
+      [data-desktop="win32"] #connecting { padding-top: 32px; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="connecting"><svg width="20" height="20" viewBox="0 0 256 256" aria-hidden="true"><linearGradient id="t" x2="0" y2="1"><stop stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient><rect x="13.5" y="13.5" width="229" height="229" rx="52.5" fill="url(#t)" stroke="#323b5c" stroke-width="3"/><path d="M72 86L122 128L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><span>Connecting to Wink server…</span></div></div>
+    <script>
+      if (typeof ogb !== "undefined") {
+        document.documentElement.dataset.desktop = ogb.platform;
+        var locale;
+        try { locale = localStorage.getItem("omb-locale"); } catch (e) {}
+        locale = locale || ogb.getLocalePreference();
+        if (/^ko/i.test(locale === "system" ? ogb.getLocale() : locale)) {
+          document.documentElement.lang = "ko";
+          document.querySelector("#connecting span").textContent = "Wink 서버에 연결하는 중…";
+        }
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

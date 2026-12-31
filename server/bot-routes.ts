@@ -27,7 +27,7 @@ import { validateProjectNotes, type createProjectNotesCheck } from "./project-no
 import { requestError } from "./request-error.ts";
 import { sectionKey, type BotRecord, type Store } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
-import { timelinePicks } from "./timeline-picks.ts";
+import { readTimelinePicks } from "./timeline-picks.ts";
 import { botTries, chatProject } from "./tries.ts";
 import { isMemoryTopicName, listMemoryTopics, MEMORY_FILE_MAX_BYTES, readMemoryFile, readMemoryTopic, saveMemoryFile, workspaceDir } from "./workspace.ts";
 
@@ -374,6 +374,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
         patch.readAt = body.readAt;
         if (body.unread === true && typeof body.unreadFromId === "string") patch.unreadFromId = body.unreadFromId;
       }
+      if (body.unread === true && typeof body.unreadAfterId === "string") patch.unreadAfterId = body.unreadAfterId;
       if (body.leanStartup !== undefined) {
         if (typeof body.leanStartup !== "boolean") return json(res, 400, { error: "leanStartup must be true or false" });
         patch.leanStartup = body.leanStartup;
@@ -560,7 +561,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       }
       return json(res, 200, result);
     },
-    memoryTopic: async (res: ServerResponse, m: RegExpMatchArray) => {
+    memoryTopic: async (res: ServerResponse, m: RegExpMatchArray, newest = false) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       // Decode before validating: a UI-sent name arrives percent-encoded
@@ -583,8 +584,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (text === null && name === PICKS_FILE) return json(res, 200, { name, text: "", entries: [] });
       if (text === null) return json(res, 404, { error: "no such topic file" });
       if (name !== PICKS_FILE) return json(res, 200, { name, text });
-      const entries = timelinePicks(timelineEntries(parseTimeline(text).entries), bot, store);
-      return json(res, 200, { name, text, entries });
+      return json(res, 200, { name, ...!newest && { text }, ...await readTimelinePicks(timelineEntries(parseTimeline(text).entries), bot, store, newest) });
     },
     /** The Timeline's Tries lane: the bot's kept tries, and the project the open chat's tries are saved under. Reads only. */
     tries: async (res: ServerResponse, m: RegExpMatchArray, chat: string | null) => {

@@ -9,7 +9,7 @@ import { answersQuestion, isAskUserCard } from "../shared/open-question.ts";
 import { isConflictNotice, NOTICE_NAMES } from "../shared/sync-notice.ts";
 import { picturePages, sentFileIds } from "./cold-thread.ts";
 import { unreadMail } from "./mail-index.ts";
-import { afterMessageCommit, lastMessageAt, messageDatabase, readMessage, threadVersion, withLogKept, withMessageTransaction } from "./message-db.ts";
+import { afterMessageCommit, lastMessageAt, messageDatabase, onlySyncBeside, readMessage, threadVersion, withLogKept, withMessageTransaction } from "./message-db.ts";
 import { owedNotes } from "./pane-wake.ts";
 import { soonAfterWake, wakeClock } from "./pc-wake.ts";
 import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures, publishUnsyncedPictures, republishPictures } from "./picture-sync.ts";
@@ -143,6 +143,7 @@ export function createThreadSyncV2Store(app: SyncStoreHost, enabled = true) {
     throw new Error(`chat sync v2: another Wink server holds the sync lock in ${host.dataDir}`, { cause: error });
   }
   const options: SyncOptions = { dataDir: host.dataDir, deviceId: host.deviceId, folder: join(host.dataDir, "sync-v2-staging"), staged: true };
+  onlySyncBeside(options.staged === true);
   const engine = createSyncEngine(options);
   const writer = String(withMessageTransaction((db) => db.prepare("SELECT writer FROM sync_v2_identity WHERE id = 1").get()!.writer));
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2141,6 +2142,7 @@ export function createThreadSyncV2Store(app: SyncStoreHost, enabled = true) {
       await Promise.all(lanes.values());
       await history?.close();
       await worker?.close();
+      onlySyncBeside(false);
       ownership.close();
     },
   };

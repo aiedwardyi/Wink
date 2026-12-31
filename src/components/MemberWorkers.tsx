@@ -12,7 +12,7 @@ export interface MemberWorkersData {
   runs: readonly ShownRun[];
   livePanes: Set<string> | null;
   helpers: readonly GroupJob[];
-  onOpenTerminalPane?: (sessionId: string) => void;
+  onOpenTerminalPane?: (sessionId: string, workerOnly?: boolean) => void;
 }
 
 export type MemberWorkerItem = { kind: "helper"; job: GroupJob } | { kind: "run"; shown: ShownRun };
@@ -60,7 +60,7 @@ export function MemberWorkerRows({
   items: readonly MemberWorkerItem[] | undefined;
   stray?: boolean;
   livePanes: Set<string> | null;
-  onOpenTerminalPane?: (sessionId: string) => void;
+  onOpenTerminalPane?: (sessionId: string, workerOnly?: boolean) => void;
   onClose?: () => void;
 }) {
   const { t } = useI18n();
@@ -112,7 +112,7 @@ export function MemberWorkerRows({
               <button
                 type="button"
                 onClick={() => {
-                  onOpenTerminalPane(sessionId);
+                  onOpenTerminalPane(sessionId, true);
                   onClose?.();
                 }}
                 className={cn("flex min-h-[32px] w-full items-center gap-2 py-1 text-left text-[12.5px] hover:bg-raised/50", indent)}

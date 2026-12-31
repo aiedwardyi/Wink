@@ -100,7 +100,8 @@ interface LoginJob {
 export class EngineLogin {
   private jobs = new Map<string, LoginJob>();
   private scopes = new Map<string, LoginJob>();
-  private nextGeneration = 0;
+  // From the clock: a window still open after a restart never takes a new try for its old one.
+  private nextGeneration = Date.now();
   private disposed = false;
   private timeoutMs: number;
   private captureMs: number;

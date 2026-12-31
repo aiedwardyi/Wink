@@ -65,7 +65,7 @@ describe("picture sync", () => {
       activeLeafId: "m2",
       messages: [
         { id: "m1", role: "bot", kind: "screen", image: shown, shown: true, text: "Mockup", at: 1_700_000_000_000, parentId: null },
-        { id: "m2", role: "user", kind: "text", text: `see\n\n<attached-image path="${attachedPath}" />`, at: 1_700_000_000_000, parentId: "m1" },
+        { id: "m2", role: "user", kind: "text", text: `see\n\n<attached-image path="${attachedPath}" name="shop.png" />`, at: 1_700_000_000_000, parentId: "m1" },
       ],
     });
     const host = hostFor(dataDir, folder, threads);

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type Server, type ServerResponse } from "node:http";
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,6 +11,11 @@ import { createMapPane, type MapPaneRecord } from "./map-pane.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { watchMapPanes } from "./map-events.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, watch: vi.fn(fs.watch) };
+});
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -214,8 +219,9 @@ it("walks a folder without Git for its file names, skipping dependencies and cap
   const abort = new AbortController();
   const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
   let text = "";
-  while (!text.includes("SCRIPT")) text += new TextDecoder().decode((await reader.read()).value);
-  expect(JSON.parse(text.slice(6, text.indexOf("\n\n"))).workers[0]).toMatchObject({ git: false, files: [] });
+  const whole = () => text.split("\n\n").slice(0, -1).map((event) => JSON.parse(event.slice(6))).find((data) => !data.reading);
+  while (!whole()) text += new TextDecoder().decode((await reader.read()).value);
+  expect(whole().workers[0]).toMatchObject({ git: false, files: [] });
   const listed = await fetch(`${url}/repo?worker=pane-a`).then(res => res.json());
   abort.abort();
   expect(listed).toEqual({ name: expect.stringMatching(/^wink-map-plain-/), paths: ["a.txt", "b.txt", "notes/c.md"] });
@@ -346,7 +352,7 @@ it("does no work before opening, refreshes from real edit events, and stops on c
   againAbort.abort();
 });
 
-it("opens with every live worker in its first snapshot instead of adding them one by one", async () => {
+it("names every live worker in its first snapshot and has them all read in its last", async () => {
   const workers = ["pane-a", "pane-b", "pane-c"].map(sessionId => {
     const { root } = repo();
     writeFileSync(join(root, "file.ts"), `const ${sessionId.slice(-1)} = 2;\n`);
@@ -361,13 +367,86 @@ it("opens with every live worker in its first snapshot instead of adding them on
   const abort = new AbortController();
   const reader = (await fetch(`http://127.0.0.1:${await listenLocal(server)}/live`, { signal: abort.signal })).body!.getReader();
   let text = "";
-  while (!text.includes("\n\n")) text += new TextDecoder().decode((await reader.read()).value);
+  const seen = (): MapSnapshot[] => text.split("\n\n").slice(0, -1).map(line => JSON.parse(line.slice(6)));
+  while (!seen().length || seen().at(-1)!.reading) text += new TextDecoder().decode((await reader.read()).value);
   abort.abort();
-  const first: MapSnapshot = JSON.parse(text.slice(6, text.indexOf("\n\n")));
-  expect(first.workers.map(worker => [worker.nick, worker.files.length])).toEqual([["PANE-A", 1], ["PANE-B", 1], ["PANE-C", 1]]);
+  expect(seen()[0]!.workers.map(worker => [worker.nick, worker.reading])).toEqual([["PANE-A", true], ["PANE-B", true], ["PANE-C", true]]);
+  expect(seen().at(-1)!.workers.map(worker => [worker.nick, worker.files.length, worker.reading])).toEqual([["PANE-A", 1, undefined], ["PANE-B", 1, undefined], ["PANE-C", 1, undefined]]);
 });
 
-async function open(workers: MapPaneRecord[], flows?: string, folder?: string, shared?: ReturnType<typeof createMapPane>) {
+it("names the helpers while the bot's own chat is still read, then brings its row in whole", async () => {
+  const { root, base } = repo(), mine = repo();
+  writeFileSync(join(mine.root, "file.ts"), "const own = 2;\n");
+  let chat!: (rows: MapPaneRecord[]) => void;
+  const own = new Promise<MapPaneRecord[]>(resolve => { chat = resolve; });
+  const map = await open([], undefined, undefined, createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }], own: () => own, subscribe: () => () => {} }), true);
+  const rows = ({ workers }: MapSnapshot) => workers.map(worker => [worker.nick, worker.reading, worker.files.length]);
+  expect(rows(await map.until(() => true))).toEqual([["ALPHA", true, 0]]);
+  expect(rows(await map.until(() => true))).toEqual([["ALPHA", undefined, 0]]);
+  chat([{ sessionId: "self-a", cwd: mine.root, label: "Teacher", self: ["file.ts"] }]);
+  expect(rows(await map.until(data => !data.reading))).toEqual([["ALPHA", undefined, 0], ["Teacher", undefined, 1]]);
+  expect(map.seen.flatMap(rows)).not.toContainEqual(["Teacher", true, 0]);
+  map.close();
+});
+
+it("serves a file of the bot's own row to a file tab also while that row is read again", async () => {
+  const { root, base } = repo(), mine = repo();
+  writeFileSync(join(mine.root, "file.ts"), "const own = 2;\n");
+  let self = ["file.ts"];
+  let read = Promise.resolve();
+  let finish!: () => void;
+  const feature = createMapPane({
+    panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }],
+    own: async () => [{ sessionId: "self-a", cwd: mine.root, label: "Teacher", self }],
+    reason: () => read.then(() => undefined),
+    subscribe: () => () => {},
+  });
+  const first = await open([], undefined, undefined, feature, true);
+  await first.until(data => !data.reading);
+  first.close();
+  self = ["file.ts", "other.ts"];
+  read = new Promise(resolve => { finish = resolve; });
+  const again = await open([], undefined, undefined, feature, true);
+  expect((await again.until(() => true)).reading).toBe(true);
+  expect((await fetch(`${again.url}/raw?worker=self-a&path=file.ts`)).status).toBe(200);
+  finish();
+  expect((await again.until(data => !data.reading)).workers.map(({ nick }) => nick)).toEqual(["ALPHA", "Teacher"]);
+  again.close();
+});
+
+it("compares line ranges on the first helper's launch commit, also when only git could tell it", async () => {
+  const { root, git, base } = repo();
+  const work = join(mkdtempSync(join(tmpdir(), "wink-map-work-")), "work");
+  roots.push(join(work, ".."));
+  git("worktree", "add", "-q", "-b", "work", work);
+  writeFileSync(join(work, "file.ts"), "// moved\nconst before = 1;\n");
+  git("-C", work, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "move");
+  const launch = git("-C", work, "rev-parse", "HEAD");
+  writeFileSync(join(work, "file.ts"), "// moved\nconst before = 2;\n");
+  for (const first of [{ baseHead: base }, {}]) {
+    const map = await open([{ sessionId: "pane-a", cwd: root, label: "FIRST", ...first }, { sessionId: "pane-b", cwd: work, label: "MOVED", baseHead: launch }]);
+    expect((await map.until(() => true)).workers[1]!.files[0]!.ranges).toEqual([[1, 1]]);
+    map.close();
+  }
+});
+
+it("drops a helper that closes without reading the others again", async () => {
+  const { root, git, base } = repo();
+  const work = join(mkdtempSync(join(tmpdir(), "wink-map-work-")), "work");
+  roots.push(join(work, ".."));
+  git("worktree", "add", "-q", "-b", "work", work);
+  git("-C", work, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "launch");
+  writeFileSync(join(work, "file.ts"), "const before = 2;\n");
+  const workers = [{ sessionId: "pane-a", cwd: root, label: "FIRST", baseHead: base }, { sessionId: "pane-b", cwd: work, label: "SECOND", baseHead: git("-C", work, "rev-parse", "HEAD") }];
+  const map = await open(workers);
+  const { revision } = (await map.until(() => true)).workers[1]!;
+  workers.shift();
+  map.chat();
+  expect((await map.until(data => data.workers.length === 1)).workers[0]!.revision).toBe(revision);
+  map.close();
+});
+
+async function open(workers: MapPaneRecord[], flows?: string, folder?: string, shared?: ReturnType<typeof createMapPane>, unread = false) {
   let listener = () => {};
   const feature = shared ?? createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined });
   const server = createServer((req, res) => {
@@ -387,6 +466,7 @@ async function open(workers: MapPaneRecord[], flows?: string, folder?: string, s
       if (end >= 0) {
         const data: MapSnapshot = JSON.parse(buffered.slice(6, end));
         buffered = buffered.slice(end + 2);
+        if (data.reading && !unread) continue;
         seen.push(data);
         if (check(data)) return data;
       } else {
@@ -420,12 +500,12 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
     const abort = new AbortController();
     const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
     let buffered = "";
-    const next = async (): Promise<MapSnapshot> => {
+    const next = async (whole = true): Promise<MapSnapshot> => {
       while (!buffered.includes("\n\n")) buffered += new TextDecoder().decode((await reader.read()).value);
       const end = buffered.indexOf("\n\n");
       const data = JSON.parse(buffered.slice(6, end));
       buffered = buffered.slice(end + 2);
-      return data;
+      return whole && data.reading ? next() : data;
     };
     return { next, close: () => abort.abort() };
   };
@@ -442,14 +522,79 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   writeFileSync(join(root, "added.ts"), "const added = 1;\n");
   writeFileSync(join(folder, "b.txt"), "x\n");
   const again = await live();
-  expect(paths(await again.next())).toEqual(["file.ts"]);
+  const last = await again.next(false);
+  expect([paths(last), last.reading]).toEqual([["file.ts"], undefined]);
   expect(await listed()).toMatchObject({ paths: ["file.ts"] });
   expect(await listed("pane-b")).toMatchObject({ paths: ["a.txt", "b.txt"] });
   expect((await fetch(`${url}/file?worker=pane-a&path=file.ts`)).status).toBe(200);
-  expect(paths(await again.next())).toEqual(["file.ts", "added.ts"]);
+  let fresh = paths(await again.next());
+  while (fresh.length < 2) fresh = paths(await again.next());
+  expect(fresh).toEqual(["file.ts", "added.ts"]);
   await vi.waitFor(async () => expect(await listed()).toMatchObject({ paths: ["added.ts", "file.ts"] }));
   again.close();
 });
+
+it.each([0, 1, 2])("keeps helper %i, who wrote last, on top when files are only read, and a real change on top at once", async (writer) => {
+  const { watch: real } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const named = new Map<string, (event: "change", name: string) => void>();
+  // Windows names a file last read over an hour ago when git reads it. Last access can be off on a PC, so the event is sent here.
+  vi.mocked(watch).mockImplementation(((root: string, options: object, listener: (event: string, name: string | null) => void) => {
+    const watcher = real(root, options, listener);
+    named.set(realpathSync.native(root), listener);
+    listener("change", "file.ts");
+    return watcher;
+  }) as typeof watch);
+  const hour = 3_600_000;
+  const now = Math.floor(Date.now() / 1_000) * 1_000 + 123;
+  const wrote = (i: number) => new Date(now - (i === writer ? 2 : 3 + i) * hour);
+  const crew = [0, 1, 2].map((i) => {
+    const { root, base } = repo();
+    for (const file of ["file.ts", "other.ts"]) { writeFileSync(join(root, file), "const after = 2;\n"); utimesSync(join(root, file), new Date(now - 2 * hour), wrote(i)); }
+    return { sessionId: `pane-${i}`, cwd: root, label: `H${i}`, baseHead: base };
+  });
+  const top = ({ workers }: MapSnapshot) => workers.reduce((last, worker) => worker.editedAt > last.editedAt ? worker : last).nick;
+  const reread = (since: MapSnapshot, ids: number[]) => (data: MapSnapshot) => ids.every((i) => data.workers[i]!.revision !== since.workers[i]!.revision);
+  try {
+    const map = await open(crew);
+    const first = await map.until(() => true);
+    expect(top(first)).toBe(`H${writer}`);
+    for (const { cwd } of crew) named.get(realpathSync.native(cwd))!("change", "other.ts");
+    expect(top(await map.until(reread(first, [0, 1, 2])))).toBe(`H${writer}`);
+    const [next, after] = [(writer + 1) % 3, (writer + 2) % 3];
+    writeFileSync(join(crew[next]!.cwd, "new.ts"), "x\n");
+    await map.until((data) => top(data) === `H${next}`);
+    writeFileSync(join(crew[after]!.cwd, "file.ts"), "const back = 3;\n");
+    utimesSync(join(crew[after]!.cwd, "file.ts"), wrote(after), wrote(after));
+    const back = await map.until((data) => top(data) === `H${after}`);
+    named.get(realpathSync.native(crew[after]!.cwd))!("change", "other.ts");
+    expect(top(await map.until(reread(back, [after])))).toBe(`H${after}`);
+    rmSync(join(crew[writer]!.cwd, "file.ts"));
+    await map.until((data) => top(data) === `H${writer}`);
+    map.close();
+  } finally { vi.mocked(watch).mockReset(); }
+}, 20_000);
+
+it("reads every helper once before it reads one again that was named meanwhile", async () => {
+  const { watch: real } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  vi.mocked(watch).mockImplementation(((root: string, options: object, listener: (event: string, name: string | null) => void) => {
+    const watcher = real(root, options, listener);
+    listener("change", "file.ts");
+    return watcher;
+  }) as typeof watch);
+  try {
+    const crew = Array.from({ length: 6 }, (_, i) => {
+      const { root, base } = repo();
+      writeFileSync(join(root, "file.ts"), "const after = 2;\n");
+      return { sessionId: `pane-${i}`, cwd: root, label: `H${i}`, baseHead: base };
+    });
+    const map = await open(crew, undefined, undefined, undefined, true);
+    const whole = await map.until((data) => !data.reading);
+    const reads = crew.map((_, i) => new Set(map.seen.map(({ workers }) => workers[i]!.revision).filter(Boolean)).size);
+    expect(reads).toEqual(crew.map(() => 1));
+    await map.until(({ workers }) => workers.every((worker, i) => worker.revision !== whole.workers[i]!.revision));
+    map.close();
+  } finally { vi.mocked(watch).mockReset(); }
+}, 20_000);
 
 it("stamps a rewrite that keeps a file's line counts and edit time anew, also while Code is closed, and leaves the other files' stamps", async () => {
   const { root, base } = repo();
@@ -702,23 +847,23 @@ it("reads a folder that became a repo while Map was closed as git when Map opens
   });
   servers.push(server);
   const url = `http://127.0.0.1:${await listenLocal(server)}`;
-  // A reopen first replays the last snapshot, then sends its own read.
-  const open = async (frames: number) => {
+  const open = async (git: boolean) => {
     const abort = new AbortController();
     const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
     let buffered = "";
-    while (buffered.split("\n\n").length <= frames) {
+    const last = (): MapSnapshot | undefined => buffered.split("\n\n").slice(0, -1).map(line => JSON.parse(line.slice(6))).at(-1);
+    while (!last() || last()!.reading || last()!.workers[0]!.git !== git) {
       const { value, done } = await reader.read();
       if (done) throw new Error("Map stream ended");
       buffered += new TextDecoder().decode(value);
     }
     abort.abort();
-    return (JSON.parse(buffered.split("\n\n")[frames - 1]!.slice(6)) as MapSnapshot).workers[0];
+    return last()!.workers[0];
   };
-  expect((await open(1)).git).toBe(false);
+  expect((await open(false)).git).toBe(false);
   git("init", "-q");
   git("commit", "-q", "--allow-empty", "-m", "empty");
-  expect(await open(2)).toMatchObject({ git: true, files: [{ path: "a.md" }] });
+  expect(await open(true)).toMatchObject({ git: true, files: [{ path: "a.md" }] });
 });
 
 it("subscribes to authorized lifecycle events and disconnects when Map closes", async () => {

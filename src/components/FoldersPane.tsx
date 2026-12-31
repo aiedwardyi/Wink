@@ -584,7 +584,7 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
         </div>,
         document.body,
       )}
-      {edit && <EditDialog key={`${edit.kind}:${edit.path}`} edit={edit} botId={botId} botName={botName} names={names} onDone={show} onCancel={() => setEdit(null)} />}
+      {edit && <EditDialog key={`${edit.kind}:${edit.path}`} edit={edit} botId={botId} botName={botName} platform={searched?.hits?.shown.platform ?? listing?.platform} names={names} onDone={show} onCancel={() => setEdit(null)} />}
       {drop && <CopySheet drop={drop} botId={botId} botName={botName} names={names} onDone={(path) => show(path, "folders.copied")} onCancel={() => setDrop(null)} />}
       {binOpen && <BinDialog botId={botId} botName={botName} onRestored={(path) => show(path, "folders.restored")} onCancel={() => setBinOpen(false)} />}
     </section>

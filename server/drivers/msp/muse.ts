@@ -64,14 +64,22 @@ function parseMuseText(stdout: string): string {
   return text;
 }
 
+const museVersion = (version: string | null) => /(\d+)\.(\d+)\.(\d+)/.exec(version ?? "")?.slice(1).map(Number) ?? [];
+
 /** From 1.4.15 Muse starts no session MCP server, Wink's tools included, in an untrusted workspace.
  * Muse's goal and verify judges re-read the chat after every turn. An unknown -c key refuses the run and `wsl` hands argv to a shell, so only native 1.4.15+ gets the -c switch.
  * Contributor mode from the user's settings is host-wide and asks for `<model>-contributor`, which only Spark has. */
 export function museServeArgs(version: string | null, wsl: boolean, _model?: string | null): string[] {
-  const [major = 0, minor = 0, patch = 0] = /(\d+)\.(\d+)\.(\d+)/.exec(version ?? "")?.slice(1).map(Number) ?? [];
+  const [major = 0, minor = 0, patch = 0] = museVersion(version);
   const recent = major > 1 || (major === 1 && (minor > 4 || (minor === 4 && patch >= 15)));
   const args = !recent ? [] : wsl ? ["--trust-workspace"] : ["--trust-workspace", "-c", "run.reminder_roster.agents=[]"];
   return [...args, "--contributor-mode", "off"];
+}
+
+/** Muse's Windows sandbox runs nothing until an administrator sets it up. 1.5.5 is the first build checked for the option and the asking profile. */
+export function museNoSandbox(version: string | null, wsl: boolean): boolean {
+  const [major = 0, minor = 0, patch = 0] = museVersion(version);
+  return process.platform === "win32" && !wsl && (major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 5))));
 }
 
 const MUSE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+-R[0-9]+(\.[0-9]+)?$/;
@@ -258,6 +266,7 @@ export const MspMuseAgentDriver = createMspDriver({
   wslProbeWrapper: museWslFallbackCli,
   wslResolveCli: resolveWslMuseCli,
   serveArgs: museServeArgs,
+  noSandbox: museNoSandbox,
   directHost: museDirectHost,
   text: withQuickHost(({ cli, env, version }) => createCliText({
     version,

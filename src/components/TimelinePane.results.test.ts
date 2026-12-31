@@ -135,7 +135,7 @@ describe("Timeline results", () => {
 
   it("ties each result to its own pick and leaves an empty pick alone", async () => {
     await open();
-    expect(urls).toEqual(["GET /api/bots/bot-1/memory/topics/decisions.md"]);
+    expect(urls).toEqual(["GET /api/bots/bot-1/memory/topics/decisions.md?newest"]);
     expect(text(".timeline-lane-head .timeline-lane-title")).toEqual(["Picks 5", "Expected vs actual 4"]);
     expect(all("[data-ink=result]")).toHaveLength(4);
     expect(card(picks[0]!.id)?.querySelector("q")?.textContent).toBe("I got lost");

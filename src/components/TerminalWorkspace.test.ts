@@ -66,7 +66,8 @@ const terminal = vi.hoisted(() => {
     hasSelection: vi.fn(() => false),
     getSelection: vi.fn(() => ""),
     clearSelection: vi.fn(),
-    paste: vi.fn(),
+    input: vi.fn(),
+    modes: { bracketedPasteMode: false },
     onData: vi.fn((cb: (data: string) => void) => {
       onDataCb = cb;
       return { dispose: vi.fn() };
@@ -309,11 +310,7 @@ it("forwards Enter to the PTY after a full-screen turn settles", async () => {
     receive({ id: "session-tui", data: "\x1b[?2026h\x1b[5;1Hdone\x1b[?2026l", seq: 2 });
   });
   expect(terminal.options.disableStdin).toBe(false);
-  const pane = host.querySelector<HTMLElement>("[data-orbit-terminal]");
-  if (!pane) throw new Error("terminal pane did not render");
-  await act(async () => {
-    pane.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
+  await act(async () => { terminal.__emitData("\r"); });
   expect(write).toHaveBeenCalledWith("session-tui", "\r");
   await act(async () => { terminal.__emitData("second\r"); });
   expect(write).toHaveBeenCalledWith("session-tui", "second\r");
@@ -1162,28 +1159,6 @@ it("preserves exit received during a rejected restart attempt", async () => {
   expect(write).not.toHaveBeenCalled();
 });
 
-it("does not submit Enter while IME composition is active", async () => {
-  const write = vi.fn(async () => {});
-  const open = vi.fn(async () => ({ id: "session-ime", cwd: "C:\\work", shell: "pwsh.exe", output: "", seq: 0, exitCode: null }));
-  const bridge: TerminalBridge = { appearance: vi.fn(async () => null), open, write, resize: vi.fn(async () => {}), onData: () => vi.fn(), onExit: () => vi.fn() };
-  const bot = mountBridge(bridge, { id: "bot-ime", name: "IME", cwd: "C:\\work" });
-  await act(async () => root.render(createElement(TerminalWorkspace, { bot, visible: true, focusBlocked: false, onClose: vi.fn() })));
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  const pane = host.querySelector<HTMLElement>("[data-orbit-terminal]");
-  if (!pane) throw new Error("terminal pane did not render");
-  const composingEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-  Object.defineProperties(composingEnter, { keyCode: { value: 229 }, which: { value: 229 } });
-  await act(async () => { pane.dispatchEvent(composingEnter); });
-  expect(write).not.toHaveBeenCalled();
-  await act(async () => { pane.dispatchEvent(new Event("compositionstart", { bubbles: true })); });
-  const afterStart = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-  await act(async () => { pane.dispatchEvent(afterStart); });
-  expect(write).not.toHaveBeenCalled();
-  await act(async () => { pane.dispatchEvent(new Event("compositionend", { bubbles: true })); });
-  await act(async () => { pane.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  expect(write).toHaveBeenCalledWith("session-ime", "\r");
-});
-
 function copyKeyEvent(type: string, init: { key?: string; ctrlKey?: boolean; shiftKey?: boolean; keyCode?: number }) {
   const { keyCode, ...rest } = init;
   const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...rest });
@@ -1227,6 +1202,44 @@ async function mountLiveSession(sessionId: string, botId: string, write: Termina
   expect(terminal.attachCustomKeyEventHandler).toHaveBeenCalled();
 }
 
+it.each([["MacIntel", true], ["Win32", false], ["Linux x86_64", false]] as const)("leaves Ctrl+C and Ctrl+V to the shell only on a Mac (%s)", async (platform, shell) => {
+  const system = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  const writeText = vi.fn(async () => {});
+  const restore = stubClipboard(async () => "", writeText);
+  try {
+    await mountLiveSession("session-keys", "bot-keys", vi.fn(async () => {}));
+    terminal.hasSelection.mockReturnValue(true);
+    terminal.getSelection.mockReturnValue("selected");
+    for (const key of ["c", "v"]) {
+      expect.soft(await act(async () => terminal.__emitKey(copyKeyEvent("keydown", { key, ctrlKey: true })))).toBe(shell);
+      expect(terminal.__emitKey(new KeyboardEvent("keydown", { key, metaKey: true }))).toBe(true);
+    }
+    expect(writeText).toHaveBeenCalledTimes(shell ? 0 : 1);
+    expect(terminal.clearSelection).toHaveBeenCalledTimes(shell ? 0 : 1);
+  } finally {
+    restore();
+    system.mockRestore();
+  }
+});
+
+it.each([
+  { key: "[", code: "KeyF", ctrlKey: true, altKey: true },
+  { key: "φ", code: "KeyF", ctrlKey: true, altKey: true },
+  { key: "ƒ", code: "KeyF", metaKey: true, altKey: true },
+])("keeps a typed $key in the docked shell", async (key) => {
+  await mountLiveSession(`session-alt-${key.key}`, `bot-alt-${key.key}`, vi.fn(async () => {}));
+  host.setAttribute("data-side", "");
+  expect(await act(async () => terminal.__emitKey(copyKeyEvent("keydown", { ...key, keyCode: 70 })))).toBe(true);
+  const reached = vi.fn();
+  window.addEventListener("keydown", reached);
+  try {
+    await act(async () => host.querySelector("[data-orbit-terminal]")!.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true })));
+    expect(reached).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", reached);
+  }
+});
+
 it("copies the selection on Ctrl+C and sends nothing to the PTY", async () => {
   const write = vi.fn(async () => {});
   await mountLiveSession("session-copy", "bot-copy", write);
@@ -1246,14 +1259,19 @@ it("copies the selection on Ctrl+C and sends nothing to the PTY", async () => {
   }
 });
 
-it.each([[true, false], [false, true]])("keeps Ctrl+F from the shell with docked=%s", async (docked, handled) => {
+it.each([
+  [true, { key: "f", ctrlKey: true }],
+  [false, { key: "f", ctrlKey: true }],
+  [true, { key: "ㄹ", code: "KeyF", metaKey: true }],
+  [false, { key: "ㄹ", code: "KeyF", metaKey: true }],
+] as const)("passes Find to the chat only when docked=%s for %o", async (docked, key) => {
   await mountLiveSession(`session-find-${docked}`, `bot-find-${docked}`, vi.fn(async () => {}));
   if (docked) host.setAttribute("data-side", "");
-  expect(await act(async () => terminal.__emitKey(copyKeyEvent("keydown", { key: "f", ctrlKey: true, keyCode: 70 })))).toBe(handled);
+  expect(await act(async () => terminal.__emitKey(copyKeyEvent("keydown", { ...key, keyCode: 70 })))).toBe(!docked);
   const reached = vi.fn();
   window.addEventListener("keydown", reached);
   try {
-    await act(async () => host.querySelector("[data-orbit-terminal]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true })));
+    await act(async () => host.querySelector("[data-orbit-terminal]")!.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true })));
     expect(reached).toHaveBeenCalledTimes(docked ? 1 : 0);
   } finally {
     window.removeEventListener("keydown", reached);
@@ -1287,7 +1305,7 @@ it("copies on Ctrl+Shift+C and leaves Ctrl+Shift+V to native paste", async () =>
     const pasteHandled = await act(async () => terminal.__emitKey(copyKeyEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true, keyCode: 86 })));
     expect(pasteHandled).toBe(false);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(terminal.paste).not.toHaveBeenCalled();
+    expect(terminal.input).not.toHaveBeenCalled();
     expect(readText).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   } finally {
@@ -1311,7 +1329,7 @@ it("keeps Enter behind a pending Shift+Insert", async () => {
   let finish!: (text: string) => void;
   const pending = new Promise<string>(resolve => { finish = resolve; });
   const restore = stubClipboard(() => pending, async () => {});
-  terminal.paste.mockImplementationOnce((text: string) => terminal.__emitData(text));
+  terminal.input.mockImplementationOnce((text: string) => terminal.__emitData(text));
   try {
     await act(async () => {
       terminal.__emitKey(copyKeyEvent("keydown", { key: "Insert", shiftKey: true, keyCode: 45 }));
@@ -1321,7 +1339,7 @@ it("keeps Enter behind a pending Shift+Insert", async () => {
     await act(async () => finish("draft"));
     expect(write.mock.calls.map(([, text]) => text)).toEqual(["draft", "\r"]);
   } finally {
-    terminal.paste.mockReset();
+    terminal.input.mockReset();
     restore();
   }
 });
@@ -1338,7 +1356,7 @@ it("leaves Ctrl+V to native paste and pastes once on Shift+Insert", async () => 
     const ctrlHandled = await act(async () => terminal.__emitKey(copyKeyEvent("keydown", { key: "v", ctrlKey: true, keyCode: 86 })));
     expect(ctrlHandled).toBe(false);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(terminal.paste).not.toHaveBeenCalled();
+    expect(terminal.input).not.toHaveBeenCalled();
     expect(readText).not.toHaveBeenCalled();
     readText.mockResolvedValue("inserted");
     const insertEvent = copyKeyEvent("keydown", { key: "Insert", shiftKey: true, keyCode: 45 });
@@ -1347,10 +1365,23 @@ it("leaves Ctrl+V to native paste and pastes once on Shift+Insert", async () => 
     expect(insertHandled).toBe(false);
     expect(preventDefault).toHaveBeenCalled();
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(terminal.paste).toHaveBeenCalledTimes(1);
-    expect(terminal.paste).toHaveBeenCalledWith("inserted");
+    expect(terminal.input).toHaveBeenCalledTimes(1);
+    expect(terminal.input).toHaveBeenCalledWith("inserted");
     expect(write).not.toHaveBeenCalled();
   } finally {
+    restore();
+  }
+});
+
+it("frames a Shift+Insert paste for a program that asked for it", async () => {
+  await mountLiveSession("session-frame", "bot-frame", vi.fn(async () => {}));
+  const restore = stubClipboard(async () => "one\r\ntwo\nthree", async () => {});
+  terminal.modes.bracketedPasteMode = true;
+  try {
+    await act(async () => { terminal.__emitKey(copyKeyEvent("keydown", { key: "Insert", shiftKey: true, keyCode: 45 })); });
+    await vi.waitFor(() => expect(terminal.input).toHaveBeenCalledWith("\x1b[200~one\rtwo\rthree\x1b[201~"));
+  } finally {
+    terminal.modes.bracketedPasteMode = false;
     restore();
   }
 });
@@ -1371,7 +1402,7 @@ it("ignores keyup and dead sessions for copy/paste keys", async () => {
     terminal.options.disableStdin = false;
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(writeText).not.toHaveBeenCalled();
-    expect(terminal.paste).not.toHaveBeenCalled();
+    expect(terminal.input).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   } finally {
     restore();

@@ -450,7 +450,10 @@ for (const state of ["cleaning", "done"]) {
     else await act(async () => { await checkAiUpdate(claude); });
     expect(updateCard()).toBeNull();
     expect(storage()).toBe(state);
-    expect(host.querySelector("[data-update-pill]")?.getAttribute("title")).toContain(kind === "Wink" ? "1.0.347" : "Claude");
+    const hint = host.querySelector("[data-update-pill]")?.getAttribute("title");
+    expect(hint).toContain(kind === "Wink" ? "1.0.347" : "Claude");
+    // the press brings the card back, it restarts nothing
+    expect(hint).not.toContain("Restart");
   });
 }
 
