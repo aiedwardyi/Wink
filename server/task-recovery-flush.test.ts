@@ -316,6 +316,14 @@ describe("unsettled request", () => {
     expect(unsettledRequest({ instructionId: "b" }, path)).toBe(`Review the new script | ${file}`);
   });
 
+  it("stops at the settled instruction or the request when there is no marker", () => {
+    let reads = 0;
+    const old = { ...line("old", "Earlier"), get role() { reads++; return "user"; } };
+    expect(unsettledRequest({ instructionId: "b", settledInstructionId: "a" }, [old, ...path])).toBe(`Review the new script | ${file}`);
+    expect(unsettledRequest({ instructionId: "b" }, [old, ...path.slice(3)])).toBe(`Review the new script | ${file}`);
+    expect(reads).toBe(0);
+  });
+
   it("a line said on a call is no newer request", () => {
     const spoken = { ...line("s", "and the blue one"), call: { id: "c-0123456789ab" } };
     expect(unsettledRequest({ instructionId: "b", settledInstructionId: "a" }, [...path, spoken])).toBe(`Review the new script | ${file}`);

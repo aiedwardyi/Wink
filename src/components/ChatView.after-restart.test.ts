@@ -7,6 +7,7 @@ import { GlassChat, type GlassChatHandle } from "@/glass/GlassChat";
 import { forgetJoinedRoom } from "@/lib/joined-rooms";
 import { useThreadMessage } from "@/lib/message-pages";
 import type { TeamRoom } from "@/lib/team-rooms";
+import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 import { StoreProvider, useStore, type Action, type Bot, type Group, type Message } from "@/state/store";
 import { ChatFindBar } from "./ChatFindBar";
 import { ChatView } from "./ChatView";
@@ -302,6 +303,19 @@ it.each([
   expect(searches()).toBe(2);
 });
 
+it("refreshes an open search once when a new snapshot replaces the chat", async () => {
+  let snippet = hit.snippet;
+  const { host, show } = await start(() => createElement(SearchResults, { query: "line", onLanded() {} }),
+    (url) => url.pathname === "/api/search" && { hits: [{ ...hit, snippet }] });
+  await show();
+  expect(host.textContent).toContain("line 10;");
+  await drops();
+  snippet = "line changed";
+  await returns();
+  expect(host.textContent).toContain(snippet);
+  expect(pc.asked.filter(path => path.startsWith("/api/search"))).toHaveLength(2);
+});
+
 it("shows a quoted line looked for while the PC was away", async () => {
   const Quote = () => createElement("p", null, useThreadMessage("t", "m10", undefined)?.text);
   const { host, show } = await start(() => createElement(Quote));
@@ -338,4 +352,27 @@ it("keeps a team room's reader on their line when the PC restarts", async () => 
   expect(host.textContent).toContain("line 150, edited;");
   const shown = [...host.querySelectorAll("[data-mid]")].map((row) => Number(row.getAttribute("data-mid")!.slice(1)));
   expect(shown).toEqual(shown.map((_, i) => shown[0]! + i));
+});
+
+it("shows a cut reply and no work before the PC answers, and the saved line once", async () => {
+  localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [{ ...chat, busy: true, activity: "working" }], groups: [], selectedId: "a", live: { t: "half a reply" } }));
+  pc.up = false;
+  const rows = [...tail, { id: "half", at: 200, role: "bot", kind: "text", text: "half a reply", stopped: true } satisfies Message];
+  pc.bots = [{ ...chat, messages: rows }];
+  const { host, show } = await start(ChatOrRoom);
+  await show();
+  expect(host.textContent).toContain("half a reply");
+  expect(host.querySelector("[data-orbit-composer-stop]")).toBeNull();
+  expect(host.textContent).not.toMatch(/Working|Preparing/);
+  await returns();
+  expect(host.textContent!.split("half a reply")).toHaveLength(2);
+  expect(host.textContent).toContain("Stopped");
+});
+
+it("says that a bot works once the PC says so", async () => {
+  localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [{ ...chat, busy: true, activity: "working" }], groups: [], selectedId: "a" }));
+  pc.bots = [{ ...chat, busy: true, activity: "working" }];
+  const { host, show } = await start(ChatOrRoom);
+  await show();
+  expect(host.querySelector("[data-orbit-composer-stop]")).not.toBeNull();
 });

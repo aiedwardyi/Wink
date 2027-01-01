@@ -2,8 +2,9 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
+import { closeAllTabs, lastShown, linkedFileSrc } from "@/lib/show-pane";
 import { pictureLanded } from "@/lib/use-picture-retry";
 import { FileAttachmentRow } from "./FileAttachmentRow";
 
@@ -13,6 +14,24 @@ const row = (path: string, threadId?: string, preview?: string) =>
   renderToStaticMarkup(createElement(FileAttachmentRow, { file: { path, name: path.split("\\").pop()!, size: 13958958, preview }, threadId }));
 
 describe("file attachment row", () => {
+  it.each(["lake.csv", "lake.mp3", "lake.mp4"])("opens a sent %s from its row", async (name) => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const path = `C:\\docs\\${name}`;
+    const threadId = "mine";
+    onTestFinished(() => {
+      act(() => root.unmount());
+      closeAllTabs(threadId);
+      host.remove();
+    });
+    await act(async () => root.render(createElement(FileAttachmentRow, { file: { name, path }, threadId })));
+    const button = host.querySelector<HTMLButtonElement>("button[data-file-row]");
+    expect(button).not.toBeNull();
+    await act(async () => button!.click());
+    if (name.endsWith(".csv")) expect(lastShown(threadId)).toEqual({ path, threadId, kind: "text" });
+    else expect(document.querySelector(name.endsWith(".mp3") ? "audio" : "video")?.getAttribute("src")).toBe(linkedFileSrc(threadId, path));
+  });
+
   it("shows a picture's thumbnail as a button that opens it", () => {
     const html = row("C:\\Users\\me\\Downloads\\Wink\\image (3).png", "t1");
     expect(html).toMatch(/^<button[^>]*data-file-row/);

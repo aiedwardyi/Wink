@@ -773,6 +773,18 @@ export const TASK_RESUME_PROMPT =
  * marker, so old history isn't mistaken for something the user just sent. */
 export const REPLY_MARKER = "[Now reply to the user's latest message:]";
 
+export function koreanTurn(text: string): boolean {
+  const start = text.lastIndexOf(REPLY_MARKER);
+  return /\p{Script=Hangul}/u.test(start < 0 ? text : text.slice(start + REPLY_MARKER.length));
+}
+
+function withChatLanguage(input: Pick<TurnContextInput, "driverKind" | "text" | "transcript" | "currentRequestText">) {
+  const neutral = (text: string) => /^\P{L}*(?:ok\P{L}*)?$/iu.test(text);
+  if (input.driverKind !== "antigravityAgent" || !neutral(input.currentRequestText || input.text)) return input.text;
+  const previous = input.transcript.findLast((row) => !row.helper && !neutral(row.text.slice(row.day?.length)));
+  return previous && koreanTurn(previous.text) ? `[대화 언어: 한국어]\n\n${input.text}` : input.text;
+}
+
 export interface TaskRecordBlockOptions {
   /** Stop / crash Resume — do not present a drifted Goal/Plan/Next as current work. */
   recovering?: boolean;
@@ -899,7 +911,7 @@ export function buildResumeFallback(input: {
     "",
     REPLY_MARKER,
     "",
-    input.text,
+    withChatLanguage(input),
   ].filter((line) => line !== null).join("\n");
 }
 
@@ -914,7 +926,8 @@ export function buildTurnContext(input: TurnContextInput): {
   /** false when the native session must not be resumed */
   resume: boolean;
 } {
-  const { text, transcript, rewound, fresh, recycled = false, replaysNatively, taskRecord, taskRecordText, contextCapped = false, recovering = false, currentRequestText, asksText = "", memoryText = "" } = input;
+  const { transcript, rewound, fresh, recycled = false, replaysNatively, taskRecord, taskRecordText, contextCapped = false, recovering = false, currentRequestText, asksText = "", memoryText = "" } = input;
+  const text = withChatLanguage(input);
   const resume = !rewound && !fresh && !recycled;
   const replay = !resume && !replaysNatively && transcript.length > 0;
   // The caller already sized its block for the model window and knows this

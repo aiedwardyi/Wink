@@ -3,6 +3,7 @@ import { CHAT_IMAGE, chatImageBox, rememberChatImage } from "@/lib/chat-image";
 import { adjacentMedia, markdownImage, mediaList, type MediaMessage, type MediaReference, type PreviewImage } from "@/lib/media-viewer";
 import { useI18n } from "@/lib/i18n";
 import { MediaViewer } from "./MediaViewer";
+import { MediaFailure } from "./MediaFailure";
 
 const MediaContext = createContext<{
   open: (image: PreviewImage, opener: HTMLElement) => void;
@@ -23,7 +24,7 @@ export function MediaViewerProvider({ threadId, messages, children }: { threadId
   source.current = { messages, rendered };
   const open = useCallback((image: PreviewImage, opener: HTMLElement) => {
     opener.focus({ preventScroll: true });
-    const list = mediaList(source.current.messages, source.current.rendered);
+    const list = mediaList(source.current.messages, source.current.rendered, threadId);
     const order = new Map<string, number>();
     document.querySelectorAll<HTMLImageElement>("[data-mid] img").forEach((img, index) => {
       const id = `${img.closest("[data-mid]")?.getAttribute("data-mid")}:${img.getAttribute("src")}`;
@@ -36,7 +37,7 @@ export function MediaViewerProvider({ threadId, messages, children }: { threadId
     const messageId = opener.closest("[data-mid]")?.getAttribute("data-mid");
     setSelected(list.find((item) => item.messageId === messageId && item.src === image.src)
       ?? list.find((item) => item.src === image.src) ?? image);
-  }, []);
+  }, [threadId]);
   const register = useCallback((image: MediaReference) => {
     setRendered((items) => [...items, image]);
     return () => setRendered((items) => items.filter((item) => item !== image));
@@ -71,6 +72,18 @@ export function ReadableImage({ src, displaySrc = src, name, retryPicture, alt =
   const ref = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState(false);
   const [linked, setLinked] = useState(false);
+  const [failed, setFailed] = useState<string>();
+  const [restored, setRestored] = useState<{ from: string; url: string }>();
+  useEffect(() => {
+    if (!failed || failed !== displaySrc) return;
+    const shown = (event: Event) => {
+      if (!(event instanceof CustomEvent) || event.detail?.src !== src) return;
+      setRestored({ from: failed, url: event.detail.url });
+      setFailed(undefined);
+    };
+    window.addEventListener("orbit:picture-shown", shown);
+    return () => window.removeEventListener("orbit:picture-shown", shown);
+  }, [failed, displaySrc, src]);
   const image = useMemo(() => {
     const found = markdownImage(src, alt);
     return found && { ...found, ...(name && { name }), ...(retryPicture && { retryPicture }) };
@@ -85,10 +98,11 @@ export function ReadableImage({ src, displaySrc = src, name, retryPicture, alt =
   }, [viewer, image, linked]);
   if (!image || linked) return <img src={displaySrc} alt={alt} {...props} style={chatImageBox(src)} onLoad={rememberChatImage} />;
   return <>
+    {failed === displaySrc && <MediaFailure name={image.name} src={image.src} />}
     <button ref={ref} type="button" style={CHAT_IMAGE} className={`${badge ? "relative " : ""}inline-block rounded-lg text-left focus-visible:outline-2 focus-visible:outline-accent`}
       aria-label={t("viewer.open", { name: image.name })}
       onClick={(event) => { event.preventDefault(); event.stopPropagation(); if (onOpen) onOpen(); else if (viewer) viewer.open(image, event.currentTarget); else { event.currentTarget.focus({ preventScroll: true }); setSelected(true); } }}>
-      <img src={displaySrc} alt={alt} {...props} style={chatImageBox(src)} onLoad={rememberChatImage} />
+      <img key={restored?.url} src={restored && restored.from === displaySrc ? restored.url : displaySrc} alt={alt} {...props} style={chatImageBox(src)} onLoad={(event) => { rememberChatImage(event); setFailed(undefined); }} onError={() => { props.onError?.(); setFailed(displaySrc); }} />
       {badge}
     </button>
     {selected && <MediaViewer image={image} onClose={() => setSelected(false)} />}

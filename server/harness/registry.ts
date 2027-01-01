@@ -81,6 +81,7 @@ const BLOCKED: Probe = { snapshot: { state: "unavailable", authChecked: true }, 
 
 const savedProbeSchema = z.object({
   key: z.string(),
+  modelKey: z.string().optional(),
   retainedSignIn: z.boolean().optional(),
   snapshot: z.object({
     state: z.enum(["available", "unavailable"]), reason: z.string().optional(),
@@ -211,12 +212,14 @@ export class ProviderRegistry {
         // decodeConfig fills in the driver default ("claude", "codex", …),
         // so reading `cli` there would flag every instance as overridden.
         const incarnation = `${instanceId}#${++this.incarnationSeq}`;
+        const probe = this.cacheDir ? savedProbeSchema.safeParse(saved?.[instanceId]).data : undefined;
         const live = await driver.create({
           instanceId,
           incarnation,
           displayName: entry.displayName ?? driver.metadata.displayName,
           environment: entry.environment ?? {},
           enabled: entry.enabled ?? true,
+          ...(probe?.modelKey && { cachedModels: { key: probe.modelKey, models: probe.models } }),
           config,
           ...(entry.account ? { account: entry.account } : {}),
           // A provider reload defers like a cold load where the check would start the CLI in a missing home; Sign In creates it.
@@ -224,7 +227,7 @@ export class ProviderRegistry {
         });
         live.onSignInChanged?.((signIn) => this.signInChanged(instanceId, live, signIn));
         live.onServerChanged?.(() => void this.serverChanged(instanceId, live));
-        return { entry: { instanceId, live }, rawCli, incarnation } satisfies { entry: RegistryEntry; rawCli?: string; incarnation?: string };
+        return { entry: { instanceId, live }, rawCli, incarnation, probe };
       } catch (e) {
         return {
           entry: {
@@ -261,8 +264,8 @@ export class ProviderRegistry {
           cliRevision(result.rawCli ?? cliDefaultOf(driver) ?? ""),
         ])).digest("hex");
         this.cacheKeys.set(result.entry.instanceId, key);
-        const probe = savedProbeSchema.safeParse(saved?.[result.entry.instanceId]);
-        if (!this.accounts.has(result.entry.instanceId) && probe.success && probe.data.key === key) this.probed.set(result.entry.instanceId, probe.data, true);
+        const probe = result.probe;
+        if (!this.accounts.has(result.entry.instanceId) && probe?.key === key) this.probed.set(result.entry.instanceId, probe, true);
       }
       if (live?.modelsReady) {
         const ready = live.modelsReady
@@ -421,6 +424,7 @@ export class ProviderRegistry {
     if (entry?.live !== live || this.probing.has(id)) return;
     this.modelRefreshAt.set(id, this.now());
     await this.startProbe(entry, this.candidateScan());
+    if (live.modelCacheKey !== undefined) await this.saveProbes();
   }
   /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
@@ -849,9 +853,10 @@ export class ProviderRegistry {
     });
   }
 
-  /** The row of an engine that shows itself only while its server answers; undefined while it is out of every list. */
+  /** A live list can change without any change in sign-in. */
   standing(id: InstanceId) {
     const entry = this.byId.get(id);
+    if (entry?.live?.driverKind === "grokAgent") return JSON.stringify(entry.live.models.options);
     return entry?.live?.hidden && !this.hidden(id) ? JSON.stringify(this.row(entry, this.known(id) ?? CHECKING)) : undefined;
   }
 
@@ -898,7 +903,9 @@ export class ProviderRegistry {
         const snapshot = { ...probe.snapshot };
         delete snapshot.accountIdentity;
         delete snapshot.accountAuthenticated;
-        return key && probe.models && !snapshot.signInPending ? [[id, { key, ...probe, snapshot }]] : [];
+        const live = this.get(id);
+        const models = live?.modelCacheKey !== undefined ? live.models : probe.models;
+        return key && models && !snapshot.signInPending ? [[id, { key, ...probe, snapshot, models, modelKey: live?.modelCacheKey ?? undefined }]] : [];
       }));
       const done = writeCache(join(this.cacheDir, "provider-probes.json"), JSON.stringify(saved))
         .then(() => { this.savedVersion = version; }, () => {});
@@ -1024,7 +1031,9 @@ export class ProviderRegistry {
         else {
           const refresh = (async () => {
             try {
-              await withWslProbeReason(opts?.rescan ? "rescan" : "passive", () => inst.refreshModels!());
+              const models = withWslProbeReason(opts?.rescan ? "rescan" : "passive", () => inst.refreshModels!());
+              if (inst.driverKind === "grokAgent") void models.catch(() => {});
+              else await models;
             } finally {
               if (this.byId.get(inst.instanceId)?.live === inst) {
                 this.modelRefreshAt.set(inst.instanceId, this.now());
@@ -1102,7 +1111,7 @@ export class ProviderRegistry {
       displayName: inst.displayName ?? inst.driverKind,
       snapshot,
       // A disk probe can predate a change of destination, including a move off loopback.
-      models: inst.driverKind === "codex" || inst.driverKind === "claudeAgent" || inst.refreshWindow ? inst.models : probe.models ?? inst.models,
+      models: inst.driverKind === "codex" || inst.driverKind === "claudeAgent" || inst.driverKind === "grokAgent" || inst.refreshWindow ? inst.models : probe.models ?? inst.models,
       capabilities: {
         computerMcp: inst.adapter.capabilities.computerMcp === true,
         agentsMcp: inst.adapter.capabilities.agentsMcp === true,

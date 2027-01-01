@@ -1,4 +1,4 @@
-import { Activity, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Activity, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
@@ -12,6 +12,7 @@ import {
   initialState,
   sameFields,
   useStore,
+  useStoreDispatch,
   useStoreRead,
   useUncoveredThread,
   useStoreSelect,
@@ -63,6 +64,7 @@ import { useRowsToPage } from "@/lib/thread-stream";
 import { hydrationTurnThread } from "@/lib/turn-stage";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, paneTabs, type PaneHop, PANE_TOOLS, setFront, takeTurn, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { landStart } from "@/lib/start-flow";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -219,9 +221,33 @@ function PageChat({ id, children }: { id: string; children: (group: Group | unde
   return children(group, bot);
 }
 
+/** The chat under the Forum: it wakes after the way out has been drawn. */
+function ChatBelow({ forum, closing, children }: { forum: boolean; closing: boolean; children: ReactNode }) {
+  const left = !useDeferredValue(forum);
+  return <Activity mode={forum || closing && !left ? "hidden" : "visible"}>{children}</Activity>;
+}
+
+function DrawerButton({ open, onOpen, syncBack, terminal, ...props }: ComponentProps<"button"> & {
+  open: boolean;
+  onOpen: () => void;
+  syncBack?: (open: boolean) => void;
+  terminal: boolean;
+}) {
+  const dispatch = useStoreDispatch();
+  const [expanded, expand] = useOptimistic(open);
+  const preview = !syncBack;
+  useLayoutEffect(() => {
+    if (preview) return;
+    // The store must know the chat is covered before another reply can clear its badge.
+    startTransition(() => dispatch({ type: "setWorkspaceOpen", open: terminal || expanded }));
+  }, [preview, expanded, terminal, dispatch]);
+  useEffect(() => syncBack?.(expanded));
+  return <button {...props} aria-expanded={expanded} onClick={() => startTransition(() => { expand(true); onOpen(); })} />;
+}
+
 function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const { t, locale } = useI18n();
-  const { state, dispatch, refreshInstances } = useStore(SHELL_FIELDS);
+  const { state, dispatch, refreshInstances, chatChoice } = useStore(SHELL_FIELDS);
   const readStore = useStoreRead();
   useUsageOrderSync();
   const aiChecked = useAiUpdateChecks(state.instances, refreshInstances);
@@ -243,7 +269,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const exceptId = routineChatOnScreen(store) ? store.selectedId : undefined;
     return {
       menuUnread: collapsedUnreadCount(store.bots, store.groups, store.selectedId, joinedRooms) > 0,
-      menuQuestion: anyChatNeedsYou(chats, exceptId),
+      menuQuestion: anyChatNeedsYou(chats, exceptId, store.routines),
       menuRoutine: anyRoutineRinging(store.routineRuns, chats, exceptId),
     };
   }, sameFields);
@@ -710,6 +736,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   // A tapped push notification: its /?bot=&thread= url on a cold open, or a worker message when already open.
   const pushOpenTarget = useRef(webPushTarget(window.location.search));
+  const startupChoice = useRef(chatChoice.current);
   const pushOpenCall = useRef(webPushCall(window.location.search));
   const pushOpenRing = useRef(new URLSearchParams(window.location.search).get("ring") ?? undefined);
   const hydratedBots = state.hydrated;
@@ -720,9 +747,16 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const cleanAddress = () => window.history.replaceState(window.history.state, "", window.location.pathname);
     if (backNavigation.current) backNavigation.current.onFirstEntry(cleanAddress);
     else cleanAddress();
+    if (startupChoice.current !== chatChoice.current) return;
+    // Only the pairing page names the bot in both places.
+    const came = target.threadId === target.botId && readStore().bots.find((bot) => bot.id === target.botId);
+    if (came) {
+      if (!window.ogb && isPhone() && !answers) keepNoAiYet(true);
+      landStart(came.threadId);
+    }
     openNotificationTarget(dispatch, target, readStore(), true);
     answerFromStore(readStore(), { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current, ringId: pushOpenRing.current });
-  }, [dispatch, hydratedBots]);
+  }, [dispatch, hydratedBots, chatChoice]);
   useEffect(() => {
     const worker = window.ogb ? undefined : navigator.serviceWorker;
     if (!worker) return;
@@ -814,12 +848,6 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     dispatch({ type: "toggleSettings", open: false });
     dispatch({ type: "toggleInspector", open: false });
   }, [state.revealed, dispatch]);
-
-  // the workspace paints before a passive effect would run, and an unread frame
-  // landing in that gap would clear a badge for a chat nobody can see
-  useLayoutEffect(() => {
-    dispatch({ type: "setWorkspaceOpen", open: terminalCovers });
-  }, [terminalCovers, dispatch]);
 
   const botsUnreadable = state.botsUnreadable && sidebarChats.bots.length === 0;
   // Keep the chosen provider list even if a cloud login finishes while naming the bot.
@@ -954,7 +982,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     };
   }, []);
 
-  useEffect(() => {
+  const syncBack = (drawer: boolean) => {
     if (!backNavigation.current) return;
     const root = sidebarChats.bots.find((candidate) => candidate.chiefOfStaff)?.id ?? sidebarChats.bots[0]?.id;
     const trail = selectionTrail.current;
@@ -975,7 +1003,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const layers: BackLayer[] = [];
     const add = (open: boolean, key: string, close: () => void) => { if (open) layers.push({ key, close }); };
     add(terminalOpen, `terminal:${bot?.id}`, closeTerminal);
-    add(drawerOpen, "drawer", () => setDrawerOpen(false));
+    add(drawer, "drawer", () => setDrawerOpen(false));
     add(Boolean(sidebarOverlay), `sidebar:${sidebarOverlay}`, () => window.dispatchEvent(new Event("orbit:close-sidebar-overlay")));
     add(state.settingsOpen && !phoneDetails, "settings", () => dispatch({ type: "toggleSettings", open: false }));
     add(phoneDetails || slotPanels.includes("show"), "pane", phoneDetails ? () => dispatch({ type: "toggleSettings", open: false }) : closePane);
@@ -993,7 +1021,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     for (const key of live.keys()) opened.add(key);
     setFront([state.selectedId, ...opened]);
     backNavigation.current.sync([...chats, ...[...opened].map((key) => live.get(key)!)]);
-  });
+  };
 
   useEffect(() => {
     const toggleTerminal = (event: KeyboardEvent) => {
@@ -1023,12 +1051,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, [paneOpen, state.selectedId]);
 
   const phoneMenu = (preview = false) => (
-    <button
+    <DrawerButton
       type="button"
       ref={preview ? undefined : menuButtonRef}
       aria-label={menuQuestion ? t("ask.openBotList") : menuRoutine ? t("routine.openBotList") : t("chrome.openBotList")}
-      aria-expanded={drawerOpen}
-      onClick={() => setDrawerOpen(true)}
+      open={drawerOpen}
+      onOpen={() => setDrawerOpen(true)}
+      syncBack={preview ? undefined : syncBack}
+      terminal={terminalCovers}
       data-menu-needs-you={menuAsking || undefined}
       data-phone-menu={!preview || undefined}
       data-side={sidebarOnRight ? "right" : "left"}
@@ -1036,11 +1066,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       data-forum={forum || undefined}
       data-arrival-glow={menuArrival.playing || undefined}
       onAnimationEnd={preview ? undefined : menuArrival.onAnimationEnd}
-      className={`absolute z-30 rounded-md p-1.5 text-ink-secondary hover:text-ink md:hidden ${sidebarOnRight ? DRAWER_BUTTON_RIGHT : DRAWER_BUTTON_LEFT}${menuAsking ? " needs-you-glow" : ""}${menuArrival.playing ? " arrival-glow" : ""}`}
+      className={`peer absolute z-30 touch-manipulation rounded-md p-1.5 text-ink-secondary hover:text-ink md:hidden ${sidebarOnRight ? DRAWER_BUTTON_RIGHT : DRAWER_BUTTON_LEFT}${menuAsking ? " needs-you-glow" : ""}${menuArrival.playing ? " arrival-glow" : ""}`}
     >
       <Menu size={18} />
       {menuUnread && <span data-menu-unread aria-hidden="true" className={`absolute ${DRAWER_BADGE} h-2 w-2 rounded-full bg-accent`} />}
-    </button>
+    </DrawerButton>
   );
 
   const latestSidebar = useRef({ closeDrawer, openTerminalAttention, unfold: () => {} });
@@ -1085,7 +1115,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
         aria-hidden
         data-phone-drawer-scrim
         onMouseDown={(e) => e.target === e.currentTarget && setDrawerOpen(false)}
-        className={`absolute inset-0 z-30 bg-black/50 transition-opacity duration-(--motion-large) ease-entrance motion-reduce:transition-none md:hidden ${drawerOpen ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        className="pointer-events-none absolute inset-0 z-30 bg-black/50 opacity-0 transition-opacity duration-(--motion-large) ease-entrance peer-aria-expanded:pointer-events-auto peer-aria-expanded:opacity-100 motion-reduce:transition-none md:hidden"
       />
       <Sidebar
         open={drawerOpen}
@@ -1105,7 +1135,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           <div className="text-[12px]">{t("chrome.botsUnreadableHint")}</div>
         </main>
       ) : builtChatId ? (
-        <Activity mode={forum ? "hidden" : "visible"}>
+        <ChatBelow forum={forum} closing={boardClosing}>
         <div ref={conversationRef} className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip md:flex-row ${watchDock}`}>
           <PhoneChatPages id={builtChatId} enabled={!terminalCovers && !nativeViewOverlayOpen} menuVisible={phoneMenuVisible} hidden={terminalCovers} rider={menuButtonRef} order={swipeOrder} onSelect={selectSwipe}>
             {(id, preview) => {
@@ -1144,7 +1174,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           )}
           {withWatch && watchPanel(terminalCovers || drawerOpen || modalOpen || state.inspectorOpen || (state.settingsOpen && !phoneDetails))}
         </div>
-        </Activity>
+        </ChatBelow>
       ) : forum ? null : (
         <BootFallback
           label={state.connected && state.hydrated ? t("chrome.noBots") : t("chrome.connecting")}

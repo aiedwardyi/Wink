@@ -13,7 +13,7 @@ import { DATA_DIR } from "../config.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries } from "./db.ts";
 import { FILE_PATH, fileIdsOf, fileRoute } from "./file-routes.ts";
 import { deletedRoomFiles, keepLinkedRoomFiles, listRoomFiles, ownRoomFiles, ROOM_DISK_BYTES, roomFileCheck, roomFilesState, saveRoomStream, sweepRoomFiles, sweepRoomFilesOnStart } from "./files.ts";
-import { moveRoomFiles, roomFilesRoot } from "./files-folder.ts";
+import { moveRoomFiles, roomFilesBusy, roomFilesRoot } from "./files-folder.ts";
 
 const disk = vi.hoisted(() => ({ shortWrites: false, failSync: null as { path: string; code: string } | null }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -387,6 +387,15 @@ describe("room file limits", () => {
 });
 
 describe("room file durability", () => {
+  it("releases room files if the sender disconnects during folder creation", async () => {
+    const room = createRoom("Team").id;
+    const stream = new Readable();
+    const saved = saveRoomStream(stream, 5, room, { owner: "host", name: "notes.txt", uploadId: newUploadId() });
+    stream.destroy();
+    await expect(saved).rejects.toMatchObject({ status: 400 });
+    expect(roomFilesBusy()).toBe(false);
+  });
+
   it("is on disk with its row before the upload answers, and a retried uploadId adds nothing", async () => {
     const room = createRoom("Team").id;
     const bytes = png(4096);

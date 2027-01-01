@@ -463,6 +463,7 @@ const Bubble = memo(function Bubble({
   const quoted = useThreadMessage(threadId, hasMore ? message.replyToId : undefined, replyTarget);
   const members = useMemo(() => [{ id: botId, name: botName }], [botId, botName]);
   const user = message.role === "user";
+  const midTurn = message.steered ? t("chat.sentMidTurn") : null;
   const timing = roomFull ? t("teamRoom.askLimit") : sendsAfterSync ? t("chat.queuedSendsAfterSync") : sendsNext ? t("chat.queuedSendsNext") : undefined;
   const quick = !user && message.quick?.state === "answer";
   const [expanded, setExpanded] = useState(false);
@@ -616,11 +617,11 @@ const Bubble = memo(function Bubble({
               </div>
               {attachedImages && <FileAttachmentRows files={attachedImages.files} threadId={threadId} className={cn(visibleText && "mt-2")} />}
               {queuedFiles}
-              {message.steered && (
-                <div className="mt-1 text-[11px]" title={t("chat.sentMidTurnHint")}>
-                  {t("chat.sentMidTurn")}
-                </div>
-              )}
+              {midTurn && (!message.stopped && message.steerRead ? (
+                <div className="mt-1 text-[11px]" title={t("chat.sentMidTurnHint")}>{midTurn}</div>
+              ) : (
+                <div className="mt-1 text-[11px]">{midTurn}</div>
+              ))}
               {(collapsible || expanded) && <FoldToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />}
             </>
           ) : markdownText.trim() ? (

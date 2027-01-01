@@ -22,6 +22,7 @@ export interface MediaFile {
   /** epoch ms of the message or upload that brought it */
   at: number;
   src?: string;
+  preview?: string;
   /** A joined file's small picture, or null for a clip that would download in full. */
   thumb?: string | null;
   image?: boolean;
@@ -43,6 +44,7 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
   const key = mediaKey(threadId, ref);
   const { kind, name, size } = ref;
   if (kind === "u") return { key, name, at, src: key, image: true };
+  if (ref.original) return { key, name, at, src: linkedFileSrc(threadId, ref.original), preview: key, image: true, retryPicture: true };
   if (kind === "a" || kind === "s") return { key, name, at, src: key, image: true, retryPicture: true };
   // a room file opens as the room's own Media list opens it
   if (kind === "r") return { key, name, at, ...roomFile(threadId, key, { name, type: ref.type ?? "", bytes: size }) };

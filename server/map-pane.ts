@@ -13,6 +13,7 @@ import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-
 import { paneLines, type PaneLine } from "../shared/pane-note.ts";
 import { isNoteRow, pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { z } from "zod";
+import { asksStream, fileMark, streamFile } from "./file-watch.ts";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
 import { createMapPrs } from "./map-prs.ts";
@@ -43,7 +44,7 @@ interface WatchedPane {
   root: string;
   base: string | null;
   fork?: string;
-  worker: MapWorker;
+  worker: MapWorker & { gitMissing?: boolean };
   watcher?: FSWatcher;
   refs?: FSWatcher;
   timer?: NodeJS.Timeout;
@@ -124,7 +125,7 @@ export function createMapPane(deps: MapPaneDeps) {
   const readers = new Map<string, Set<Map<string, WatchedPane>>>();
   // The workers each bot's Map last saw, so a reopen paints before git has read them again.
   const known = new Map<string, Map<string, WatchedPane>>();
-  const lists = new Map<string, string[]>();
+  const lists = new Map<string, { revision: string; paths: string[] }>();
   const flows = createMapFlow(deps.gh, deps.flows);
   const prs = createMapPrs(deps.gh, deps.prs);
 
@@ -179,11 +180,11 @@ export function createMapPane(deps: MapPaneDeps) {
           // A folder that becomes a repo later turns to git here; until then Map lists the folder again on each edit.
           const base = existsSync(resolve(record.pane.cwd, ".git")) ? await mapHead(record.pane.cwd) : null;
           if (closed || !record.watcher) return;
-          if (!base) { record.worker = { ...record.worker, editedAt: Date.now() }; if (!quiet) send(); return; }
+          if (!base) { record.worker = { ...record.worker, editedAt: Date.now(), repoRevision: randomUUID() }; if (!quiet) send(); return; }
           record.root = (await mapGit(record.pane.cwd, ["rev-parse", "--show-toplevel"])).trim();
           record.base = base;
           fallback.set(`${botId}:${record.pane.sessionId}`, base);
-          record.worker = { ...record.worker, git: true };
+          record.worker = { ...record.worker, git: true, gitMissing: undefined };
         }
         const { pane } = record;
         const fork = pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
@@ -211,8 +212,9 @@ export function createMapPane(deps: MapPaneDeps) {
         if (!quiet) send();
       } catch {
         const failed = record.worker.error;
-        record.worker = { ...record.worker, error: true };
-        if (!quiet && !failed) send();
+        if (record.worker.gitMissing) record.worker = { ...record.worker, repoRevision: randomUUID() };
+        else record.worker = { ...record.worker, error: true };
+        if (!quiet && (!failed || record.worker.gitMissing)) send();
       } finally {
         record.running = false;
         if (record.dirty && !closed) { record.dirty = false; schedule(record); }
@@ -293,7 +295,12 @@ export function createMapPane(deps: MapPaneDeps) {
             if (!record.base) { record.base = await mapHead(pane.cwd); if (record.base) fallback.set(`${botId}:${pane.sessionId}`, record.base); }
             record.root = record.base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
             record.worker = { ...record.worker, git: record.base !== null };
-          } catch { record.base = null; record.worker = { ...record.worker, error: true }; }
+          } catch (error) {
+            const gitMissing = error instanceof Error && "code" in error && error.code === "ENOENT";
+            if (gitMissing) record.root = pane.cwd;
+            record.base = null;
+            record.worker = { ...record.worker, error: true, gitMissing };
+          }
           if (!closed && record.root) try {
             record.watcher = watch(record.root, { recursive: true }, (event, name) => {
               // Windows repeats this event without end once the folder is gone.
@@ -385,14 +392,18 @@ export function createMapPane(deps: MapPaneDeps) {
         const info = await stat(real);
         if (!info.isFile()) throw new Error("not served");
         if (res.destroyed) return;
+        if (asksStream(req.headers.accept)) return streamFile(res, real, root);
         const media = mediaType(real);
         res.writeHead(200, {
           "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
-          "content-length": info.size, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
+          "content-length": info.size, "x-file-mark": fileMark(info), "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
         });
         // A bare pipe keeps the file open once the viewer leaves.
         return void pipeline(createReadStream(real), res, (error) => { if (error) res.destroy(); });
-      } catch { return json(res, 404, { error: "No such file" }); }
+      } catch (error) {
+        if (owner && error instanceof Error && "code" in error && error.code === "ENOENT") res.setHeader("x-file-gone", "1");
+        return json(res, 404, { error: "No such file" });
+      }
     }
     const open = readers.get(botId);
     // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
@@ -400,17 +411,14 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
-      // Helpers overlay live changes on a cached index. The bot needs the
-      // current working tree because its snapshot omits manual changes.
-      const self = !!record.pane.self;
-      const read = record.base ? mapRepoFiles(root, self).then(paths => {
-        if (!self) lists.set(root, paths);
-        return { paths };
-      }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
-      const last = self ? undefined : lists.get(root);
-      if (last) { read.catch(() => lists.delete(root)); return json(res, 200, { name: basename(root), paths: last }); }
-      try { return json(res, 200, { name: basename(root), ...await read }); }
-      catch { return json(res, 503, { error: "Could not list the files" }); }
+      const revision = record.base && !record.pane.self && record.worker.repoRevision;
+      const last = lists.get(root);
+      if (revision && last?.revision === revision) return json(res, 200, { name: basename(root), paths: last.paths });
+      try {
+        const list = record.base ? { paths: await mapRepoFiles(root) } : root ? await mapWalkFiles(root) : { paths: [] };
+        if (revision) lists.set(root, { revision, paths: list.paths });
+        return json(res, 200, { name: basename(root), ...list });
+      } catch { return json(res, 503, { error: "Could not list the files" }); }
     }
     if (route === "flow") {
       if (!record?.base) return json(res, 404, { error: "No such worker" });

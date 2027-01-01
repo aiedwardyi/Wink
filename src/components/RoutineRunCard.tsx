@@ -131,7 +131,7 @@ export function RoutineRunCard({
       aria-label={`${run.routineName}: ${foot.text}`}
       className={cn(
         "w-full max-w-[840px] rounded-2xl border bg-card p-4",
-        ringing || run.status === "queued" ? "border-accent/40" : "border-hairline/30 opacity-70",
+        ringing || run.status === "queued" ? "border-accent/40" : run.status === "failed" ? "border-hairline/30" : "border-hairline/30 opacity-70",
       )}
     >
       <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-ink">
@@ -144,7 +144,7 @@ export function RoutineRunCard({
       {result && <p className="mt-1 line-clamp-2 text-[13px] leading-relaxed text-ink-secondary">{result}</p>}
       <div className="mt-3 flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
         {foot.icon}
-        <span aria-live="polite" className={run.safetyRefusal || billing ? "min-w-0" : "min-w-0 truncate"}>{foot.text}</span>
+        <span aria-live="polite" className={cn("min-w-0", run.status !== "failed" && "truncate")}>{foot.text}</span>
         {onOpen && run.executionThreadId && (
           <button
             type="button"

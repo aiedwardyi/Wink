@@ -48,7 +48,7 @@ export function firstApp() {
       env: {
         ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec"].map(key => [key, process.env[key]])),
         HOME: home, USERPROFILE: home, OMB_DATA_DIR: data, OMB_PORT: String(port), OMB_DESKTOP_DIR: desktop,
-        OMB_DOWNLOADS_DIR: join(home, "Downloads"), ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1",
+        OMB_DOWNLOADS_DIR: join(home, "Downloads"), ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", TEST_READS_PICTURES: "1",
       },
     });
     child.stdout!.resume();
@@ -111,11 +111,11 @@ export function firstApp() {
       expect(resolve(cwd).startsWith(home + sep)).toBe(true);
       const path = join(cwd, "portions.html");
       const writes = ["Claude", "ChatGPT", "Grok"].includes(name) ? [path] : undefined;
-      const write = async (grams: number) => {
+      const write = async (grams: number, more = "") => {
         const itemId = randomUUID();
         await emit({ type: "item.started", itemType: "tool", title, itemId, writes: name === "ChatGPT" ? writes : undefined });
         writeFileSync(path, `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cafe portions</title></head><body>
-<h1>Jun's cafe</h1><button type="button">Add cup</button><p id="count">Cups 0</p><p>${grams} g per cup</p>
+<h1>Jun's cafe</h1><button type="button">Add cup</button><p id="count">Cups 0</p><p>${grams} g per cup</p>${more}
 <script>let cups=0;document.querySelector("button").onclick=()=>document.querySelector("#count").textContent="Cups "+ ++cups</script></body></html>`);
         await emit({ type: "item.completed", itemType: "tool", ok: true, itemId, writes });
       };
@@ -132,7 +132,7 @@ export function firstApp() {
       };
       return { text, write, review, finish };
     };
-    return { id, send, rows, offer, build };
+    return { id, threadId, send, rows, start, offer, build };
   }
-  return { chat, origin: () => base };
+  return { chat, api, desktop, origin: () => base };
 }

@@ -687,7 +687,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
               throw Object.assign(new Error("sendId already belongs to another message"), { status: 409 });
             }
             if (accepted.kind === "match") {
-              return { ok: true as const, threadId, message: withoutTaker(accepted.message), idle: idle() };
+              return { ok: true as const, threadId, message: { ...withoutTaker(accepted.message), steerRead: accepted.message.steerRead }, idle: idle() };
             }
           }
           if (deps.roomBoxReady && group.hosted && !await deps.roomBoxReady(group as HostedGroup)) throw Object.assign(new Error("unavailable"), { status: 503 });
@@ -755,7 +755,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           if (steered && ownerOrder !== undefined && taker) {
             deps.onOwnerSteer?.(taker.botId, current, threadId, text, ownerOrder, steered.id, taker.slot);
           }
-          let message = steered && withoutTaker(steered);
+          let message: Message | null = steered && { ...withoutTaker(steered), steerRead: steered.steerRead };
           if (!message) {
             const ready = canSteer ? activeGroup() : current;
             // A typed answer uses the open asker as its fallback. A choice always goes to its own asker.

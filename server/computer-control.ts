@@ -17,6 +17,8 @@
 // who is at the screen right now, and surviving a harness restart would
 // mean a stale hold silently bricking a bot's computer.
 
+import { en } from "../src/lib/i18n-catalog.ts";
+
 export interface ControlSnapshot {
   /** True while the person is driving; the bot's hands are refused. */
   held: boolean;
@@ -70,7 +72,7 @@ export class ComputerControl {
     if (!entry) return NO_CONTROL;
     return {
       held: entry.heldSinceMs !== null,
-      helpReason: entry.helpReason,
+      helpReason: entry.helpReason === "" ? en["notify.help"] : entry.helpReason,
       heldSinceMs: entry.heldSinceMs,
     };
   }
@@ -138,7 +140,7 @@ export class ComputerControl {
 
   /** Open a help request and return the lease that owns it. A proxy uses
    * this id to expire only its own unanswered plea when its wait ends. */
-  requestHelpLease(botId: string, reason: unknown): { snapshot: ControlSnapshot; requestId: string } {
+  requestHelpLease(botId: string, reason: unknown): { snapshot: ControlSnapshot; requestId: string; defaultReason: boolean } {
     const text = typeof reason === "string" ? reason.trim().slice(0, MAX_REASON_CHARS) : "";
     const entry = this.entries.get(botId) ?? {
       heldSinceMs: null,
@@ -147,11 +149,11 @@ export class ComputerControl {
       controlLeaseId: null,
     };
     if (entry.helpReason === null) {
-      entry.helpReason = text || "the bot asked you to take over";
+      entry.helpReason = text;
       entry.helpRequestId = `${botId}-${++this.requestSequence}`;
     }
     this.entries.set(botId, entry);
-    return { snapshot: this.changed(botId), requestId: entry.helpRequestId! };
+    return { snapshot: this.changed(botId), requestId: entry.helpRequestId!, defaultReason: !entry.helpReason };
   }
 
   /** The person declines without taking over; the waiting bot is told. */

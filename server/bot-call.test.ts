@@ -137,6 +137,13 @@ describe("bot calls", () => {
     await write(routes(), [{ kind: "engine", note: "Codex is out of credit." }]);
     await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS * 5);
     expect(sent.map((payload) => payload.title)).toEqual(["Scout is calling", "Scout is calling", "Scout is calling", "Scout needs you"]);
+    for (const ring of sent.slice(0, 3)) {
+      expect(ring.titleKo).toContain("Scout에게서 전화");
+      expect(ring.actionsKo).toEqual(["받기", "나중에"]);
+      expect(ring.askKo).toContain("크레딧");
+    }
+    expect(sent[3]?.titleKo).toContain("도움이 필요해요");
+    expect(sent[3]?.bodyKo).toBe(sent[0]?.askKo);
     expect(new Set(sent.slice(0, 3).map((payload) => payload.call)).size).toBe(1);
     expect(sent[3]).toMatchObject({ tag: "wink-call:scout", url: "/?bot=scout&thread=t1" });
     expect(sent[3]!.call).toBeUndefined();
@@ -231,6 +238,7 @@ describe("non-team PCs", () => {
     await vi.advanceTimersByTimeAsync(CALL_RING_GAP_MS * 5);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ title: "Scout needs you", body: LOGIN.note, tag: "wink-call:scout", url: "/?bot=scout&thread=t1" });
+    expect(sent[0]?.bodyKo).toBeUndefined();
     expect(sent[0]!.call).toBeUndefined();
   });
 });

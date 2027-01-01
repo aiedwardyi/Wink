@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
+import { isOpenRequest, isSentByPerson, scanQuestion } from "../shared/open-question.ts";
 import { readAttachment } from "./attachments.ts";
 import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
 import { cardQuestion, paneNoteText } from "./context-compaction.ts";
@@ -125,6 +126,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         : await coldPageBefore(store, threadId, before, count, from);
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
+      if (record && cold?.hasMore && cold.messages.length) Object.assign(record.chat, { earlierRequests: store.earlierRequests(threadId, cold.messages, slimChatRow(threadId)) });
       if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), lines: cold.lines?.map(slimChatRow(threadId)), hasMore: cold.hasMore, ...record });
       if (around) {
         const window = messageWindow(threadId, around, count);
@@ -137,7 +139,9 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (before && rows.findLastIndex((msg) => msg.id === before) < 0) {
         return json(res, 404, { error: "no such message" });
       }
-      return json(res, 200, { ...messagePage(threadId, count, before, missing), ...record });
+      const page = messagePage(threadId, count, before, missing);
+      if (record && page.hasMore && page.messages.length) Object.assign(record.chat, { earlierRequests: store.earlierRequests(threadId, rows.slice(-count), slimChatRow(threadId)) });
+      return json(res, 200, { ...page, ...record });
     },
     turns: async (res: ServerResponse, m: RegExpMatchArray) => {
       const threadId = m[1];
@@ -225,6 +229,19 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       let page: SearchHit[], more: boolean, shown: ReadonlySet<string>;
       if (threadId) ({ hits: page, more, shown } = await findInChat(threadId, q, limit, { before, place, chips, skip, store, head: store.findHead(threadId) }));
       else {
+        const channels = url.searchParams.get("channels");
+        const listed = channels === null ? null : new Set(channels.split(","));
+        for (const group of store.groups) {
+          if (!group.dm) continue;
+          if (listed) {
+            if (listed.has(group.id)) continue;
+          } else {
+            if (store.lastTypedId(group.threadId) && store.findLast(group.threadId, isSentByPerson)) continue;
+            const cards = store.optionRows(group.threadId);
+            if (cards.some(isOpenRequest) || scanQuestion(cards)) continue;
+          }
+          skip.add(group.threadId);
+        }
         // typing on closes the request before it
         const closed = new AbortController();
         res.once?.("close", () => closed.abort());

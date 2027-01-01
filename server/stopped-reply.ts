@@ -29,8 +29,27 @@ export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId"
 /** Keeps each thread's reply block while it streams; a turn that ends before the block completes saves what was on screen. */
 export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?: string) => void, speaker: (threadId: string) => GroupTurn | undefined = () => undefined) {
   const open = new Map<string, Open>();
+  function finish(threadId: string, cut: () => AskEnd | undefined, turnId?: string) {
+    const block = open.get(threadId);
+    if (!block || (turnId && block.turnId && block.turnId !== turnId)) return;
+    open.delete(threadId);
+    if (block.saved || !block.text.trim()) return;
+    const end = cut();
+    if (!end && block.quiet) return;
+    const row: StoppedRow = { text: block.text, engine: block.engine, replyTurnId: block.turnId };
+    if (!end) row.unfinished = true;
+    const turn = block.turn;
+    if (turn) Object.assign(row, { from: turn.from }, turn.ask ? {} : { askEnd: end, ...(turn.turnLineId ? { turnLineId: turn.turnLineId } : {}) });
+    save(threadId, row, block.turnId);
+  }
   return {
     text: (threadId: string) => open.get(threadId)?.text,
+    close() {
+      for (const threadId of open.keys()) {
+        try { finish(threadId, () => "failed"); }
+        catch (error) { console.error(`reply: close save failed for ${threadId}`, error); }
+      }
+    },
     /** `cut` reads how a turn.completed ended the turn early: cancelled by Stop, failed by a crash or timeout; undefined when it finished. */
     observe(event: RuntimeEvent, cut: () => AskEnd | undefined) {
       if (event.type === "content.delta" && event.streamKind === "assistant_text") {
@@ -50,18 +69,7 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow, turnId?
         const block = open.get(event.threadId);
         if (block && block.turnId === event.turnId) block.quiet = true;
       } else if (event.type === "turn.completed" || (event.type === "runtime.error" && event.safetyRefusal)) {
-        const block = open.get(event.threadId);
-        // a stopped turn finishing after its replacement began must not take the new block
-        if (!block || (event.turnId && block.turnId && block.turnId !== event.turnId)) return;
-        open.delete(event.threadId);
-        if (block.saved || !block.text.trim()) return;
-        const end = event.type === "runtime.error" ? "failed" : cut();
-        if (!end && block.quiet) return;
-        const row: StoppedRow = { text: block.text, engine: block.engine, replyTurnId: block.turnId };
-        if (!end) row.unfinished = true;
-        const turn = block.turn;
-        if (turn) Object.assign(row, { from: turn.from }, turn.ask ? {} : { askEnd: end, ...(turn.turnLineId ? { turnLineId: turn.turnLineId } : {}) });
-        save(event.threadId, row, block.turnId);
+        finish(event.threadId, event.type === "runtime.error" ? () => "failed" : cut, event.turnId);
       }
     },
   };

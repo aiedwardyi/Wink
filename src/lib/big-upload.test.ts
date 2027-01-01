@@ -180,6 +180,41 @@ describe("a file picked while another one's upload is unfinished", () => {
     return id;
   }
 
+  it("leaves a busy upload to its sender even while the two files still match", async () => {
+    openPc();
+    const [first, second] = [pick(98), pick(99)];
+    const id = await leave(first, LEFT);
+    const send = fetch;
+    let conflicts = 0;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.startsWith(`/api/uploads/${id}/chunk`)) {
+        const at = LEFT + conflicts++;
+        await send(path, { method: "POST", body: first.slice(at, at + 1) });
+        window.dispatchEvent(new Event("online"));
+      }
+      return send(path, init);
+    });
+    const done = await startUpload(second);
+    expect(readFileSync(done.path)).toEqual(await bytesOf(second));
+    expect(conflicts).toBe(1);
+    vi.stubGlobal("fetch", send);
+    expect(readFileSync((await startUpload(first)).path)).toEqual(await bytesOf(first));
+  });
+
+  it("checks even one part that arrived while the first request was lost", async () => {
+    openPc();
+    const file = pick(0);
+    const send = fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (!path.includes("/chunk")) return send(path, init);
+      vi.stubGlobal("fetch", send);
+      await leave(pick(1), LEFT);
+      window.dispatchEvent(new Event("online"));
+      throw new TypeError("network down");
+    });
+    expect(readFileSync((await startUpload(file)).path)).toEqual(await bytesOf(file));
+  });
+
   it.each([["in the box", false], ["on the first one's chip", true]])("sends every byte of a second file that only looks the same, picked %s", async (_where, onChip) => {
     openPc();
     const [first, second] = [pick(LEFT / 2), pick(LEFT / 2 + 1)];

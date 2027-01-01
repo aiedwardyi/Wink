@@ -10,21 +10,10 @@ const LIST_ITEM = /^(?:[-*+]|\d+[.)]|[A-Ea-e][.)])\s+(\S.*)$/;
 
 export type ChatOptionsDetection = {
   options: string[];
-  /**
-   * Exact question for the card header. Null when the heuristic cannot supply
-   * a trustworthy heading (short A-or-B) — keep message prose intact.
-   */
-  question: string | null;
-  /**
-   * Preceding prose to keep in the transcript bubble when the trailing
-   * question+list is rendered only in the card. Null means do not strip.
-   */
-  messagePrefix: string | null;
+  question: string;
+  /** Original text outside the question and its choices, kept in the bubble. */
+  messagePrefix: string;
 };
-
-function stripFences(text: string): string {
-  return text.replace(/```[\s\S]*?```/g, "").replace(/~~~[\s\S]*?~~~/g, "");
-}
 
 function optionLabel(raw: string): string | null {
   const text = raw.trim();
@@ -34,79 +23,45 @@ function optionLabel(raw: string): string | null {
   return text;
 }
 
-function trailingList(text: string): { prompt: string; items: string[] } | null {
-  const lines = text.replace(/\s+$/, "").split("\n");
-  const items: string[] = [];
-  let index = lines.length - 1;
+export function detectChatOptions(text: string): ChatOptionsDetection | null {
+  if (!text.includes("?")) return null;
+  const source = text.trimEnd().split("\n");
+  let fence = "";
+  const lines = source.map((raw) => {
+    const line = raw.trim();
+    const marker = line.match(/^(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})/)?.[1];
+    if (!fence && !marker) return line;
+    if (!fence) fence = marker!;
+    else if (marker?.startsWith(fence) && marker === line) fence = "";
+    return null;
+  });
+
+  const end = lines.findLastIndex((line) => line && LIST_ITEM.test(line));
+  if (end < 0) return null;
+  const tail = lines.slice(end + 1);
+  if (tail.includes("") && tail.some(Boolean)) return null;
+  const options: string[] = [];
+  let index = end;
   while (index >= 0) {
-    const line = lines[index]!.trim();
-    if (!line) {
-      if (items.length) {
-        index -= 1;
-        continue;
-      }
-      break;
+    const line = lines[index];
+    if (line === "") {
+      index--;
+      continue;
     }
-    const match = line.match(LIST_ITEM);
+    const match = line?.match(LIST_ITEM);
     if (!match) break;
     const item = optionLabel(match[1] ?? "");
-    if (!item) return null;
-    items.unshift(item);
-    index -= 1;
+    if (!item || options.length === MAX_OPTIONS) return null;
+    options.unshift(item);
+    index--;
   }
-  if (items.length < MIN_OPTIONS || items.length > MAX_OPTIONS) return null;
-  const questionLine = lines[index]?.trim() ?? "";
-  if (questionLine.length > 120 || !questionLine.endsWith("?")) return null;
+  const question = lines[index];
+  if (options.length < MIN_OPTIONS || !question?.endsWith("?") || question.length > 120) return null;
   return {
-    prompt: lines.slice(0, index + 1).join("\n").trim(),
-    items,
+    options,
+    question,
+    messagePrefix: [...source.slice(0, index), ...source.slice(end + 1)].join("\n").trimEnd(),
   };
-}
-
-function questionFromPrompt(prompt: string): string {
-  const blocks = prompt.split(/\n{2,}/);
-  const last = (blocks[blocks.length - 1] ?? prompt).trim();
-  return last || prompt.trim();
-}
-
-function proseBeforeQuestion(prompt: string, question: string): string {
-  const idx = prompt.lastIndexOf(question);
-  if (idx <= 0) return "";
-  return prompt.slice(0, idx).replace(/\s+$/, "");
-}
-
-/**
- * Strip the trailing question+list from the bubble only when the same list is
- * present at the end of the original message (offsets match the source).
- */
-function prefixBeforeTrailingList(
-  original: string,
-  listed: { prompt: string; items: string[] },
-  question: string,
-): string | null {
-  const fromOriginal = trailingList(original);
-  if (!fromOriginal || fromOriginal.items.join("\0") !== listed.items.join("\0")) return null;
-  if (!/\?\s*$/.test(fromOriginal.prompt)) return null;
-  return proseBeforeQuestion(fromOriginal.prompt, questionFromPrompt(fromOriginal.prompt) || question);
-}
-
-/** Full detection for the choice card (options + optional question / prefix). */
-export function detectChatOptions(text: string): ChatOptionsDetection | null {
-  const body = stripFences(text).replace(/\s+$/, "");
-  if (!body) return null;
-  const listed = trailingList(body);
-  if (listed) {
-    if (!/\?\s*$/.test(listed.prompt)) return null;
-    const question = questionFromPrompt(listed.prompt);
-    if (!question) return null;
-    const messagePrefix = prefixBeforeTrailingList(text, listed, question);
-    return {
-      options: listed.items,
-      question,
-      messagePrefix,
-    };
-  }
-  return null;
 }
 
 /** Trailing 2-5 choices only when the prompt is a question. Never a random list. */

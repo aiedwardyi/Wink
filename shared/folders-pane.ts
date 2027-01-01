@@ -15,6 +15,12 @@ export interface FolderListing {
   bin: number;
 }
 
+/** What changed under the folder: folders whose names changed, and entries that only changed themselves. */
+export interface FolderNews {
+  folders: string[];
+  rows: { folder: string; entry: FolderEntry }[];
+}
+
 export interface FolderFound extends FolderEntry {
   path: string;
 }

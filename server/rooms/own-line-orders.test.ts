@@ -164,11 +164,14 @@ async function answersFresh(room: Crew) {
 }
 
 for (const hosted of [false, true]) for (const people of [2, 3]) {
-  it(`never leaves a bot waiting when ${people} people write at once in ${hosted ? "a shared group" : "a group"}, whatever the answers tag`, async () => {
+  const first = people * 7919 + Number(hosted);
+  // The generator's state every 20 rounds keeps the original orders when the largest case runs in pieces.
+  const seeds = hosted && people === 3 ? [first, 1812505225, 1562535822, 917051152, 1906025975] : [first];
+  it.each(seeds)(`never leaves a bot waiting when ${people} people write at once in ${hosted ? "a shared group" : "a group"}, whatever the answers tag (seed %i)`, async (seed) => {
     const room = crew(hosted);
-    const pick = random(people * 7919 + Number(hosted));
+    const pick = random(seed);
     const stuck: string[] = [];
-    for (let round = 0; round < 100; round++) {
+    for (let round = 0; round < 100 / seeds.length; round++) {
       const lines = Array.from({ length: people }, () => ({ who: pick(3), bots: orders[pick(orders.length)]! }));
       const told: string[] = [];
       room.answer((name) => {

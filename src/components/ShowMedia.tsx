@@ -134,7 +134,7 @@ export function MediaFiles({ files, room = null, pickFor, roomId, empty = "show.
         <MediaScrollThumb scroller={scroller} layout={layout} viewport={viewport} />
       </div>
       {open && (
-        <MediaViewer image={{ src: open.src!, name: open.name, video: open.video, retryPicture: open.retryPicture }} onClose={() => setOpenKey(null)} previous={at > 0} next={at < images.length - 1}
+        <MediaViewer image={{ src: open.preview ?? open.src!, original: open.preview && open.src, name: open.name, video: open.video, retryPicture: open.retryPicture }} onClose={() => setOpenKey(null)} previous={at > 0} next={at < images.length - 1}
           onNavigate={(step) => setOpenKey(images[at + step]?.key ?? open.key)} />
       )}
       <MediaMenu frame={scroller} files={files} roomId={roomId} joined={joinedRoomIdOf(pickFor) === roomId} readOnly={Boolean(room?.error)} />
@@ -167,7 +167,7 @@ const MediaMonthRows = memo(function MediaMonthRows({ month, layout, from, to, d
 
 function MediaCell({ file, top, left, size, onOpen }: { file: MediaFile; top: number; left: number; size: number; onOpen: (file: MediaFile) => void }) {
   const { t } = useI18n();
-  const src = file.src!;
+  const src = file.preview ?? file.src!;
   return (
     <button type="button" data-media-key={file.key} title={file.name} aria-label={t("viewer.open", { name: file.name })} onClick={() => onOpen(file)} style={{ top, left, width: size, height: size }}
       className="absolute overflow-hidden rounded-lg bg-raised focus-visible:outline-2 focus-visible:outline-accent">
@@ -233,7 +233,7 @@ function MediaOpen({ file, style, className, row, view, onPlay, children }: { fi
   const [playing, setPlaying] = useState("");
   const props = { "data-media-file": row || undefined, "data-media-key": file.key, style, className };
   const tap = file.tap;
-  if (playing) return <div {...props} title={file.name}><InlineAudio src={playing} autoPlay /></div>;
+  if (playing) return <div {...props} title={file.name}><InlineAudio src={playing} name={file.name} autoPlay /></div>;
   if (!tap) return <div {...props} title={file.name}>{children}</div>;
   const play = (src: string) => { onPlay?.(); setPlaying(src); };
   return <button type="button" {...props} title={window.ogb && !tap.src ? file.path : file.name} onClick={() => openFile(tap, { view, play })}>{children}</button>;

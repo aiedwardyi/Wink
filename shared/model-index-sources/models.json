@@ -381,6 +381,25 @@
       ]
     }
   },
+  "grok-5": {
+    "provider": "xai",
+    "label": "Grok 5",
+    "sources": {
+      "vals": [
+        "grok/grok-5",
+        "grok/grok-5-beta"
+      ],
+      "lmarena": [
+        "Grok 5"
+      ],
+      "list-prices": [
+        "grok-5-beta"
+      ],
+      "aa": [
+        "grok-5"
+      ]
+    }
+  },
   "muse-ember-1.1": {
     "provider": "meta",
     "label": "Muse Ember 1.1",

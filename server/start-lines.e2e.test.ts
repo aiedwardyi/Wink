@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { appMakerId, fetchFileId, fetchLine, makeLine, startQuestions } from "../shared/app-maker.ts";
+import { askStates } from "../shared/open-question.ts";
 import type { Message, Store } from "./store.ts";
 import { boot, home, prompts, seed, settled } from "./testing/start-recovery.ts";
 
@@ -58,6 +59,58 @@ it("offers the newest files on the desktop and has the picked one sent", async (
   expect(asked).toMatchObject({ kind: "options", card: { options: ["winter-menu.pdf"] } });
   expect(await turn("winter-menu.pdf", { cardId: asked!.id })).toContain(JSON.stringify([join(desktop, "winter-menu.pdf")]));
 }, 120_000);
+
+it("answers the new title question after reopening a chat with earlier ideas", async () => {
+  const { id, threadId } = seed(store => {
+    const bot = store.createBot({ name: "Nova" }, { seedMessages: false });
+    const say = (text: string, sendId?: string) => store.appendMessage(bot.threadId, { role: "user", kind: "text", text, sendId });
+    const ask = (subtitle: string, options: string[]) => store.appendMessage(bot.threadId, {
+      role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle, options, askUser: true, staysOpen: true },
+    });
+    say(makeLine.en, appMakerId());
+    ask("What shall I make?", ["A universe", "Checklist", "Colors"]);
+    say("Write a poem about space instead.");
+    ask("What title should the poem have?", []);
+    return bot;
+  });
+  const app = await boot();
+  const rows = async (): Promise<Message[]> => (await app.find(id)).messages;
+  const waiting = async () => [...askStates(await rows())].filter(([, state]) => state.state === "waiting").map(([row]) => row.card!.subtitle);
+  expect(await waiting()).toEqual(["What shall I make?", "What title should the poem have?"]);
+  const res = await app.call("POST", "bots/" + id + "/messages", { threadId, text: "A universe" });
+  expect(res.status).toBe(202);
+  await settled(app, id);
+  expect(await waiting()).toEqual(["What shall I make?"]);
+  expect((await rows()).some(row => row.text?.includes("universe-"))).toBe(false);
+}, 45000);
+
+it("accepts the other language as a new line after a live choice", async () => {
+  const file = join(home, "languages.json");
+  const questions = [{ id: "lang", question: "Which language first?", options: [{ label: "English" }, { label: "Korean" }] }];
+  writeFileSync(file, JSON.stringify({ trigger: "", questions }));
+  const { id, threadId } = seed(store => store.createBot({ name: "Nova" }, { seedMessages: false }), {
+    FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_QUESTION_FILE: file,
+    FAKE_CODEX_MESSAGES: JSON.stringify([{ text: "English is ready. What other language would you like?" }]),
+  });
+  const app = await boot();
+  const post = (path: string, body: object) => app.call("POST", "bots/" + id + "/" + path, { threadId, ...body });
+  expect((await post("messages", { text: makeLine.en, sendId: appMakerId() })).status).toBe(202);
+  const card = await vi.waitFor(async () => {
+    const rows: Message[] = (await app.find(id)).messages;
+    const ask = rows.find(row => row.card?.requestId)?.card;
+    expect(ask?.options).toContain("Korean");
+    return ask!;
+  }, { timeout: 12000 });
+  writeFileSync(file, JSON.stringify({ trigger: "unused", questions }));
+  const response = await post("respond", { requestId: card.requestId, behavior: "answer", message: "English" });
+  expect(response).toMatchObject({ status: 200, body: { outcome: "answered" } });
+  await settled(app, id);
+  expect((await app.find(id)).messages.at(-1)?.text).toContain("What other language");
+  const again = await post("messages", { text: "Korean", sendId: "send-lang-1234567890" });
+  expect([again.status, again.body.error]).toEqual([202, undefined]);
+  await settled(app, id);
+  expect(await app.asked(id)).toContain("Korean");
+}, 45000);
 
 it("starts in a chat this AI has already spoken in", async () => {
   const { rows, turn } = await chat();

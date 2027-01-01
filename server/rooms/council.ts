@@ -16,7 +16,7 @@ export const COUNCIL_LINES = 12;
 
 const RULES = (name: string) =>
   `Answer the newest line above as ${JSON.stringify(name)}, in its language, from what you know and what is shown here. Other bots answer it at the same moment: give your own view and tag nobody.
-First line: your choice alone in **bold**, in six words or fewer: the option's own name from the question, or **Yes** or **No** (**예** or **아니요** in Korean), or for an open question your own pick. If your choice hangs on a condition, put it in the bold too: **Yes, only if it is dry**. If you cannot prefer one, write **No clear pick**.
+First line: your choice alone in **bold**, in six words or fewer: the option's own name from the question, or **Yes** or **No** (**예** or **아니요** in Korean), or for an open question your own pick. If your choice hangs on a condition, put it in the bold too: **Yes, only if it is dry**. If you cannot prefer one, write **No clear pick** (**뚜렷한 선택 없음** in Korean).
 Then an empty line and one reason in twelve words or fewer. You may add up to 50 more words below.
 You cannot see this team's project from here: its files, code, settings, builds, tests, releases, logs, tickets, commits and who does what are unknown to you unless a line above says it. If the answer hangs on any of that, or on the web, your notes, an account or older lines, reply with exactly LOOKUP and nothing else. Never guess yes, no, a name or a cause there.
 If the line asks you to do something instead of what you think, reply with exactly WORK and nothing else.

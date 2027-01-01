@@ -25,11 +25,12 @@ import { useCopyText } from "@/lib/clipboard";
 import { useI18n } from "@/lib/i18n";
 import { importOfferFence, isImportPrompt } from "@/lib/import-links";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
-import { FILE_LINK_MESSAGES, fileOpen, openFile, openInApp, openLate, openOnPc, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
+import { FILE_LINK_MESSAGES, fileOpen, openFile, openInApp, openLate, openOnPc, paneKind, pcOffline, tapOpen, type FileHands } from "@/lib/open-file";
 import { elsewhereSrc, linkedFileSrc, linkedFolder, showFolder, showKind, showName, takeTurn } from "@/lib/show-pane";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { usePictureRetry } from "@/lib/use-picture-retry";
 import { useReplyStyle } from "@/lib/reply-style";
+import { useAskAgainTurn } from "@/lib/use-when-back";
 import type { RoomFile } from "@/lib/team-rooms";
 import { splitReplyBlocks } from "@/lib/turn-stage";
 import type { Message } from "@/state/store-types";
@@ -589,7 +590,7 @@ function DesktopFileLink({ filePath, base, threadId, card, note, inline, picture
 
   return (
     <>
-      {playing ? <InlineAudio src={playing} autoPlay /> : asCard ? <ShowCard threadId={asCard} path={filePath} note={note} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(asCard, hands)} onMenu={menu} /> : <button
+      {playing ? <InlineAudio src={playing} name={showName(filePath)} autoPlay /> : asCard ? <ShowCard threadId={asCard} path={filePath} note={note} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(asCard, hands)} onMenu={menu} /> : <button
         ref={ref}
         type="button"
         onClick={(event) => {
@@ -638,9 +639,20 @@ function PhoneFile({
   const [asked, setAsked] = useState(false);
   const turn = useRef<(() => boolean) | undefined>(undefined);
   const follow = useRef(false);
+  /** The press that waits for the file, while nothing else was pressed since. */
+  const waits = useRef<(() => boolean) | undefined>(undefined);
+  const [again, asking] = useAskAgainTurn();
+  const file = { threadId, path, ...(path !== filePath && { src }) };
+
+  useEffect(() => {
+    if (phase !== "local") return;
+    if (waits.current?.() && paneKind(path)) openFile(file);
+    waits.current = undefined;
+  }, [phase]);
 
   useEffect(() => {
     let alive = true;
+    const lost = asking();
     fetch(probe, { headers: { Range: "bytes=0-0" } })
       .then(async (res) => {
         if (!alive) return;
@@ -651,6 +663,7 @@ function PhoneFile({
         }
         if (pcOffline(res)) {
           setPhase("offline");
+          lost();
           return;
         }
         const body = missingFileSchema.safeParse(await res.json().catch(() => null));
@@ -669,12 +682,14 @@ function PhoneFile({
         setPhase("remote");
       })
       .catch(() => {
-        if (alive) setPhase("offline");
+        if (!alive) return;
+        setPhase("offline");
+        lost();
       });
     return () => {
       alive = false;
     };
-  }, [probe]);
+  }, [probe, again, asking]);
 
   if (phase === "outside") {
     return (
@@ -721,7 +736,7 @@ function PhoneFile({
   if (phase !== "local") {
     return (
       <>
-        <button type="button" onClick={() => setAsked(true)} title={filePath} className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
+        <button type="button" onClick={() => { setAsked(true); waits.current = takeTurn(); }} title={filePath} className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
           {children}
         </button>
         {asked && <span className="ml-1.5 text-[12px] text-ink-secondary">{t(phase === "offline" ? "chat.fileLink.pcOffline" : phase === "missing" ? "chat.fileLink.missing" : "chat.fileLink.checking")}</span>}
@@ -731,9 +746,8 @@ function PhoneFile({
   if (open === "picture" && !inline && !pictured) {
     return <ReadableImage src={src} alt="" data-phone-media="image" className="rounded-lg border border-hairline/30" />;
   }
-  if (open === "audio") return <InlineAudio src={src} />;
-  if (open === "video") return <PhoneVideo src={src} />;
-  const file = { threadId, path, ...(path !== filePath && { src }) };
+  if (open === "audio") return <InlineAudio src={src} name={showName(path)} />;
+  if (open === "video") return <PhoneVideo src={src} name={showName(path)} />;
   if (!inline && (showKind(path) || cardFile(path))) return <ShowCard threadId={threadId} path={path} note={note} bare={pictured} onOpen={path === filePath ? undefined : (hands) => openFile(file, hands)} />;
   return (
     <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile(file, { view: viewer ? (media) => viewer.open(media, opener) : undefined }); }} title={filePath} data-file-link className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
@@ -781,11 +795,11 @@ function SharedFileLink({ file, base, threadId, note, inline, children }: { file
   const open = tapOpen({ path: file.name, type: file.type });
   const drawn = inline && open === "picture";
   useEffect(() => (drawn ? picture?.({ path: file.name, src: room.src, room: true }) : undefined), [drawn, picture, file.name, room.src]);
-  if (playing) return <InlineAudio src={playing} autoPlay />;
+  if (playing) return <InlineAudio src={playing} name={file.name} autoPlay />;
   if (!window.ogb) {
     if (open === "picture" && !inline) return <ReadableImage src={room.src} name={file.name} alt="" data-phone-media="image" className="rounded-lg border border-hairline/30" />;
-    if (open === "audio") return <InlineAudio src={room.src} />;
-    if (open === "video") return <PhoneVideo src={room.src} />;
+    if (open === "audio") return <InlineAudio src={room.src} name={file.name} />;
+    if (open === "video") return <PhoneVideo src={room.src} name={file.name} />;
   }
   if (!inline && (showKind(file.name) || cardFile(file.name))) return <ShowCard threadId={threadId} path={file.name} note={note} room={room} />;
   return (

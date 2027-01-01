@@ -239,13 +239,16 @@ function preview(bot: Bot, showToolCalls = false): string {
 }
 
 /** What a folded section hides is read here, so its news redraws this header and not the list. */
-function FoldedSectionHeader({ arrivalIds, ...props }: Omit<ComponentProps<typeof SidebarSectionHeader>, "unreadBadge" | "needsYou" | "arrivalIds"> & { arrivalIds: readonly string[] }) {
+function FoldedSectionHeader({ arrivalIds, joined, ...props }: Omit<ComponentProps<typeof SidebarSectionHeader>, "unreadBadge" | "needsYou" | "arrivalIds"> & {
+  arrivalIds: readonly string[];
+  joined: ReturnType<typeof useJoinedRooms>;
+}) {
   const { unread, asking } = useStoreSelect((store) => {
     const bots = store.bots.filter((bot) => arrivalIds.includes(bot.id));
     const groups = store.groups.filter((group) => arrivalIds.includes(group.id));
     return {
-      unread: unreadConversationCount(bots, groups),
-      asking: anyChatNeedsYou([...bots, ...groups]) || anyRoutineRinging(store.routineRuns, [...bots, ...groups]),
+      unread: unreadConversationCount(bots, groups, joined),
+      asking: anyChatNeedsYou([...bots, ...groups], undefined, store.routines) || anyRoutineRinging(store.routineRuns, [...bots, ...groups]),
     };
   }, sameFields);
   return <SidebarSectionHeader {...props} arrivalIds={arrivalIds} unreadBadge={formatCollapsedUnreadBadge(unread)} needsYou={asking} />;
@@ -755,7 +758,11 @@ export const Sidebar = memo(function Sidebar({
   const [query, setQuery] = useState("");
   const [savedCollapsed, setSidebarCollapsed] = useState(() => loadSidebarCollapsed());
   const held = useRef<HeldSidebarLayout<SidebarRows> | null>(null);
-  const folded = held.current?.layout.paneFolded ?? paneFolded;
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [beside, setBeside] = useState({ paneFolded, folded: paneFolded });
+  // A pane opened from the search field leaves the list wide: folding would take the field away from the typing hand.
+  if (beside.paneFolded !== paneFolded) setBeside({ paneFolded, folded: paneFolded && document.activeElement !== searchInputRef.current });
+  const { folded } = beside;
   // the phone drawer has no unfold button, so a fold saved in landscape waits for the wide layout
   const phone = useIsPhone();
   const sidebarCollapsed = (savedCollapsed && (!phone || showPhoneDrawerCollapse())) || folded;
@@ -769,7 +776,7 @@ export const Sidebar = memo(function Sidebar({
     const exceptId = routineChatOnScreen(store) ? store.selectedId : undefined;
     return {
       unread: collapsedUnreadCount(store.bots, store.groups, store.selectedId, joinedRooms),
-      question: anyChatNeedsYou(chats, exceptId),
+      question: anyChatNeedsYou(chats, exceptId, store.routines),
       routine: anyRoutineRinging(store.routineRuns, chats, exceptId),
     };
   }, sameFields);
@@ -835,7 +842,6 @@ export const Sidebar = memo(function Sidebar({
   const [sidebarWidth, setSidebarWidth] = useState(() => loadSidebarWidth());
   const sidebarWidthRef = useRef(sidebarWidth);
   const sidebarCollapsedRef = useRef(savedCollapsed);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const focusSearchAfterExpand = useRef(false);
   const resizeFrom = useRef<{ x: number; width: number; collapsed: boolean; query: string } | null>(null);
   const [resizing, setResizing] = useState(false);
@@ -1083,13 +1089,8 @@ export const Sidebar = memo(function Sidebar({
     searchInputRef.current?.focus();
   }, [sidebarCollapsed]);
 
-  const unfold = () => {
-    list.clear();
-    if (!paneFolded) list.redraw();
-    onUnfold?.();
-  };
   const toggleCollapsed = () => {
-    if (folded) return unfold();
+    if (folded) return onUnfold?.();
     if (sidebarCollapsed) focusSearchAfterExpand.current = true;
     const next = { width: sidebarWidthRef.current, collapsed: !sidebarCollapsed };
     applySidebarLayout(next);
@@ -1272,7 +1273,6 @@ export const Sidebar = memo(function Sidebar({
     bySection: Map<string, SidebarItem[]>;
     sections: string[];
     empty: boolean;
-    paneFolded: boolean;
   };
   const activeBots = state.bots.filter((bot) => !bot.hidden);
   const listed = state.groups;
@@ -1356,7 +1356,7 @@ export const Sidebar = memo(function Sidebar({
   );
   // Only a folded section changes which rows it shows when the selection changes.
   const foldedPick = useStoreSelect((store) => !q && collapsedSections.size ? store.selectedId : "");
-  const layout = { tiers, bySection, sections, empty: !matchingKeys.size, paneFolded: folded };
+  const layout = { tiers, bySection, sections, empty: !matchingKeys.size };
   const dragPhase = drag?.away || drag?.over || itemSectionDropTarget || sectionDropTarget ? "over" : drag || draggingSectionId ? "start" : null;
   const list = useSidebarLayout(asideRef, held, layout, q, density, collapsedSections, sidebarOrder, dragPhase);
   const { tiers: priorityItemsByTier, bySection: orderedItemsBySection, sections: sectionIds, empty } = list.layout;
@@ -1388,6 +1388,7 @@ export const Sidebar = memo(function Sidebar({
       ? [...collapsedSections].filter((candidate) => candidate !== id)
       : [...collapsedSections, id];
     const known = next.filter((candidate) => allSectionIds.includes(candidate));
+    list.keepHeight();
     setCollapsedSections(new Set(known));
     saveCollapsedSections(known);
   };
@@ -1447,6 +1448,10 @@ export const Sidebar = memo(function Sidebar({
   const resetRowDrag = () => {
     setDrag(null);
     setItemSectionDropTarget(null);
+  };
+  const clearDropLine = () => {
+    setItemSectionDropTarget(null);
+    setDrag((current) => current?.over ? { ...current, over: null } : current);
   };
   const sectionAim = (id: string, clientY: number, rect: DOMRect) => {
     if (!sectionsReorderable || !sectionDragRef.current.from || sectionDragRef.current.from === id) return null;
@@ -1701,17 +1706,15 @@ export const Sidebar = memo(function Sidebar({
     const item = rowAt(target);
     if (item && rowDrag(item).onOver()) return;
     const id = sectionAt(target);
-    if (!item && id && aimItemSection(id)) return;
-    setItemSectionDropTarget(null);
-    setDrag((current) => current?.over ? { ...current, over: null } : current);
+    if (item || !id || !aimItemSection(id)) clearDropLine();
   }, dropRowAt);
   const pendingTeamUndo = toast.value?.undo;
   const pendingRestore = toast.value?.restoreBotId;
   // Rows render in sidebar order, so this count is the Ctrl+number App's handler reads off the same rows.
   let botNumber = 0;
   // A bot row is memo'd: it keeps one drag handle until its drop edge changes, and the handle asks the newest render.
-  const rowLatest = useRef({ rowDrag, itemByKey, onClose, onTerminalAttention });
-  rowLatest.current = { rowDrag, itemByKey, onClose, onTerminalAttention };
+  const rowLatest = useRef({ rowDrag, itemByKey, open, onClose, onTerminalAttention });
+  rowLatest.current = { rowDrag, itemByKey, open, onClose, onTerminalAttention };
   const rowHandles = useRef(new Map<string, SidebarRowDrag>());
   const heldRowDrag = (item: SidebarItem): SidebarRowDrag => {
     const { edge } = rowDrag(item);
@@ -1730,7 +1733,9 @@ export const Sidebar = memo(function Sidebar({
     rowHandles.current.set(item.key, next);
     return next;
   };
-  const reselect = useCallback(() => rowLatest.current.onClose(), []);
+  const reselect = useCallback(() => {
+    if (rowLatest.current.open || asideRef.current?.matches('[data-phone-menu][aria-expanded="true"] ~ aside')) rowLatest.current.onClose();
+  }, []);
   const openAttention = useCallback((attention: TerminalAttention) => rowLatest.current.onTerminalAttention?.(attention), []);
   const renderItem = (item: SidebarItem) => !itemByKey.has(item.key) ? (
     <div key={item.key} aria-hidden style={{ height: list.heights?.get(item.id) }} />
@@ -1742,7 +1747,7 @@ export const Sidebar = memo(function Sidebar({
       density={density}
       onMenu={setRoomMenu}
       drag={rowsReorderable ? heldRowDrag(item) : undefined}
-      onReselect={open ? reselect : undefined}
+      onReselect={reselect}
     />
   ) : (
     <SidebarBotListItem
@@ -1752,7 +1757,7 @@ export const Sidebar = memo(function Sidebar({
       onMenu={setMenu}
       drag={rowsReorderable ? heldRowDrag(item) : undefined}
       onTerminalAttention={onTerminalAttention ? openAttention : undefined}
-      onReselect={open ? reselect : undefined}
+      onReselect={reselect}
       hotkey={!phone && ++botNumber <= 9 ? botNumber : undefined}
     />
   );
@@ -1815,7 +1820,7 @@ export const Sidebar = memo(function Sidebar({
         // desktop.
         "max-md:absolute max-md:inset-y-0 max-md:z-40",
         sidebarOnRight ? "max-md:right-0" : "max-md:left-0",
-        "max-md:will-change-transform max-md:transition-transform max-md:duration-(--motion-large) max-md:ease-entrance motion-reduce:transition-none",
+        "max-md:peer-aria-expanded:translate-x-0 max-md:will-change-transform max-md:transition-transform max-md:duration-(--motion-large) max-md:ease-entrance motion-reduce:transition-none",
         open
           ? "max-md:translate-x-0"
           : sidebarOnRight ? "max-md:translate-x-full" : "max-md:-translate-x-full",
@@ -2018,7 +2023,7 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={() => {
-              if (folded) unfold();
+              if (folded) onUnfold?.();
               const next = { width: sidebarWidthRef.current, collapsed: false };
               applySidebarLayout(next);
               persistSidebarLayout(next);
@@ -2060,6 +2065,9 @@ export const Sidebar = memo(function Sidebar({
       {/* Bot list */}
       <TodayProvider><div ref={listRef} data-sidebar-list onDragOver={(event) => {
         if (drag && !drag.away && !isSidebarRowEvent(event)) setDrag((current) => current && { ...current, away: true });
+        if (drag && !event.defaultPrevented) clearDropLine();
+      }} onDragLeave={(event) => {
+        if (drag && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) clearDropLine();
       }} className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
         <div className="flex flex-col gap-0.5" onDropCapture={(event) => {
           if (!drag || !(event.dataTransfer.types?.includes("Files") || event.dataTransfer.files?.length)) return;
@@ -2101,9 +2109,6 @@ export const Sidebar = memo(function Sidebar({
                 {sectionDropTarget?.id === id && sectionDropTarget.place === "before" && draggingSectionId !== id && (
                   <div className="mx-2 h-0.5 rounded-full bg-accent" />
                 )}
-                {itemSectionDropTarget === id && (
-                  <div data-sidebar-bot-drop-marker className="mx-1 my-1 h-1 rounded-full bg-accent shadow-[0_0_8px] shadow-accent/60" />
-                )}
                 {density !== "icons" && !lone && (
                   <FoldedSectionHeader
                     name={name}
@@ -2112,6 +2117,7 @@ export const Sidebar = memo(function Sidebar({
                     collapsed={collapsed}
                     hiddenCount={hiddenItems.length}
                     arrivalIds={hiddenItems.map((item) => item.id)}
+                    joined={joinedRooms.filter((room) => hiddenItems.some((item) => joinedRoomIdOf(item.id) === room.roomId))}
                     onToggle={sectionsCollapsible ? () => toggleSection(id) : undefined}
                     onDragStart={(event) => {
                       event.dataTransfer.effectAllowed = "move";
@@ -2127,13 +2133,16 @@ export const Sidebar = memo(function Sidebar({
                   />
                 )}
                 {shownItems.map(renderItem)}
+                {itemSectionDropTarget === id && (
+                  <div data-sidebar-bot-drop-marker className="mx-1 my-1 h-1 rounded-full bg-accent shadow-[0_0_8px] shadow-accent/60" />
+                )}
                 {sectionDropTarget?.id === id && sectionDropTarget.place === "after" && draggingSectionId !== id && (
                   <div className="mx-2 h-0.5 rounded-full bg-accent" />
                 )}
               </div>
             );
           })}
-          <SearchResults query={query} onLanded={() => setQuery("")} onReselect={open ? reselect : undefined} />
+          <SearchResults query={query} onLanded={() => setQuery("")} onReselect={reselect} />
           <span className="sr-only" aria-live="polite">{reorderAnnouncement}</span>
         </div>
       </div></TodayProvider>

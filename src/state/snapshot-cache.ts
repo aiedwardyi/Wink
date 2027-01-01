@@ -18,6 +18,9 @@ export interface CachedSnapshot {
   profile?: ConfigStatus["profile"];
   /** The joined group shown last. */
   joinedRoom?: JoinedRoomDetail;
+  /** Words a bot was still writing, by thread. */
+  live?: Record<string, string>;
+  liveItems?: Record<string, string>;
 }
 
 export const SNAPSHOT_CACHE_KEY = "omb-snapshot-v2";
@@ -68,7 +71,8 @@ export function readSnapshotCache(explicit?: Storage): CachedSnapshot | null {
       !parsed.groups.every(isConversation) ||
       (parsed.instances !== undefined && !(Array.isArray(parsed.instances) && parsed.instances.every(isInstance))) ||
       (parsed.profile !== undefined && !isProfile(parsed.profile)) ||
-      (parsed.joinedRoom !== undefined && !isJoinedRoom(parsed.joinedRoom))
+      (parsed.joinedRoom !== undefined && !isJoinedRoom(parsed.joinedRoom)) ||
+      [parsed.live, parsed.liveItems].some((items) => items !== undefined && !(isRecord(items) && Object.values(items).every((text) => typeof text === "string")))
     ) {
       return null;
     }
@@ -115,13 +119,13 @@ export function dropSnapshotCache(explicit?: Storage): void {
 }
 
 /** Chat tails kept per save try, least needed first; -1 also gives up task lists and engine icons. The bot list and profile stay. */
-const TRIMS = [Infinity, 10, 1, 0, -1];
+const TRIMS = [Infinity, "history", 10, 1, 0, -1] as const;
 
 function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
   if (keep === Infinity) return snapshot;
   const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [], ...(keep < 0 && { tasks: undefined }) });
   const joinedRoom = keep > 0 && snapshot.joinedRoom ? { ...snapshot.joinedRoom, entries: snapshot.joinedRoom.entries.slice(-keep), hasMore: true } : undefined;
-  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), joinedRoom, ...(keep < 0 && { instances: undefined }) };
+  return { ...snapshot, live: undefined, liveItems: undefined, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), joinedRoom, ...(keep < 0 && { instances: undefined }) };
 }
 
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
@@ -132,10 +136,12 @@ export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage)
     groups: snapshot.groups.map((g) => ({ ...g, workerPermissions: g.workerPermissions && redactMessages(g.workerPermissions), messages: redactMessages(g.messages) })),
     // SAFETY: redactSecrets keeps the shape and only rewrites string values.
     joinedRoom: snapshot.joinedRoom && redactSecrets(snapshot.joinedRoom) as JoinedRoomDetail,
+    live: snapshot.live && redactSecrets(snapshot.live) as Record<string, string>,
+    liveItems: snapshot.liveItems && redactSecrets(snapshot.liveItems) as Record<string, string>,
   };
   for (const keep of TRIMS) {
     try {
-      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(trimmed(redacted, keep)));
+      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(keep === "history" ? { ...redacted, live: undefined, liveItems: undefined } : trimmed(redacted, keep)));
       return;
     } catch (error) {
       // over quota: shorter tails next; blocked: a reload just shows the connecting screen

@@ -10,6 +10,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resetArrivalGlow } from "@/lib/arrival-glow";
+import { forgetJoinedRoom, noteJoinedRoom } from "@/lib/joined-rooms";
+import { saveJoinedRoomLayout } from "@/lib/sidebar-order";
 import { messageVisible } from "@/lib/room-transcript";
 import { collapsedUnreadCount } from "@/lib/unread";
 import type { Message } from "@/state/store";
@@ -287,6 +289,43 @@ describe("Sidebar unread count", () => {
         expect(rowControl(view.host, id).control?.getAttribute("aria-label")).toContain(locale === "ko" ? "새 메시지 2개" : "2 new");
       }
       expect(rowControl(view.host, "open").control?.getAttribute("aria-label")).not.toContain(locale === "ko" ? "새 메시지" : "new");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each(["select", "focus"])("sends the last reply seen on %s before another reply can arrive", async (way) => {
+    const view = await mountSidebar({
+      bots: [bot("open"), bot("away", { unread: true, messages: [botText("first", 10)] })], groups: [],
+    });
+    try {
+      if (way === "focus") await act(async () => view.dispatch()({ type: "setWorkspaceOpen", open: true }));
+      await act(async () => view.dispatch()({ type: "select", id: "away" }));
+      if (way === "focus") {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        await act(async () => view.dispatch()({ type: "setWorkspaceOpen", open: false }));
+      }
+      const patch = vi.mocked(fetch).mock.calls.find(([path, init]) => path === "/api/bots/away" && init?.method === "PATCH");
+      expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ unread: false, readAt: 10 });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each(["bot", "group"])("keeps a newer %s badge when an old read comes back", async (kind) => {
+    const chat = kind === "bot" ? bot("away") : room("away");
+    const view = await mountSidebar({ bots: [bot("open"), ...(kind === "bot" ? [chat] : [])], groups: kind === "group" ? [chat] : [] });
+    try {
+      await act(async () => view.dispatch()({ type: "select", id: "open" }));
+      await sendFrame(replyFrame(chat.threadId, botText("first", 10)));
+      await sendFrame(replyFrame(chat.threadId, { ...botText("second", 20), parentId: "first" }));
+      const record = { ...chat, messages: undefined, activeLeafId: "second", readAt: 10 };
+      await sendFrame({ kind, [kind]: { ...record, unread: true } });
+      expect(unreadBadge(view.host, chat.id)).toBe("1");
+      await sendFrame({ kind, [kind]: { ...record, unread: false } });
+      expect(unreadBadge(view.host, chat.id)).toBe("1");
+      await sendFrame({ kind, [kind]: { ...record, unread: false, readAt: 20 } });
+      expect(unreadBadge(view.host, chat.id)).toBeNull();
     } finally {
       await view.unmount();
     }
@@ -652,6 +691,24 @@ describe("Sidebar arrival glow", () => {
       expect(expand()?.className).not.toContain("arrival-glow");
     } finally {
       await unmount();
+    }
+  });
+
+  it("counts the new lines of a joined room under its folded section", async () => {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_SECTIONS_KEY, JSON.stringify(["section:Ops"]));
+    saveJoinedRoomLayout({ walk: { section: "Ops" } });
+    const view = await mountSidebar({ bots: [bot("open")], groups: [] });
+    try {
+      await act(async () => noteJoinedRoom({
+        roomId: "walk", status: "joined", link: "live", me: { id: "me", name: "Kim" }, unread: 2,
+        state: { roomName: "Saturday walk", host: "Jun", people: [], bots: [] },
+      }));
+      expect(view.host.querySelector('[data-sidebar-row-id="joined:walk"]')).toBeNull();
+      expect(view.host.querySelector('[data-section="Ops"] [data-sidebar-section-unread]')?.textContent).toBe("2");
+    } finally {
+      await view.unmount();
+      forgetJoinedRoom("walk");
+      saveJoinedRoomLayout({});
     }
   });
 

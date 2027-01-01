@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { appMakerId, makeLine } from "../shared/app-maker.ts";
 import { answerText, askStates } from "../shared/open-question.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { settledAsk } from "./ask-user.ts";
@@ -235,6 +237,41 @@ function client(store: Store, botId: string, threadId: string, cardClaims?: Card
   }
   return { starts, post };
 }
+
+it.each(["Yes", "Allow", "Don't allow"])("sends %s as plain text after reopening a chat with a closed request", async text => {
+  const store = new Store(selection);
+  const { id, threadId } = store.createBot({}, { seedMessages: false });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: makeLine.en, sendId: appMakerId() });
+  const requestId = randomUUID();
+  const card = text === "Yes"
+    ? { title: "Your bot has a question", subtitle: "Use blue?", requestId, options: ["Yes", "No"], answered: "answer", answerText: "No" }
+    : { title: "Approval needed", subtitle: "Save the map?", requestId, options: ["Allow", "Don't allow"], tool: "edit", answered: "allow" };
+  store.appendMessage(threadId, { role: "bot", kind: "options", card });
+  store.appendMessage(threadId, { role: "user", kind: "text", text: "What about visitors?" });
+  const reopened = new Store(selection);
+  expect(reopened.activePath(threadId)[1]?.card).toMatchObject(card);
+  const screen = client(reopened, id, threadId);
+  const sent = await screen.post({ text, sendId: randomUUID() });
+  expect(sent.status).toBe(202);
+  expect(sent.message?.answersCard).toBeUndefined();
+  expect(screen.starts).toEqual([text]);
+});
+
+it.each([{}, { dismissed: true }, { answered: "North" }])("sends past an imported question without options %j", async patch => {
+  const { id, threadId } = new Store(selection).createBot({}, { seedMessages: false });
+  const legacy = join(DATA_DIR, `messages-${threadId}.json`);
+  const card = { title: "Choose", subtitle: "Which way?", askUser: true, staysOpen: true, ...patch };
+  writeFileSync(legacy, JSON.stringify([{ id: "q", at: 1, role: "bot", kind: "options", card }]));
+  new Store(selection);
+  expect(existsSync(legacy + ".imported")).toBe(true);
+  const reopened = new Store(selection);
+  const [asked] = reopened.activePath(threadId);
+  expect(asked?.card).toMatchObject(card);
+  expect(asked?.card).not.toHaveProperty("options");
+  const screen = client(reopened, id, threadId);
+  expect((await screen.post({ text: "A second detail", sendId: randomUUID() })).status).toBe(202);
+  expect(screen.starts).toEqual(["A second detail"]);
+});
 
 it.each([false, true])("keeps the receipt for the empty first task's replacement (another import: %s)", async (again) => {
   const store = new Store(selection);

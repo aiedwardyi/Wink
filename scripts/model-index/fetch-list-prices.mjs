@@ -205,7 +205,9 @@ export function openAIContextRates(html, price) {
 }
 
 export function parseXai(html, names) {
-  const text = pageText(html);
+  const text = pageText(html)
+    .replace(/ Beta \d+% off Long context/g, " Long context")
+    .replace(/List price (\$[\d.]+), beta price (\$[\d.]+) \1 \2(?=\s)/g, "$1");
   if (!/Model Context Short context Long context\s+Input Cached Output Input Cached Output/.test(text)) throw new Unverifiable("xAI pricing table header not found");
   const prices = {};
   for (const id of names) {

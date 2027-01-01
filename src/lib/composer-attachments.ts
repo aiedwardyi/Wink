@@ -599,7 +599,7 @@ export function attachedFilePreview(text: string, label = (name: string) => name
 }
 
 /** `names`: what each image was called, by its path. */
-type SplitMessage = { display: string; images: string[]; names: Record<string, string>; files: AttachedFile[]; tags: string[] };
+type SplitMessage = { display: string; images: string[]; names: Record<string, string>; originals?: Map<string, string>; files: AttachedFile[]; tags: string[] };
 
 /** Split a stored user message into its display text and the images and
  * files it attached, for transcript rendering. Tags never show in the bubble. */
@@ -629,19 +629,20 @@ function splitAttachments(text: string, label?: (name: string) => string): Split
     return "";
   });
   const files: AttachedFile[] = [];
+  let originals: Map<string, string> | undefined;
   const filePattern = label ? ATTACHED_FILE : new RegExp(`${ATTACHED_FILE.source}(?:\\s*\\n)?`, "g");
   display = display.replace(filePattern, (match, path: string, rest: string) => {
     tags.push(match.trim());
     const file = attachedFile(path, rest);
-    files.push(file);
-    if (file.preview && file.preview in names) names[file.preview] = file.name;
+    if (file.preview && Object.hasOwn(names, file.preview)) {
+      names[file.preview] = file.name;
+      (originals ??= new Map()).set(file.preview, file.path);
+    } else files.push(file);
     if (label) return label(file.name);
     return "";
   });
   display = display.replace(/\0PASTE(\d+)\0/g, (_match, index: string) => pasted[Number(index)] ?? "");
-  // a big picture's original shows as its smaller copy
-  const shown = files.filter((file) => !file.preview || !images.includes(file.preview));
-  return { display: display.trim(), images, names, files: shown, tags };
+  return { display: display.trim(), images, names, originals, files, tags };
 }
 
 const onOwnLines = (text: string, at: number, length: number) =>
@@ -714,6 +715,9 @@ const STORED = /[\\/]attachments[\\/][0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
 export function savedPictureUrl(file: AttachedFile): string | null {
   return (file.preview && attachmentImageUrl(file.preview)) || (STORED.test(file.path) ? attachmentImageUrl(file.path) : null);
 }
+
+/** File-only copies above the attachment limit were resized, too. */
+export const pictureOriginal = (file: AttachedFile) => file.preview && (file.size ?? 0) > IMAGE_MAX_BYTES ? file.path : undefined;
 
 /** Shared intake for the attach button and file drops on every device.
  * A file with no disk path that the attachment route won't take becomes an

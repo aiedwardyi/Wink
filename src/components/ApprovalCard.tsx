@@ -1,27 +1,20 @@
-// The approval box: what the bot wants to do, and three ways to answer.
-//
-// Deliberately not the lettered A/B/C list the onboarding card uses — an
-// approval is a decision about one concrete action, so it shows the tool
-// and the actual command/path in monospace, and the choices carry their
-// own behavior instead of being matched by their label text.
 import { Check, ShieldCheck, X } from "lucide-react";
-import { api, useStoreDispatch, useStoreSelect, type Bot, type Message } from "@/state/store";
+import { api, useStoreDispatch, useStoreSelect, visibleMessages, type Bot, type Group, type Message } from "@/state/store";
+import { currentAlarm, isOpenRequest } from "../../shared/open-question";
+import { pendingApproval, pendingApprovals, PendingApprovalActions } from "./PendingApproval";
 import { ApprovalDetail } from "./ApprovalDetail";
 import { MemoryCleanUndo } from "./MemoryCleanRow";
+import { useChatPreview } from "@/lib/chat-preview";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { cardOutcome } from "@/lib/routine-card";
-
-interface ToolLabels {
-  [tool: string]: string;
-}
 
 /** The tool's own name is noise to a human: mcp__ogb__computer_batch is
  * "computer batch", Bash is "run a command". */
 function toolLabel(tool?: string): string {
   if (!tool) return t("approval.action.generic");
   const bare = tool.replace(/^mcp__[^_]+__/, "").replace(/_/g, " ");
-  const nice: ToolLabels = {
+  const nice: Record<string, string> = {
     Bash: t("approval.action.runCommand"),
     Read: t("approval.action.readFile"),
     Write: t("approval.action.writeFile"),
@@ -54,14 +47,33 @@ function RoutineUndo({ routineId }: { routineId: string }) {
   );
 }
 
-export function ApprovalCard({
-  bot,
-  message,
-}: {
+function InlineDecision({ chat, bot, message, children }: { chat: Bot | Group; bot?: Bot; message: Message; children: React.ReactNode }) {
+  const dispatch = useStoreDispatch();
+  const routines = useStoreSelect(state => state.routines);
+  const group = "memberIds" in chat;
+  const visible = group ? chat.messages : visibleMessages(chat);
+  if (!currentAlarm(message, visible, routines)) return null;
+  if (pendingApprovals(visible, { ...chat, routines })[0]?.message.id === message.id) return children;
+  return (
+    <>
+      {children}
+      <PendingApprovalActions
+        pending={pendingApproval(message)}
+        threadId={chat.threadId}
+        bot={bot}
+        onCancelTurn={() => dispatch(group ? { type: "interruptGroup", groupId: chat.id } : { type: "interrupt", botId: chat.id })}
+      />
+    </>
+  );
+}
+
+export function ApprovalCard({ chat, bot, message }: {
+  chat?: Bot | Group;
   /** who is asking, for the "Name wants to …" line */
   bot?: Bot;
   message: Message;
 }) {
+  const preview = useChatPreview();
   const card = message.card;
   if (!card) return null;
   const outcome = cardOutcome(card);
@@ -72,6 +84,27 @@ export function ApprovalCard({
   const displayTool = isRoutineRequest
     ? routineAction === "create" ? "schedule_routine" : "manage_routine"
     : card.tool;
+
+  const status = (
+    <div className="mt-3 flex items-center gap-1.5 text-[13px] text-ink-secondary">
+      {outcome?.allowed ? (
+        <>
+          <Check size={14} className="text-success" />
+          {t(outcome.said)}
+          {madeAtOnce && routineId && <RoutineUndo routineId={routineId} />}
+        </>
+      ) : outcome ? (
+        <>
+          <X size={14} /> {t(outcome.said)}
+        </>
+      ) : (
+        <>
+          <ShieldCheck size={14} className="text-accent" />
+          {isRoutineRequest ? t("approval.waitConfirm") : t("approval.waitAnswer")}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -100,26 +133,8 @@ export function ApprovalCard({
         </div>
       )}
 
-      {/* The decision lives in the composer (one place to answer, and it
-          can't be scrolled past); here we only record what happened. */}
-      <div className="mt-3 flex items-center gap-1.5 text-[13px] text-ink-secondary">
-        {outcome?.allowed ? (
-          <>
-            <Check size={14} className="text-success" />
-            {t(outcome.said)}
-            {madeAtOnce && routineId && <RoutineUndo routineId={routineId} />}
-          </>
-        ) : outcome ? (
-          <>
-            <X size={14} /> {t(outcome.said)}
-          </>
-        ) : (
-          <>
-            <ShieldCheck size={14} className="text-accent" />
-            {isRoutineRequest ? t("approval.waitConfirm") : t("approval.waitAnswer")}
-          </>
-        )}
-      </div>
+      {chat && !preview && isOpenRequest(message) && card.tool
+        ? <InlineDecision chat={chat} bot={bot} message={message}>{status}</InlineDecision> : status}
     </div>
   );
 }

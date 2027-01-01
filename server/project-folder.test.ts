@@ -7,8 +7,10 @@ import { auditPrompt } from "../shared/github-prompt.ts";
 
 import { WORKSPACES_DIR } from "./workspace.ts";
 import { Store } from "./store.ts";
+import { testHome } from "./testing/test-home.ts";
 import {
   applyResolvedProjectFolder,
+  checkProjectFolders,
   pathContainedBy,
   projectFolderPrompt,
   projectNotesPrompt,
@@ -95,6 +97,14 @@ describe("resolveProjectFolder", () => {
         userTexts: [`can you add tests in ${orbit} today?`],
       }),
     ).toEqual({ cwd: orbit, source: "named" });
+  });
+
+  it.runIf(process.platform === "win32")("finds an unquoted path with a space in its parent", () => {
+    const garden = folder("Garden Park");
+    const orbit = folder("orbit", {}, garden);
+    expect(resolveProjectFolder({ userTexts: [`can you add tests in ${orbit} today?`] })).toEqual({ cwd: orbit, source: "named" });
+    const nested = folder("orbit", {}, folder("Garden Tools", {}, garden));
+    expect(resolveProjectFolder({ userTexts: [`use ${nested} today`] })).toEqual({ cwd: nested, source: "named" });
   });
 
   it("matches a named project to a recent folder basename or scouted name", () => {
@@ -508,6 +518,97 @@ describe("applyResolvedProjectFolder", () => {
     ).toBe(billing);
     expect(remembered).toEqual([billing]);
     expect(forgotten).toEqual(["cleared"]);
+  });
+
+  it.each(["사진모음을 쓰지 말아 주세요", "사진모음 폴더는 사용하지 마세요", "사진모음 말고".normalize("NFD")])("forgets a rejected folder without changing a pin: %s", (text) => {
+    const project = folder("사진모음");
+    for (const pin of [undefined, folder("pinned")]) {
+      const remember = vi.fn();
+      const forget = vi.fn();
+      expect(applyResolvedProjectFolder({
+        pin, remembered: project, userTexts: [text], recentPaths: [project], searchRoots: [], remember, forget,
+      })).toBe(pin);
+      expect(remember).not.toHaveBeenCalled();
+      expect(forget).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each([
+    ["Wink", "Don't use Wink Today please"],
+    ["겨울 여행", "겨울 여행 폴더 쓰지 마"], ["My App", "My App 말고"], ["Moonlight", "Do not touch Moonlight"],
+    ["겨울 여행", "not the 겨울 여행 folder".normalize("NFD")],
+    ["해바라기", "해바라기 폴더 열지 마"], ["해바라기", "해바라기 폴더 보지 마세요"],
+    ["해바라기", "해바라기 폴더에서 작업하지 마"], ["해바라기", "해바라기 폴더는 안 돼요"],
+    ["해바라기", "해바라기 폴더는 싫어요"], ["해바라기", "해바라기 폴더는 빼 주세요"],
+  ] as const)("forgets %s after %s", (name, text) => {
+    const project = folder(name);
+    const remember = vi.fn(), forget = vi.fn();
+    expect(applyResolvedProjectFolder({ remembered: project, userTexts: [text], recentPaths: [project], searchRoots: [], remember, forget })).toBeUndefined();
+    expect(remember).not.toHaveBeenCalled();
+    expect(forget).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Use Atlas, not Atlas Archive.", "Do not use Atlas Archive. Use Atlas instead."])("keeps the chosen folder in a new chat: %s", async (text) => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const bot = store.createBot({ name: "Nova" }, { seedMessages: false });
+    for (const name of ["Atlas", "Atlas Archive", "Willow"]) {
+      const cwd = join(testHome(), name);
+      mkdirSync(cwd, { recursive: true });
+      const owner = name === "Willow" ? bot : store.createBot({ name }, { seedMessages: false });
+      store.rememberProjectCwd(owner.id, cwd);
+    }
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text });
+    const userTexts = userProjectTexts(store.activePath(bot.threadId));
+    const input = { userTexts, remembered: bot.lastProjectCwd, recentPaths: projectPathsFromRecords({ bots: store.bots }), searchRoots: [] };
+    const cwd = applyResolvedProjectFolder({
+      ...input, checked: await checkProjectFolders(input),
+      remember: (path) => store.rememberProjectCwd(bot.id, path), forget: () => store.forgetProjectCwd(bot.id),
+    });
+    const pinned = store.pinTaskCwd(bot.id, bot.threadId, cwd);
+    store.flushSaves();
+    expect([pinned && basename(pinned), bot.lastProjectCwd && basename(bot.lastProjectCwd)]).toEqual(["Atlas", "Atlas"]);
+  });
+
+  it.each(["Do not use Atlas Archive.", "Atlas Archive 말고", "Atlas Archive 폴더는 쓰지 마"])("does not take a shorter name from inside the refused one: %s", (text) => {
+    const atlas = folder("Atlas"), archive = folder("Atlas Archive"), willow = folder("Willow");
+    const input = { remembered: willow, recentPaths: [atlas, archive, willow], searchRoots: [] };
+    expect(resolveProjectFolder({ ...input, userTexts: [text] })).toEqual({ cwd: willow, source: "remembered" });
+    expect(resolveProjectFolder({ ...input, userTexts: ["Open Atlas Archive", text] })).toEqual({ cwd: willow, source: "remembered" });
+  });
+
+  it.each([
+    ["Atlas Archive 말고 Atlas 써 줘", "Atlas"], ["Atlas 말고 Atlas Archive 써 줘", "Atlas Archive"],
+    ["Do not use Atlas 대신 Moonlight 써", "Moonlight"], ["Do not open Atlas Archive yet, first fix Atlas", "Atlas"],
+    ["Open Atlas.", "Atlas"], ["Don't use Atlas Archive. Use Atlas.", "Atlas"],
+  ])("takes the name said beside a refusal: %s", (text, name) => {
+    const recentPaths = ["Atlas", "Atlas Archive", "Moonlight", "Willow"].map((each) => folder(each));
+    const got = resolveProjectFolder({ remembered: recentPaths[3], recentPaths, searchRoots: [], userTexts: [text] });
+    expect([got.cwd && basename(got.cwd), got.source]).toEqual([name, "named"]);
+  });
+
+  it.each(["Do not use Atlas archive.", "Do not use atlas archive, please."])("takes no name out of a refusal in small letters: %s", (text) => {
+    const recentPaths = ["Atlas", "Atlas Archive", "Willow"].map((name) => folder(name));
+    expect(resolveProjectFolder({ remembered: recentPaths[2], recentPaths, searchRoots: [], userTexts: [text] })).toEqual({ cwd: recentPaths[2], source: "remembered" });
+  });
+
+  it("does not take a remembered short name when the refused longer one is only on the disk", () => {
+    const home = folder(), atlas = folder("Atlas"), willow = folder("Willow");
+    folder("Atlas Archive", {}, home);
+    for (const text of ["Do not use Atlas Archive.", "Atlas Archive 말고"]) {
+      expect(resolveProjectFolder({ remembered: willow, recentPaths: [atlas, willow], searchRoots: [home], userTexts: [text] })).toEqual({ cwd: willow, source: "remembered" });
+    }
+  });
+
+  it("rules out the longest name found on a search walk", () => {
+    const home = folder();
+    const atlas = folder("Atlas", {}, home);
+    folder("other", { "README.md": "# Atlas Archive\n" }, home);
+    expect(resolveProjectFolder({ searchRoots: [home], userTexts: ["Use Atlas, not Atlas Archive."] })).toEqual({ cwd: atlas, source: "named" });
+  });
+
+  it("takes the folder named after a refusal", () => {
+    const first = folder("겨울 여행"), second = folder("Moonlight");
+    expect(resolveProjectFolder({ recentPaths: [first, second], searchRoots: [], userTexts: ["오늘은 겨울 여행 말고 Moonlight 써 줘"] })).toEqual({ cwd: second, source: "named" });
   });
 
   it("keeps the pin and still forgets a ruled-out remember so it cannot stick later", () => {

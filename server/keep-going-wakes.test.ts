@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { on } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,7 +20,7 @@ const observe = join(home, "observe.mjs");
 const sent: { botId: string; turnId: string; token: string }[] = [];
 const checks = new Map<string, object>();
 let server: ChildProcess;
-let held = false;
+let held: string | undefined;
 let log = "";
 
 async function api(method: string, path: string, body?: object, token?: string) {
@@ -32,10 +33,16 @@ async function api(method: string, path: string, body?: object, token?: string) 
 
 const bot = async (id: string) => (await api("GET", "/api/bots")).body.bots.find((b: { id: string }) => b.id === id);
 
+async function finished(id: string) {
+  for await (const [message] of on(server, "message")) if (message === "finished:" + id) return;
+}
+
 async function makeBot(name: string, autoApprove: boolean) {
   const { id, threadId } = (await api("POST", "/api/bots", {})).body.bot as { id: string; threadId: string };
   await api("PATCH", `/api/bots/${id}`, { name, autoApprove, modelSelection: { instanceId: "codex", model: "gpt-fake", mode: "pinned" } });
+  const done = finished(id);
   await api("POST", `/api/bots/${id}/messages`, { text: "Hello" });
+  await done;
   await vi.waitFor(async () => expect((await bot(id)).busy).toBe(false));
   return { id, threadId };
 }
@@ -48,6 +55,7 @@ beforeAll(async () => {
   }));
   writeFileSync(join(home, "clock"), `=${now}`);
   writeFileSync(observe, `
+    import { AsyncLocalStorage } from "node:async_hooks";
     import { randomUUID } from "node:crypto";
     import { writeFileSync } from "node:fs";
     import { BUILT_IN_DRIVERS } from "${pathToFileURL(join(here, "drivers", "builtIn.ts")).href}";
@@ -84,12 +92,14 @@ beforeAll(async () => {
         process.send({ planned: msg.threadId });
       }
       if (msg.check) {
+        const wake = new AsyncLocalStorage();
         const pending = ProviderUpdates.prototype.pending;
-        ProviderUpdates.prototype.pending = () => {
+        ProviderUpdates.prototype.pending = function(kind) {
+          if (!wake.getStore()) return pending.call(this, kind);
           ProviderUpdates.prototype.pending = pending;
-          return new Promise(resolve => { release = resolve; process.send({ held: true }); });
+          return new Promise(resolve => { release = resolve; process.send({ held: msg.check }); });
         };
-        void mode.check(msg.check);
+        void wake.run(msg.check, () => mode.check(msg.check));
       }
       if (msg === "ready") release();
       if (msg.hold) hold = msg.hold;
@@ -110,6 +120,7 @@ beforeAll(async () => {
         const finish = () => {
           event("item.completed", { itemType: "assistant_text", text: "Done." });
           event("turn.completed", { ok: true });
+          process.send("finished:" + botId);
         };
         event("turn.started");
         process.send({ botId, turnId, token });
@@ -142,10 +153,10 @@ async function boot() {
   let errors = "";
   server.stdout!.on("data", chunk => { log += chunk; });
   server.stderr!.on("data", chunk => { errors += chunk; });
-  server.on("message", (event: typeof sent[number] & { held?: boolean; planned?: string; id: string; result?: object }) => {
+  server.on("message", (event: typeof sent[number] & { held?: string; planned?: string; id: string; result?: object }) => {
     if (event.turnId) sent.push(event);
     if (event.result) checks.set(event.id, event.result);
-    if (event.held) held = true;
+    if (event.held) held = event.held;
     if (event.planned) planned.add(event.planned);
   });
   await vi.waitFor(async () => {
@@ -193,13 +204,16 @@ it("counts no start when Off cancels a wake during the update check", async () =
   const sends = () => sent.filter(turn => turn.botId === id).length;
   const before = sends();
   server.send({ check: id });
-  await vi.waitFor(() => expect(held).toBe(true), { timeout: 10_000 });
+  await vi.waitFor(() => expect(held).toBe(id), { timeout: 10_000 });
   try {
     expect((await api("POST", `/api/bots/${id}/keep-going`, { on: false })).status).toBe(200);
   } finally {
     server.send("ready");
   }
-  await vi.waitFor(async () => expect((await bot(id)).busy).toBe(false));
+  await vi.waitFor(async () => {
+    expect(checks.has(id)).toBe(true);
+    expect((await bot(id)).busy).toBe(false);
+  });
   const { receipts } = JSON.parse(readFileSync(join(data, "keep-going.json"), "utf8")).bots[id];
   expect(sends() - before).toBe(0);
   expect.soft(receipts.filter((r: { outcome: string }) => r.outcome === "pending")).toEqual([]);
@@ -211,10 +225,9 @@ it("holds a stop the person types while the bot's own wake runs", async () => {
   const from = { fromBotId: id, fromThreadId: (await bot(id)).threadId };
   const turns = () => sent.filter(turn => turn.botId === id);
   const before = turns().length;
-  held = false;
   server.send({ hold: id });
   server.send({ check: id });
-  await vi.waitFor(() => expect(held).toBe(true), { timeout: 10_000 });
+  await vi.waitFor(() => expect(held).toBe(id), { timeout: 10_000 });
   server.send("ready");
   await vi.waitFor(() => expect(turns()).toHaveLength(before + 1), { timeout: 10_000 });
   const wake = turns().at(-1)!;
@@ -234,10 +247,12 @@ it("resumes the active step before a pending one after a clean restart", async (
   ]);
   await stopHarness(server);
   await boot();
+  const done = finished(id);
   server.send({ advanceTo: now + KEEP_GOING_INTERVAL_MS + 1_000 });
   await vi.waitFor(() => expect(checks.has(id)).toBe(true), { timeout: 10_000 });
-  await vi.waitFor(async () => expect((await bot(id)).busy).toBe(false));
   expect(checks.get(id)).toEqual({ dispatched: "Step 1: migrate database" });
+  await done;
+  await vi.waitFor(async () => expect((await bot(id)).busy).toBe(false));
   expect(JSON.parse(readFileSync(join(data, "keep-going.json"), "utf8")).bots[id].receipts).toMatchObject([
     { step: "Step 1: migrate database", outcome: "pending" },
   ]);

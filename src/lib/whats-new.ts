@@ -480,6 +480,7 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.366": { tile: "none", reason: "Wink no longer stands still in big chats and updates close it at once; no feature tile this release." },
   "1.0.367": { tile: "none", reason: "The new start page shows itself to new people; no feature tile this release." },
   "1.0.368": { tile: "none", reason: "Skip in setup leads to the start page and the first app looks designed; no feature tile this release." },
+  "1.0.369": { tile: "none", reason: "The phone speaks first after a scan, Folders, search, reading and phone fixes; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

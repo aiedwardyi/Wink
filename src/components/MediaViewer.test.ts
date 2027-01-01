@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { Window as DomWindow } from "happy-dom";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,9 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { MediaViewer } from "./MediaViewer";
 import { MediaViewerProvider, ReadableImage } from "./MediaViewerProvider";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { AttachedImageGallery } from "./AttachmentPreview";
+import { composeMessage, fileAttachment, splitAttachedImages } from "@/lib/composer-attachments";
+import { linkedFileSrc } from "@/lib/chat-media";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,6 +22,17 @@ vi.mock("mdast-util-from-markdown", async (original) => {
 });
 
 const image = { src: "/api/attachments/collage.png", name: "collage.png" };
+const large = { ...image, original: linkedFileSrc("chat", "/pics/collage.png"), retryPicture: true };
+const slowPhoto = () => {
+  let answer!: (res: Response) => void;
+  const pending = new Promise<Response>((resolve) => { answer = resolve; });
+  const read = vi.fn((url: string, _init: RequestInit) => url === "/next" ? new Promise<Response>(() => {}) : pending);
+  vi.stubGlobal("fetch", read);
+  vi.stubGlobal("Image", class { src = ""; decode = async () => {}; });
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:whole");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  return { read, create, revoke, arrive: (status = 200) => act(async () => answer(new Response("photo", { status }))) };
+};
 const roots: Root[] = [];
 const render = async (element: React.ReactNode) => {
   const host = document.createElement("div");
@@ -44,11 +59,146 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
   document.body.innerHTML = "";
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe("media reader regressions", () => {
+  it("can reopen an inline picture after a transient error and retry in the viewer", async () => {
+    const text = "![Lake](C:\\photos\\lake.png)";
+    const { host } = await render(createElement(ChatMarkdown, { text, threadId: "t1" }));
+    const image = host.querySelector("img")!;
+    const src = image.getAttribute("src");
+    await act(async () => image.dispatchEvent(new Event("error")));
+    await act(async () => window.dispatchEvent(new Event("online")));
+    const opener = host.querySelector<HTMLImageElement>("img")?.closest<HTMLButtonElement>("button:not(.hidden)");
+    await act(async () => opener?.click());
+    expect(Boolean(stage())).toBe(true);
+    await act(async () => stage().querySelector("img")!.dispatchEvent(new Event("error")));
+    await act(async () => stage().querySelector("button")!.click());
+    expect(stage().querySelector("img")?.getAttribute("src")).toContain(src + "&retry=1");
+    await act(async () => stage().querySelector("img")!.dispatchEvent(new Event("load")));
+    expect(Boolean(stage().querySelector("[data-viewer-loading]"))).toBe(false);
+  });
+
+  for (const device of ["desktop", "phone"]) it.each(["viewer retry", "restored picture"])(device + " clears the failure after %s", async route => {
+    (window as unknown as DomWindow).happyDOM.setViewport({ width: device === "phone" ? 390 : 1320, height: 800 });
+    const { host, root } = await render(null);
+    const draw = (name: string) => act(async () => root.render(createElement(ChatMarkdown, { text: "![Lake](C:\\photos\\" + name + ".png)", threadId: "t1" })));
+    await draw("lake");
+    const inline = () => host.querySelector("img")!;
+    const src = inline().getAttribute("src");
+    await act(async () => inline().dispatchEvent(new Event("error")));
+    if (route === "viewer retry") {
+      await act(async () => inline().closest("button")!.click());
+      await act(async () => stage().querySelector("img")!.dispatchEvent(new Event("error")));
+      await act(async () => stage().querySelector("button")!.click());
+      expect(stage().querySelector("img")!.getAttribute("src")).toBe(src + "&retry=1");
+      await act(async () => stage().querySelector("img")!.dispatchEvent(new Event("load")));
+      expect(Boolean(stage().querySelector("[data-viewer-loading]"))).toBe(false);
+      await act(async () => document.querySelector<HTMLElement>("[data-viewer-close]")!.click());
+      await vi.waitFor(() => expect(Boolean(stage())).toBe(false));
+      expect(inline().getAttribute("src")).toBe(src + "&retry=1");
+    } else {
+      await draw("bridge");
+      expect(inline().getAttribute("src")).not.toBe(src);
+      await draw("lake");
+      expect(inline().getAttribute("src")).toBe(src);
+      await act(async () => inline().dispatchEvent(new Event("load")));
+    }
+    expect(host.querySelector('[role="status"]')?.textContent ?? "").toBe("");
+  });
+
+  it("shows the small picture immediately and saves the original while it is on its way", async () => {
+    const photo = slowPhoto();
+    const path = "/pics/lake.png";
+    const text = composeMessage("", [{ ...fileAttachment("lake.png", path, 12 * 1024 ** 2), preview: "/att/small.webp" }]);
+    const messages = [{ id: "m1", role: "user", kind: "text", text }];
+    const children = createElement(AttachedImageGallery, { sent: splitAttachedImages(text) });
+    const { host } = await render(createElement(MediaViewerProvider, { threadId: "chat", messages, children }));
+    const saved: Array<string | null> = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.getAttribute("href")); });
+    try {
+      expect(host.querySelector("img")?.getAttribute("src")).toBe("/api/attachments/small.webp");
+      await act(async () => host.querySelector("button")!.click());
+      const picture = await load();
+      expect(picture.getAttribute("src")).toBe("/api/attachments/small.webp");
+      expect(stage().querySelector("[data-viewer-loading]")).toBeNull();
+      expect(photo.read.mock.calls[0]?.[0]).toBe(linkedFileSrc("chat", path));
+      document.querySelector<HTMLButtonElement>("[data-viewer-download]")!.click();
+      expect(saved).toEqual([linkedFileSrc("chat", path)]);
+      await photo.arrive(404);
+      expect(stage().querySelector("img")?.getAttribute("src")).toBe("/api/attachments/small.webp");
+      expect(stage().textContent).toBe("");
+      expect(photo.read).toHaveBeenCalledTimes(1);
+    } finally {
+      click.mockRestore();
+    }
+  });
+
+  it("still swipes at fit when the preview was rounded to a whole pixel", async () => {
+    const photo = slowPhoto();
+    const onNavigate = vi.fn();
+    await render(createElement(MediaViewer, { image: large, next: true, onNavigate, onClose: vi.fn() }));
+    await load(533, 1600);
+    await photo.arrive();
+    await load(1600, 4800);
+    await act(async () => { pointer("pointerdown", 300, 200); pointer("pointermove", 100, 200); pointer("pointerup", 100, 200); });
+    expect(onNavigate).toHaveBeenCalledWith(1);
+  });
+
+  it.each(["drag", "pinch"])("keeps the same spot under a moving finger during a %s as the original replaces the zoomed preview", async (gesture) => {
+    const photo = slowPhoto();
+    const { root } = await render(createElement(MediaViewer, { image: large, onClose: vi.fn() }));
+    const preview = await load(1200, 1600);
+    await act(async () => {
+      pointer("pointerdown", 150, 350); pointer("pointerdown", 220, 350, 2);
+      pointer("pointermove", 340, 350, 2);
+      if (gesture === "drag") pointer("pointerup", 340, 350, 2);
+      pointer("pointermove", 170, 350);
+    });
+    await frame();
+    const spot = (img: HTMLImageElement, x: number, y: number) => {
+      const [left, top, scale] = /translate3d\(([-\d.]+)px, ([-\d.]+)px, 0\) scale\(([\d.]+)\)/.exec(img.style.transform)!.slice(1).map(Number);
+      return [(x - left) / (scale * parseFloat(img.style.width)), (y - top) / (scale * parseFloat(img.style.height))];
+    };
+    const before = spot(preview, 170, 350);
+    const width = parseFloat(preview.style.width) * Number(stage().dataset.zoom);
+    expect(stage().dataset.fit).toBe("false");
+    await photo.arrive();
+    const full = await load(3600, 4800);
+    expect(full.getAttribute("src")).toBe("blob:whole");
+    expect(stage().querySelectorAll("img")).toHaveLength(1);
+    expect(parseFloat(full.style.width) * Number(stage().dataset.zoom)).toBeCloseTo(width, 6);
+    expect(spot(full, 170, 350)).toEqual(before.map(n => expect.closeTo(n, 6)));
+    await act(async () => pointer("pointermove", 180, 350));
+    await frame();
+    expect(spot(full, 180, 350)).toEqual(before.map(n => expect.closeTo(n, 6)));
+    await act(async () => root.render(null));
+    expect(photo.revoke).toHaveBeenCalledWith("blob:whole");
+  });
+
+  it.each(["close", "swipe"])("stops the original on %s and ignores a late answer", async (action) => {
+    const photo = slowPhoto();
+    const next = { ...image, src: "/api/attachments/next.png", original: "/next" };
+    const { root } = await render(createElement(MediaViewer, {
+      image: large, next: true,
+      onClose: () => root.render(null),
+      onNavigate: () => root.render(createElement(MediaViewer, { image: next, onClose: vi.fn() })),
+    }));
+    await load();
+    await act(async () => {
+      if (action === "close") document.querySelector<HTMLButtonElement>("[data-viewer-close]")!.click();
+      else { pointer("pointerdown", 300, 200); pointer("pointermove", 100, 200); pointer("pointerup", 100, 200); }
+    });
+    expect(photo.read.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+    await photo.arrive();
+    expect(photo.create).not.toHaveBeenCalled();
+    if (action === "close") expect(stage()).toBeNull();
+    else expect(stage().querySelector("img")?.getAttribute("src")).toBe(next.src);
+  });
+
   it.each(["precision", "wink-day"])("keeps the viewer black with light controls in %s", async (skin) => {
     document.documentElement.dataset.skin = skin;
     try {
@@ -164,6 +314,13 @@ describe("media reader regressions", () => {
     expect(onNavigate).toHaveBeenCalledWith(1);
     await act(async () => { pointer("pointerdown", 190, 200); pointer("pointermove", 190, 360); pointer("pointerup", 190, 360); });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the download and explains a broken video as a file", async () => {
+    await render(createElement(MediaViewer, { image: { src: "/walk.mp4", name: "walk.mp4", video: true }, onClose: vi.fn() }));
+    await act(async () => stage().querySelector("video")!.dispatchEvent(new Event("error")));
+    expect(stage().textContent).toContain("Could not show this file");
+    expect(document.querySelector("[data-viewer-download]")?.getAttribute("aria-label")).toContain("walk.mp4");
   });
 
   it("hands Space back to a video after a seek or its full screen button", async () => {

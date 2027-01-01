@@ -42,7 +42,7 @@ export function ShowCard({ threadId, path, note, room, pictureSrc, onOpen, onMen
   const seen = useSeen(box, Boolean(clip));
   const thumb = useThumb(clip, true, !clip || !seen);
   const poster = clip && thumb !== clip ? thumb : undefined;
-  if (playing) return <InlineAudio src={playing} autoPlay />;
+  if (playing) return <InlineAudio src={playing} name={name} autoPlay />;
   return (
     <button
       type="button"

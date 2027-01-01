@@ -108,6 +108,15 @@ describe("model watch", () => {
     assert.deepEqual(report.engines.grok.modelNew, []);
   });
 
+  it("treats both Grok 5 ids as optional for each login", async () => {
+    for (const id of ["", "grok-5-beta", "grok-5"]) {
+      const grok = grokMatching() + (id ? "  - " + id + "\n" : "");
+      const { report } = await watchModels({ tools: replay({ grok }), wink: winkModels(), dir: tempDir() });
+      assert.deepEqual(report.engines.grok.modelGone, []);
+      assert.deepEqual(report.engines.grok.modelNew, []);
+    }
+  });
+
   it("keeps a Codex id no Wink list knows as a new model", async () => {
     const level = (effort) => ({ effort });
     const codex = JSON.stringify({ models: [...wink.codex.offered.keys(), "gpt-5.6-luna"].map((slug) => ({ slug, display_name: slug, visibility: "list", upgrade: null, supported_reasoning_levels: ["low", "max"].map(level) })) });

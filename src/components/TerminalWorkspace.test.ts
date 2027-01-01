@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Bot, ScrollText } from "lucide-react";
-import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 
 type MockTermLink = { text: string; activate: (event: MouseEvent, text: string) => void };
 type MockLinksOptions = {
@@ -66,6 +66,11 @@ const terminal = vi.hoisted(() => {
     hasSelection: vi.fn(() => false),
     getSelection: vi.fn(() => ""),
     clearSelection: vi.fn(),
+    getSelectionPosition: vi.fn((): { start: { x: number; y: number }; end: { x: number; y: number } } | undefined => undefined),
+    select: vi.fn(),
+    scrollToTop: vi.fn(),
+    scrollToLine: vi.fn(),
+    buffer: { active: { viewportY: 0, baseY: 0, getLine: (_row: number): { translateToString(): string } | undefined => undefined } },
     input: vi.fn(),
     modes: { bracketedPasteMode: false },
     onData: vi.fn((cb: (data: string) => void) => {
@@ -135,6 +140,7 @@ import { api, initialState, reducer, type Bot as BotState, type Message } from "
 
 let root: ReturnType<typeof createRoot>;
 let host: HTMLElement;
+type LiveOutput = import("@/lib/web-terminal-bridge").LiveOutput;
 type TerminalBridge = NonNullable<NonNullable<Window["ogb"]>["terminal"]>;
 type TerminalSnapshot = Extract<Awaited<ReturnType<TerminalBridge["open"]>>, { id: string }>;
 afterEach(async () => {
@@ -192,6 +198,56 @@ it("joins the snapshot to live output once and retains the renderer across visib
   expect(terminal.options).toMatchObject({ fontFamily: '"Example Nerd Font", monospace', fontSize: 16, theme: { background: "#303446", red: "#e78284" }, minimumContrastRatio: 4.5 });
   await act(async () => applyTerminalMatch(false));
   expect(terminal.options).toMatchObject({ fontSize: 13, minimumContrastRatio: 4.5 });
+});
+
+function terminalReader() {
+  const buffer = terminal.buffer.active;
+  onTestFinished(() => { terminal.buffer.active = buffer; });
+  const bridge: TerminalBridge = { appearance: vi.fn(async () => null), open: vi.fn(async ({ botId }) => ({ id: `session-${botId}`, cwd: "C:\\work", shell: "pwsh.exe", output: "rows", seq: 1, exitCode: null })), write: vi.fn(), resize: vi.fn(async () => {}), onData: () => vi.fn(), onExit: () => vi.fn() };
+  mountBridge(bridge);
+  return async (id: string) => {
+    await act(async () => root.render(createElement(TerminalWorkspace, { key: id, bot: { id, name: id, cwd: "C:\\work" }, visible: true, focusBlocked: false, onClose: vi.fn() })));
+    await act(async () => { await Promise.resolve(); });
+  };
+}
+
+it("comes back to the rows somebody read and marked, also when the oldest rows are gone", async () => {
+  const visit = terminalReader();
+  const lines = (from: number) => ({ viewportY: 40, baseY: 40, getLine: (row: number) => ({ translateToString: () => `row ${from + row}` }) });
+  terminal.buffer.active = lines(0);
+  await visit("reader");
+  expect(terminal.scrollToLine).not.toHaveBeenCalled();
+  terminal.buffer.active = { ...lines(0), viewportY: 12 };
+  terminal.getSelectionPosition.mockReturnValueOnce({ start: { x: 3, y: 14 }, end: { x: 5, y: 15 } });
+  await visit("other");
+  expect(terminal.scrollToLine).not.toHaveBeenCalled();
+  terminal.buffer.active = lines(2);
+  await visit("reader");
+  expect(terminal.scrollToLine.mock.calls).toEqual([[10]]);
+  expect(terminal.select.mock.calls).toEqual([[3, 12, 82]]);
+  await visit("other");
+  await visit("reader");
+  expect(terminal.scrollToLine).toHaveBeenCalledTimes(1);
+});
+
+it.each(["unique", "changed", "repeated"])("restores a mark below repeated status lines only when the passage is clear (%s)", async (kind) => {
+  const visit = terminalReader();
+  const rows = Array.from({ length: 5100 }, (_, at) => "row-" + String(at).padStart(4, "0"));
+  for (const at of [200, 210]) rows.splice(at, 3, "building", "checking", "waiting");
+  const lines = (from: number) => ({ viewportY: 5000, baseY: 5000, getLine: (row: number) => ({ translateToString: () => rows[from + row]! }) });
+  terminal.buffer.active = lines(0);
+  await visit("reader");
+  terminal.buffer.active.viewportY = 200;
+  terminal.getSelectionPosition.mockReturnValueOnce({ start: { x: 0, y: 204 }, end: { x: 8, y: 204 } });
+  await visit("other");
+  if (kind === "changed") rows[204] = "replaced";
+  if (kind === "repeated") rows.copyWithin(210, 200, 205);
+  terminal.buffer.active = lines(10);
+  await visit("reader");
+  if (kind === "unique") {
+    expect(terminal.scrollToLine.mock.calls).toEqual([[190]]);
+    expect(terminal.select.mock.calls).toEqual([[0, 194, 8]]);
+  } else expect(terminal.select).not.toHaveBeenCalled();
 });
 
 it("changes only terminal font size on Ctrl-wheel", async () => {
@@ -968,6 +1024,44 @@ it.each([
   Object.defineProperties(host.querySelector("[data-orbit-terminal] > div")!, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
   await act(async () => frame(0));
   expect(resize.mock.calls).toEqual(sizes.map((size) => ["session-alt", ...size]));
+});
+
+it("draws each piece of history at its own size, then fits, and what comes meanwhile after it", async () => {
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 0; });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const box = ["clientWidth", "clientHeight"].map((name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const);
+  for (const [name] of box) Object.defineProperty(HTMLElement.prototype, name, { configurable: true, value: 600 });
+  const steps: string[] = [];
+  const queue: Array<[string, (() => void)?]> = [];
+  const parse = async () => { for (let next; (next = queue.shift());) { steps.push(next[0]); next[1]?.(); await Promise.resolve(); } };
+  terminal.write.mockImplementation((data: string, cb?: () => void) => void queue.push([data, cb]));
+  terminal.resize.mockImplementation((cols: number, rows: number) => void steps.push(`${cols}x${rows}`));
+  try {
+    const resize = vi.fn(async () => { steps.push("fit"); });
+    const sizes = [{ at: 0, cols: 120, rows: 30 }, { at: 4, cols: 48, rows: 30 }, { at: 10, cols: 100, rows: 20 }];
+    const open = vi.fn(async () => ({ id: "sized", cwd: "C:\\work", shell: "pwsh.exe", output: "widenarrow", seq: 1, exitCode: null, cols: 100, rows: 20, sizes }));
+    let live!: (event: LiveOutput) => void;
+    const bridge: TerminalBridge = { appearance: vi.fn(async () => null), open, write: vi.fn(async () => {}), resize, onData: (cb) => { live = cb; return vi.fn(); }, onExit: () => vi.fn() };
+    const bot = mountBridge(bridge, { id: "bot-sized", name: "Sized", cwd: "C:\\work" });
+    await act(async () => root.render(createElement(TerminalWorkspace, { bot, visible: true, focusBlocked: false, onClose: vi.fn() })));
+    await act(async () => live({ id: "sized", seq: 2, data: "live" }));
+    await act(parse);
+    expect(steps).toEqual(["120x30", "wide", "48x30", "narrow", "100x20", "", "fit", "live"]);
+    steps.length = 0;
+    const done = vi.fn();
+    await act(async () => {
+      live({ id: "sized", seq: 3, data: "\x1bcwidenarrow", sizes: [sizes[0]!, { at: 6, cols: 48, rows: 30 }], done });
+      live({ id: "sized", seq: 4, data: "later" });
+    });
+    await act(parse);
+    expect(steps).toEqual(["120x30", "\x1bcwide", "48x30", "narrow", "later"]);
+    expect(done).toHaveBeenCalledOnce();
+    expect(terminal.refresh).toHaveBeenCalled();
+  } finally {
+    terminal.write.mockReset();
+    terminal.resize.mockReset();
+    for (const [name, old] of box) old ? Object.defineProperty(HTMLElement.prototype, name, old) : Reflect.deleteProperty(HTMLElement.prototype, name);
+  }
 });
 
 it("replays history at the PTY's size and fits only after the replay", async () => {

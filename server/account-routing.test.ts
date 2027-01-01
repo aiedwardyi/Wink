@@ -588,6 +588,26 @@ describe("engine default account routing", () => {
     expect(f.accounts.defaultFor("claude")).toBeUndefined();
   });
 
+  it("shows Grok 5 only when the current Main lists it, even with rotation", async () => {
+    const f = await fixture(false, "grok");
+    const [a, b] = f.added;
+    f.registry.get(b.id)!.models.options.push({ id: "grok-5-beta", label: "Grok 5" });
+    const slots = [a, b].map(({ id, generation }) => ({ id, base: "grok", engine: "grok" as const, generation, identity: id, loginKey: id }));
+    const bots = new BotAccounts(f.accounts, f.registry, f.store, { captured: () => null, rotation: () => ({
+      snapshot: () => slots, login: id => slots.find(slot => slot.id === id), allowed: () => true,
+      offers: (id, model) => f.registry.get(id)!.models.options.some(option => option.id === model),
+    }) });
+    const picks = async () => bots.pickerInstances(await f.registry.describe({ refresh: true }))
+      .find(row => row.instanceId === "grok")?.pickerModels?.options.map(option => option.id);
+    expect((await f.useDefault(a.id)).status).toBe(200);
+    expect(await picks()).not.toContain("grok-5-beta");
+    const bot = { modelSelection: { instanceId: "grok", model: "grok-5-beta" } };
+    expect(() => bots.resolve(bot)).toThrow("This account does not offer the selected model; choose a model first");
+    expect((await f.useDefault(b.id)).status).toBe(200);
+    expect(await picks()).toContain("grok-5-beta");
+    expect(bots.resolve(bot).instanceId).toBe(b.id);
+  });
+
   it("lets a new Grok bot made under a legacy grok-4.6 config switch Main", async () => {
     const f = await fixture(false, "grok");
     const home = join(f.root, "grok-home");

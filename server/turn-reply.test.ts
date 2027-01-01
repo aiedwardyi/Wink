@@ -258,6 +258,30 @@ describe("turnSummaries", () => {
     expect(settled(["Gate 4 is open.", "Gate 5 is open.", "Gate 4 is Open."])).toEqual([]);
   });
 
+  it.each(["commentary", "answer"] as const)("folds an exact opening %s line across a tool step", (replySource) => {
+    const { hidden, summaries } = hiding();
+    const text = "I checked the map.";
+    const line = { id: "ask" };
+    summaries.note("t1", "turn", "first", text, false, { replySource } as Message, line);
+    summaries.note("t1", "turn", "last", text + "\nNorth is clear.", false, { replySource: "final_answer", parentId: "tool" } as Message, line);
+    summaries.settle("t1", "turn");
+    expect(hidden).toEqual(["first"]);
+  });
+
+  it.each(["Yes, that works.", "네, 됩니다."])("folds an opening sentence on the same line: %s", (text) => {
+    expect(settled([text, text + " I changed two files."])).toEqual(["r0"]);
+    expect(settled([text, "First. " + text])).toEqual([]);
+  });
+
+  it("keeps a new word and folds only a complete opening line", () => {
+    const text = "I checked the map.";
+    expect(settled([text, "I checked the new map.\nNorth is clear."])).toEqual([]);
+    expect(settled(["Gate 4", "Gate 42\nNorth is clear."])).toEqual([]);
+    expect(settled(["Yes", "Yesterday it worked."])).toEqual([]);
+    expect(settled(["Gate 4", "Gate 4 is open."])).toEqual([]);
+    expect(unrestated([text + "\n", text + "\nNorth is clear."])).toEqual([text + "\nNorth is clear."]);
+  });
+
   it.each([["a picture", { pictures: { "menu.png": "m1" } }], ["a file", { roomFiles: [{ id: "f1" }] }]])("never hides a row with %s", (_label, held) => {
     const { hidden, summaries } = hiding();
     // SAFETY: only what a row holds is read.

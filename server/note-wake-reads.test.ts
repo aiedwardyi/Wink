@@ -3,7 +3,7 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { hasUnreadReplyWake, unreadMail } from "./mail.ts";
-import { activePathBack, applySyncedRows, ASK_BATCH, fillRowLists, firstSecretOnPath, insertMessage, lastStoredCompaction, listRowsOn, messageDatabase, onStoredPath, replaceThread, setActiveLeaf, stretchesUp } from "./message-db.ts";
+import { activePathBack, applySyncedRows, ASK_BATCH, fillRowLists, firstSecretOnPath, insertMessage, lastStoredCompaction, listRowsOn, messageDatabase, onStoredPath, replaceThread, setActiveLeaf, stretchesUp, withMessageTransaction } from "./message-db.ts";
 import { heldPaneNoteWaiting, isWakeNote, owedNotes, paneNoteWaiting, paneWakeEnabled, paneWakeStart, reportWake, wakeNoteWaiting } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
 import { countRows } from "./testing/count-rows.ts";
@@ -327,11 +327,14 @@ it("asks for branch points in small pieces while a chat is rechecked, however ma
   const line = (id: string, parentId: string | null): Message => ({ id, at: 1, role: "bot", kind: "activity", parentId });
   const rows = Array.from({ length: 6_000 }, (_, i) => line(`s${i}`, i ? `s${i - 1}` : null));
   rows[5_849] = { ...rows[5_849]!, kind: "note", text: "Finished" };
-  applySyncedRows("sparse", rows.slice(0, 5_800));
-  for (let i = 5_800; i < 6_000; i += 1) {
-    applySyncedRows("busy", Array.from({ length: 100 }, (_, n) => line(`b${i}-${n}`, null)));
-    applySyncedRows("sparse", [rows[i]!], i === 5_999 ? "s5999" : undefined);
-  }
+  withMessageTransaction((transaction) => {
+    const busy = transaction.prepare("INSERT INTO messages (thread_id, id, at, role, kind, json) SELECT 'busy', value ->> 'id', 1, 'bot', 'activity', value FROM json_each(?)");
+    applySyncedRows("sparse", rows.slice(0, 5_800), undefined, transaction);
+    for (let i = 5_800; i < 6_000; i++) {
+      busy.run(JSON.stringify(Array.from({ length: 100 }, (_, n) => line(`b${i}-${n}`, null))));
+      applySyncedRows("sparse", [rows[i]!], i === 5_999 ? "s5999" : undefined, transaction);
+    }
+  });
   db.prepare("INSERT INTO jumps_unread VALUES (?)").run("sparse");
   const prepare = vi.spyOn(db, "prepare");
   try {

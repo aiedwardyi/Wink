@@ -10,7 +10,7 @@ import type { Bot, InstanceInfo } from "@/state/store";
 
 interface MockSheetState {
   instances?: InstanceInfo[];
-  bots?: Array<Pick<Bot, "mascotStyle" | "createdAt">>;
+  bots?: Array<Partial<Pick<Bot, "name" | "mascotStyle" | "createdAt">>>;
 }
 
 const { mockState, mockDispatch, mockApi } = vi.hoisted(() => {
@@ -28,6 +28,7 @@ vi.mock("@/state/store", async (importOriginal) => {
     useStore: () => ({
       state: mockState.value,
       dispatch: mockDispatch,
+      chatChoice: { current: 0 },
     }),
   };
 });
@@ -146,7 +147,7 @@ describe("CreateBotSheet avatar preview", () => {
   const previewSrc = (host: HTMLElement) => host.querySelector("h1")?.parentElement?.querySelector("img")?.getAttribute("src");
 
   it("shows the Wink icon the new bot will get", async () => {
-    mockState.value = { instances: [], bots: [{ mascotStyle: "icon-33", createdAt: 5 }, { mascotStyle: "icon-31", createdAt: 1 }] };
+    mockState.value = { instances: [], bots: [{ name: "Nova", mascotStyle: "icon-33", createdAt: 5 }, { name: "Scout", mascotStyle: "icon-31", createdAt: 1 }] };
     const { host, root } = await renderSheet();
     try {
       expect(previewSrc(host)).toBe("/avatars/icon-34-wink-peach.png");
@@ -223,6 +224,27 @@ describe("CreateBotSheet submit", () => {
       await act(async () => {
         root.unmount();
       });
+    }
+  });
+
+  it("suggests a name no other bot has, and keeps the one it sent while the new bot arrives", async () => {
+    mockState.value = { instances: [], bots: [{ name: "Mira 2" }, { name: " mira " }] };
+    const bodies: unknown[] = [];
+    mockApi.override = (_path, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Promise(() => {});
+    };
+    const { host, root } = await renderSheet({ required: false });
+    try {
+      const shown = () => host.querySelector<HTMLInputElement>("#create-bot-name")!.placeholder;
+      expect(shown()).toBe("Mira 3");
+      await act(async () => submitButton(host).click());
+      expect(bodies).toEqual([expect.objectContaining({ name: "Mira 3" })]);
+      mockState.value = { instances: [], bots: [{ name: "Mira 2" }, { name: "Mira" }, { name: "Mira 3" }] };
+      await act(async () => root.render(createElement(CreateBotSheet, { required: false })));
+      expect(shown()).toBe("Mira 3");
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 

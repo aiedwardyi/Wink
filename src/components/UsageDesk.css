@@ -93,9 +93,11 @@ html[data-usage-dragging], html[data-usage-dragging] * { cursor: grabbing !impor
 .usage-chat-button { --cells-w: 140.75px; --cell-h: 7px; color: var(--color-ink); }
 .usage-chat-windows { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; }
 .usage-chat-windows[data-windows="1"] { grid-template-columns: 1fr; }
-.usage-meter-chat { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 0 6px; font-size: 12.5px; line-height: 18px; }
-.usage-meter-chat .usage-figures { display: inline-flex; flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
-.usage-meter-chat .usage-reset { font-size: inherit; }
+.usage-chat-windows:not([data-windows="1"]) > .usage-meter { margin-top: 1px; }
+.usage-meter-chat { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; align-content: start; gap: 0 6px; font-size: 12.5px; line-height: 18px; }
+.usage-meter-chat .usage-cells { max-width: 100%; }
+.usage-meter-chat .usage-figures { display: inline-flex; flex-wrap: wrap; gap: 0 6px; }
+.usage-meter-chat .usage-reset { display: flex; flex-wrap: wrap; column-gap: .28em; }
 .usage-meter-chat .usage-reset-long { display: none; }
 .usage-meter-chat .usage-reset-short { display: inline; }
 .account-name-inline { display: flex; justify-self: start; flex-wrap: wrap; align-items: center; gap: 4px; width: max-content; max-width: 100%; min-width: 0; }

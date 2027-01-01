@@ -17,6 +17,7 @@ export interface MediaIndex {
   kind: string;
   name: string[];
   ref: string[];
+  originals?: Record<number, string>;
   /** Bytes, when the attach tag or the disk says. */
   size: Array<number | null>;
   /** One sniffed type per `r` entry, in order: a room file's name may not say it is a clip. */
@@ -50,6 +51,7 @@ export async function buildMediaIndex(threadId: string, path: readonly Message[]
       index.at.push(Math.floor(message.at / 1000));
       index.kind += ref.kind;
       index.name.push(ref.name);
+      if (ref.original) (index.originals ??= {})[index.ref.length] = ref.original;
       index.ref.push(ref.ref);
       index.size.push(ref.size ?? null);
       if (ref.kind === "r") index.type.push(ref.type ?? "");
@@ -59,7 +61,8 @@ export async function buildMediaIndex(threadId: string, path: readonly Message[]
 }
 
 function same(a: MediaList, b: MediaList): boolean {
-  return a.ids.length === b.ids.length && a.kind === b.kind && (["ids", "at", "name", "ref", "size", "type"] as const).every((column) => a[column].every((value, n) => value === b[column][n]));
+  return a.ids.length === b.ids.length && a.kind === b.kind && JSON.stringify(a.originals) === JSON.stringify(b.originals)
+    && (["ids", "at", "name", "ref", "size", "type"] as const).every((column) => a[column].every((value, n) => value === b[column][n]));
 }
 
 async function linkedSizes(list: MediaList): Promise<MediaList> {

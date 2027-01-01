@@ -1,12 +1,10 @@
 // A bot's ask_user question stays open until the person answers it (a tapped
 // choice, or typing to a pinned question without choices) or dismisses it.
-// Nothing extra is stored: the state is derived from the transcript, so the
-// sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
 import { streamAnchor } from "./send-accept";
 import { isShownMessage } from "./shown-message";
 import { isVoiceLine, wasTyped } from "../../shared/live-call";
-import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, selectedAskStates, type AskState } from "../../shared/open-question";
+import { askStates, currentAlarm, isAskUserCard, isOpenRequest, isSentByPerson, passesAlarm, selectedAskStates, type AskState } from "../../shared/open-question";
 
 export { ANSWERED_IN_CHAT, shownAnswer } from "../../shared/open-question";
 export { isAskUserCard, isSentByPerson };
@@ -18,56 +16,58 @@ export interface NeedsYou {
   questions: readonly Message[];
   /** An approval or engine question card is still open. */
   request: boolean;
+  requests?: readonly Message[];
 }
 
 /** A chat as it opened: question cards scrolled in above `pageHead` never pin or glow, however far back the person reads. */
 export interface OpenedChat {
   messages: readonly Message[];
   activeLeafId?: string | null;
+  earlierRequests?: readonly Message[];
+  routines?: readonly { id: string; updatedAt: number }[];
   pageHead?: string;
   pageLines?: readonly string[];
   hasMore?: boolean;
 }
 
-const NONE: NeedsYou = { question: null, questions: [], request: false };
-const cache = new WeakMap<readonly Message[], { leaf?: string | null; head?: string; more: boolean; result: NeedsYou }>();
-const requests = new WeakMap<readonly Message[], readonly Message[]>();
+const NONE: NeedsYou = { question: null, questions: [], request: false, requests: [] };
+const cache = new WeakMap<readonly Message[], Omit<OpenedChat, "messages"> & { result: NeedsYou }>();
+const indexed = new WeakMap<readonly Message[], readonly Message[]>();
 
-/** Only People and Workers need every request. Other readers stop at the first. */
-export function openRequests(messages: readonly Message[]): readonly Message[] {
-  const known = requests.get(messages);
-  if (known) return known;
-  const open = messages.filter(isOpenRequest);
-  requests.set(messages, open);
-  return open;
-}
-
-/** Carry a pane's request list across a single append or replacement. Snapshots and paging get a fresh lookup. */
 export function updateOpenRequests(before: readonly Message[], after: readonly Message[], changed: Message) {
-  const known = requests.get(before);
-  if (!known) return;
-  const next = known.filter(request => request.id !== changed.id);
-  if (isOpenRequest(changed)) next.push(changed);
-  requests.set(after, next);
+  const known = indexed.get(before);
+  if (known) indexed.set(after, [...known.filter(row => row.id !== changed.id), ...(isOpenRequest(changed) ? [changed] : [])]);
 }
 
 /** What in this chat is waiting on the person, memoized per message array. */
 export function needsYou(chat: OpenedChat): NeedsYou {
-  const { messages, pageHead, hasMore = false } = chat;
+  const { messages, earlierRequests, routines, pageHead, pageLines, hasMore = false } = chat;
   // A group task snapshot's leaf stays behind when the room appends a reply.
   const activeLeafId = "memberIds" in chat ? undefined : chat.activeLeafId;
   if (!messages.length) return NONE;
   const cached = cache.get(messages);
-  if (cached && cached.leaf === activeLeafId && cached.head === pageHead && cached.more === hasMore) return cached.result;
+  if (cached && cached.activeLeafId === activeLeafId && cached.routines === routines && cached.earlierRequests === earlierRequests
+    && cached.pageHead === pageHead && cached.pageLines === pageLines && cached.hasMore === hasMore) return cached.result;
   const head = pageHead ? messages.findIndex((message) => message.id === pageHead) : -1;
   const { states } = questionStates(messages, activeLeafId, hasMore);
-  const lines = chat.pageLines && new Set(chat.pageLines);
+  const lines = pageLines && new Set(pageLines);
   const questions = messages.filter((row, i) => (i >= head || lines?.has(row.id)) && states.get(row.id)?.state === "waiting");
+  let requests: Message[] | undefined;
+  if (head >= 0 || earlierRequests?.length || messages.some(row => row.card?.routineRequest)) {
+    const carried = earlierRequests?.map(card => messages.find(row => row.id === card.id) ?? card).filter(isOpenRequest) ?? [];
+    requests = carried.concat(messages.filter((row, i) => (i >= head || lines?.has(row.id)) && row.card?.requestId
+      && isOpenRequest(row) && !earlierRequests?.some(card => card.id === row.id)));
+    if (requests.some(row => row.card?.routineRequest)) {
+      const path = activeLeafId ? walkVisible(messages, activeLeafId, hasMore) : messages;
+      const last = path.findLastIndex(row => passesAlarm(row));
+      requests = requests.filter(row => !row.card?.routineRequest || ((last < 0 || path.indexOf(row) > last) && currentAlarm(row, path, routines)));
+    }
+  }
   const question = questions.at(-1) ?? null;
-  const indexed = requests.get(messages);
-  const request = indexed ? indexed.length > 0 : messages.some(isOpenRequest);
-  const result = question || request ? { question, questions, request } : NONE;
-  cache.set(messages, { leaf: activeLeafId, head: pageHead, more: hasMore, result });
+  const known = requests ?? indexed.get(messages);
+  const request = known ? known.length > 0 : messages.some(row => row.card?.requestId && isOpenRequest(row));
+  const result = question || request ? { question, questions, request, requests } : NONE;
+  cache.set(messages, { activeLeafId, pageHead, earlierRequests, routines, pageLines, hasMore, result });
   return result;
 }
 
@@ -79,15 +79,20 @@ export function openQuestions(chat: OpenedChat): readonly Message[] {
   return needsYou(chat).questions;
 }
 
-/** An open permission ask: it takes the composer over, so it hides the pin. */
-function isOpenApproval(message: Message): boolean {
-  return isOpenRequest(message) && Boolean(message.card?.tool);
+export function visibleRequests(chat: OpenedChat, visible?: readonly Message[]) {
+  const { messages, earlierRequests } = chat;
+  const { requests, request } = needsYou(chat);
+  if (!request) return [];
+  if (requests) return visible && visible !== messages ? requests.filter(row => visible.includes(row) || earlierRequests?.some(card => card.id === row.id)) : requests;
+  if (visible) return visible.filter(row => row.card?.requestId && isOpenRequest(row));
+  if (!indexed.has(messages)) indexed.set(messages, messages.filter(isOpenRequest));
+  return indexed.get(messages)!;
 }
 
 /** The question pinned above the composer. `visible` is the shown branch,
  * where an approval waits; the question comes from the whole chat. */
 export function pinnedQuestion(chat: OpenedChat, visible: readonly Message[] = chat.messages): Message | null {
-  return visible.some(isOpenApproval) ? null : openQuestion(chat);
+  return visibleRequests(chat, visible).some(row => row.card?.tool) ? null : openQuestion(chat);
 }
 
 /** The chat moved on from `question`: the person sent a message after it (a queued line landing by itself is not one), or its asker replied. */
@@ -109,8 +114,8 @@ export function questionJumpId(messages: readonly Message[], question: Message, 
 }
 
 /** True when a sidebar row for this chat should glow. */
-export function chatNeedsYou(chat: OpenedChat): boolean {
-  const state = needsYou(chat);
+export function chatNeedsYou(chat: OpenedChat, routines = chat.routines): boolean {
+  const state = needsYou({ ...chat, routines });
   return Boolean(state.question) || state.request;
 }
 
@@ -225,9 +230,10 @@ export function createCardAnswerGate() {
 export function anyChatNeedsYou(
   chats: Iterable<OpenedChat & { id: string; hidden?: boolean }>,
   exceptId?: string,
+  routines?: OpenedChat["routines"],
 ): boolean {
   for (const chat of chats) {
-    if (chat.id !== exceptId && !chat.hidden && chatNeedsYou(chat)) return true;
+    if (chat.id !== exceptId && !chat.hidden && chatNeedsYou(chat, routines)) return true;
   }
   return false;
 }

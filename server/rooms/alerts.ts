@@ -1,4 +1,6 @@
 // Someone else's room line alerts this PC after a beat, unless the room got read meanwhile (it was on screen).
+import { fromMarkdown } from "mdast-util-from-markdown";
+
 import { summarize } from "../../shared/summarize.ts";
 import { GUEST_TAG } from "../../shared/visitor-words.ts";
 import { isVisitor, visitorName } from "../../shared/visitors.ts";
@@ -40,10 +42,15 @@ export const questionText = (line: RoomLine, quote?: RoomLine | null) =>
 
 export function roomPing(alert: RoomAlert): PhonePing {
   const title = hideFolders(alert.room);
-  const line = hideFolders(redactSecretsInText(`${alert.name}: ${alert.text}`));
-  if (!alert.guest) return { title, message: summarize(line), icon: "" };
-  const marked = (tag: string) => summarize(`(${tag}) ${line}`);
-  return { title, message: marked(GUEST_TAG.en), messageKo: marked(GUEST_TAG.ko), icon: "" };
+  const code = /^(?:\s*(?:`|~~~|>|(?:[-+*]|\d+[.)])\s)| {4}|\t)/.test(alert.text) && !!alert.text.trim() && fromMarkdown(alert.text).children.every(function onlyCode(block): boolean {
+    if (block.type === "blockquote" || block.type === "list" || block.type === "listItem") return block.children.length > 0 && block.children.every(onlyCode);
+    return block.type === "code" || block.type === "paragraph" && block.children.every((part) => part.type === "inlineCode" || part.type === "text" && !part.value.trim()); });
+  const preview = (locale: "en" | "ko") => {
+    const text = code ? (locale === "ko" ? "코드" : "Code") : alert.text;
+    const line = hideFolders(redactSecretsInText(`${alert.name}: ${text}`));
+    return summarize(alert.guest ? `(${GUEST_TAG[locale]}) ${line}` : line);
+  };
+  return { title, message: preview("en"), ...((alert.guest || code) && { guest: true as const, messageKo: preview("ko") }), icon: "" };
 }
 
 export function roomNotification(alert: RoomAlert): Notification {

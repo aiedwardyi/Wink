@@ -5,6 +5,7 @@ import { rowsSince, type StartFlow } from "@/lib/start-flow";
 import type { Message } from "@/state/store";
 import { appMakerId, makeLine } from "../../shared/app-maker";
 import { finished, ownLines, signWords, startSign, type StartScene } from "./start-signs";
+import { startWords } from "./start-words";
 
 const row = (id: string, patch: Partial<Message> = {}): Message => ({ id, at: 1, role: "bot", kind: "text", text: id, ...patch });
 const said = (id: string, patch: Partial<Message> = {}) => row(id, { role: "user", ...patch });
@@ -36,7 +37,18 @@ describe("the slim line follows \"Make me something.\"", () => {
     ["that card is put to be written into", [start, question("open", [], own)], true, "y_ans"],
     ["it is built after a pick on that card", [start, { ...asks, card: { ...asks.card!, answered: "answer" } }], true, "n_build"],
     ["it wrote instead of asking", [start, row("Which one?")], false, "y_ans"],
-    ["it is done", [start, names, looked, ideas, picked, row("built")], false, "y_next"],
+    ["it mentioned a question", [start, row("I used the heading Why? It is ready.")], false, "y_say"],
+    ["it gave the answer", [start, row("FAQ: Why? Answer below.")], false, "y_say"],
+    ["it ended with a question", [start, row("어떤 색으로 할까요？\n")], false, "y_ans"],
+    ["it added a smile", [start, row("Do you want it bigger? 😊")], false, "y_ans"],
+    ["it offered two answers", [start, row("Do you want it bigger? (yes or no)")], false, "y_ans"],
+    ["it stressed the question", [start, row("**더 크게 할까요?**")], false, "y_ans"],
+    ["it quoted the question", [start, row("“Shall I start?”")], false, "y_ans"],
+    ["it listed the choices", [start, row("어떤 색이 좋으세요?\n- 빨강\n- 파랑")], false, "y_ans"],
+    ["it is done", [start, names, looked, ideas, picked, row("built", { text: "[Quiz](quiz.html)" })], false, "y_next"],
+    ["it worked and stopped", [start, ideas, picked, row("wrote", { kind: "activity", tool: { name: "Write", ok: true, writes: ["quiz.html"] } }), row("I stopped.")], false, "y_say"],
+    ["it refused after a look", [start, ideas, picked, row("read", { kind: "activity", tool: { name: "Read", ok: true } }), row("I can't make that.")], false, "y_say"],
+    ["it stopped as told", [start, ideas, picked, question("typed", []), said("stop", { answersCard: "typed" }), row("Stopped.")], false, "y_say"],
     ["it broke off", [start, names, looked, row("broke", { kind: "activity", tool: { name: "error" } })], false, "y_again"],
   ] as const)("%s", (_name, rows, busy, expected) => {
     expect(sign({ flow: flow(), rows: [row("old"), ...rows], busy })).toBe(expected);
@@ -53,6 +65,23 @@ it("tells what happens on another screen, and never over what the bot asks", () 
   expect(sign({ flow: flow({ sign: "stopped" }) })).toBe("y_again");
   expect(sign({ flow: flow({ line: "friend", room: "g1" }), friendIn: true })).toBe("n_friend");
   expect(sign({ flow: flow({ sign: "browser" }) })).toBe("y_browser");
+});
+
+it.each([
+  ["reads the names", [start], true, "n_names"],
+  ["offers ideas", [start, ideas], false, "y_idea"],
+  ["builds the pick", [start, ideas, picked], true, "n_build"],
+  ["is done", [start, ideas, picked, row("built", { text: "[Quiz](quiz.html)" })], false, "y_next"],
+] as const)("tells the PC what the phone that came in ordered: %s", (_name, rows, busy, expected) => {
+  const scene = { rows: [row("old"), ...rows], busy };
+  expect(sign({ flow: flow({ line: "phone", sign: "phoneIn" }), ...scene })).toBe(expected);
+  expect(sign({ flow: flow({ line: "phone", done: ["phone"] }), ...scene })).toBe(expected);
+});
+
+it("asks for words, not for an idea, where the bot's question has no choices", () => {
+  const typed = question("typed", []);
+  expect(sign({ flow: flow(), rows: [row("old"), start, ideas, picked, typed] })).toBe("y_ans");
+  expect(sign({ flow: flow(), rows: [row("old"), start, ideas, picked, typed, said("told", { answersCard: "typed" })], busy: true })).toBe("n_build");
 });
 
 it("has the phone in only once it came in, whatever the bot said meanwhile", () => {
@@ -113,6 +142,10 @@ it("counts only lines the person wrote themselves, and only since the last start
 });
 
 it("gives a Korean name the ending it is read with", () => {
+  const name = "지민".normalize("NFD");
+  expect(signWords("n_think", "ko", name)).toBe(`${name}이 생각하고 있어요`);
+  expect(signWords("n_play", "ko", "하나", name)).toBe(`${name}이 게임하고 있어요`);
+  expect(startWords("ko", name).lines.duo.see).toMatch(new RegExp(`^${name}은 `));
   expect(signWords("n_think", "ko", "지민")).toBe("지민이 생각하고 있어요");
   expect(signWords("n_think", "ko", "노바")).toBe("노바가 생각하고 있어요");
   expect(signWords("n_think", "ko", "Atlas")).toBe("Atlas가 생각하고 있어요");

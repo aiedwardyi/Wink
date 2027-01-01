@@ -43,7 +43,7 @@ function worker(hostname, network = () => Promise.reject(new TypeError("Failed t
       const store = name === "wink-calls-v1" ? calls : cache;
       return {
         add: async (request) => store.set(request.url, `cached ${request.url}`),
-        match: async (url) => store.get(url),
+        match: async (url) => store.get(url)?.clone?.() ?? store.get(url),
         put: async (url, response) => void store.set(url, response),
         keys: async () => [...store.keys()],
         delete: async (url) => store.delete(url),
@@ -195,6 +195,23 @@ describe("service worker", () => {
         data: { url: call.url, chat: "b1", at: 7, call: "c1" },
       },
     });
+  });
+
+  it.each([["ko", "en-US"], ["en", "ko-KR"]])("uses the saved %s language for alerts and calls", async (locale, language) => {
+    const { listeners, shown } = worker("home.tail1234.ts.net", undefined, [], language);
+    const alert = { title: "Scout finished", titleKo: "Scout, 작업을 마쳤어요", body: "Done." };
+    const call = { title: "Scout is calling", titleKo: "Scout에게서 전화가 왔어요", call: "ring", actionsKo: ["받기", "나중에"] };
+    let saved;
+    listeners.message({ data: { type: "wink-call-locale", locale }, waitUntil: p => saved = p });
+    await saved;
+    await push(listeners, alert);
+    await push(listeners, call);
+    expect(shown.map(n => n.title)).toEqual([alert, call].map(n => locale === "ko" ? n.titleKo : n.title));
+    expect(shown[0].options.body).toBe("Done.");
+    expect(shown[1].options.actions).toEqual([
+      { action: "answer", title: locale === "ko" ? "받기" : "Answer" },
+      { action: "later", title: locale === "ko" ? "나중에" : "Not now" },
+    ]);
   });
 
   it("keeps a plain alert plain", async () => {

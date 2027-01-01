@@ -62,7 +62,7 @@ export async function boot(exitAt?: string, waitFor: "health" | "exit" = "health
   const record = async (id: string) => { const chat = await find(id); return chat.tasks.find((task: any) => task.threadId === chat.threadId)?.taskState; };
   const answers = async (id: string) => (await find(id)).messages.filter((row: any) => row.role === "bot" && row.kind === "text" && row.text).length;
   const asked = async (id: string) => (await find(id)).messages.filter((row: any) => row.role === "user").map((row: any) => row.text);
-  return { call, find, record, answers, asked };
+  return { base, call, find, record, answers, asked };
 }
 
 export const end = { closed: () => stopHarness(child), killed: async () => { child!.kill("SIGKILL"); await waitForExit(child); } };

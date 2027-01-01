@@ -110,18 +110,36 @@ it("draws only the row left and the row picked again on a bot switch", async () 
   expect(await ui.drawnBy(() => ui.dispatch({ type: "select", id: "b3" }))).toEqual(["b2", "b3"]);
 });
 
-it.each([true, false])("keeps the row under the mouse when the right pane changes folded to %s", async (folded) => {
+it.each([true, false])("changes the list at once when the right pane turns folded to %s under the mouse, and its order only once the mouse is gone", async (folded) => {
   vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => new Animation());
-  const { host, render } = await mount();
+  const { host, render, dispatch } = await mount();
   await render(!folded);
+  const first = () => host.querySelector<HTMLElement>("[data-sidebar-row]")!.dataset.sidebarRowId;
   const row = host.querySelector<HTMLElement>('[data-sidebar-row-id="b3"]')!;
   const icons = () => !host.querySelector("[data-sidebar-search]");
   expect(icons()).toBe(!folded);
   await act(async () => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(3), pinned: true } }));
   await render(folded);
-  expect(icons()).toBe(!folded);
-  await act(async () => row.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body })));
-  expect(icons()).toBe(folded);
+  expect([icons(), first()]).toEqual([folded, "b0"]);
+  await act(async () => document.body.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  expect([icons(), first()]).toEqual([folded, "b3"]);
+});
+
+it("leaves the search field to the person typing in it when the right pane opens", async () => {
+  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => new Animation());
+  const { host, render } = await mount();
+  const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+  await act(async () => search.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  search.focus();
+  await render(true);
+  await act(async () => document.body.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
+  search.blur();
+  await render(true);
+  expect(search.isConnected).toBe(true);
+  await render(false);
+  await render(true);
+  expect(search.isConnected).toBe(false);
 });
 
 it.each(["left", "right"])("holds the first chat on the way to the %s sidebar and releases on a turn away", async (side) => {
@@ -156,28 +174,29 @@ it.each(["left", "right"])("holds the first chat on the way to the %s sidebar an
   expect(first().dataset.sidebarRowId).toBe("b3");
 });
 
-it("keeps the search field in place through a click on the way into the sidebar", async () => {
-  const { host, render } = await mount();
+it("keeps the chats in place through a click in the search field on the way into the sidebar", async () => {
+  const { host, dispatch } = await mount();
+  const first = () => host.querySelector<HTMLElement>("[data-sidebar-row]")!.dataset.sidebarRowId;
   const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
   vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 80, 300, 600));
   const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
   await act(async () => search.dispatchEvent(new PointerEvent("pointermove", {
     bubbles: true, pointerType: "mouse", clientX: 100, clientY: 60, movementX: -260,
   })));
-  await render(true);
-  expect(search.isConnected).toBe(true);
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(3), pinned: true } }));
+  expect(first()).toBe("b0");
   await act(async () => search.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" })));
-  expect(search.isConnected).toBe(true);
+  expect(first()).toBe("b0");
   await act(async () => {
     search.focus();
     search.click();
   });
   await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "b" })));
-  expect(document.activeElement).toBe(search);
+  expect([document.activeElement, first()]).toEqual([search, "b0"]);
   await act(async () => document.body.dispatchEvent(new PointerEvent("pointermove", {
     bubbles: true, pointerType: "mouse", clientX: 500, clientY: 60, movementX: 400,
   })));
-  expect(search.isConnected).toBe(false);
+  expect(first()).toBe("b3");
 });
 
 it("keeps a waiting pin behind a slipped press until the mouse actually leaves", async () => {

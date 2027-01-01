@@ -68,13 +68,15 @@ function approaching(list: HTMLElement, event: globalThis.PointerEvent, held: bo
 export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: RefObject<HeldSidebarLayout<T> | null>, layout: T, query: string, density: string, folded: Set<string>, order: object, dragging: "start" | "over" | null) {
   const over = useRef(new Map<number, HTMLElement>());
   const fingers = useRef(new Set<() => void>());
+  const room = useRef<HTMLElement | null>(null);
   const [, draw] = useState(0);
   const current = held.current;
-  const active = dragging !== "over" && current?.query === query && current.density === density && current.folded === folded && current.order === order ? current : null;
-  const hold = (list = over.current.values().next().value) => {
+  const kept = dragging !== "over" && current?.query === query && current.folded === folded && current.order === order ? current : null;
+  const active = kept?.density === density ? kept : null;
+  const hold = (list = over.current.values().next().value, rows = layout) => {
     if (dragging || !list || held.current) return;
     const sizes = measure(list);
-    if (sizes) held.current = { ...sizes, layout, query, density, folded, order };
+    if (sizes) held.current = { ...sizes, layout: rows, query, density, folded, order };
   };
   const clear = () => {
     held.current?.release();
@@ -82,11 +84,14 @@ export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: 
   };
   useLayoutEffect(() => {
     if (held.current !== active) clear();
-    hold(current?.list);
+    hold(current?.list, kept?.layout);
   });
   useLayoutEffect(() => () => held.current?.release(), []);
   const release = () => {
-    if (over.current.size || !held.current) return;
+    if (over.current.size) return;
+    room.current?.style.removeProperty("min-height");
+    room.current = null;
+    if (!held.current) return;
     clear();
     draw((n) => n + 1);
   };
@@ -97,7 +102,7 @@ export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: 
     if (!dragging) release();
   };
   const endDrag = (event: DragEvent<HTMLElement>) => {
-    if (held.current && !aside.current?.contains(document.elementFromPoint(event.clientX, event.clientY))) release();
+    if (!aside.current?.contains(document.elementFromPoint(event.clientX, event.clientY))) release();
   };
   useLayoutEffect(() => {
     const panel = aside.current;
@@ -174,7 +179,14 @@ export function useSidebarLayout<T>(aside: RefObject<HTMLElement | null>, held: 
   return {
     clear,
     redraw: () => draw((n) => n + 1),
-    layout: active?.layout ?? layout,
+    /** At its end a list that gets shorter would scroll the pressed heading away from under the mouse. */
+    keepHeight: () => {
+      const list = over.current.values().next().value;
+      if (!(list?.firstElementChild instanceof HTMLElement)) return;
+      room.current = list.firstElementChild;
+      room.current.style.minHeight = `${list.scrollTop + list.clientHeight}px`;
+    },
+    layout: kept?.layout ?? layout,
     heights: active?.heights,
     events: { onPointerLeave: leave, onPointerCancel: leave, onDragEnd: endDrag },
   };

@@ -530,6 +530,7 @@ export interface ModelCatalog extends ModelDestinations {
     label: string;
     /** the open model underneath, when the name is Wink's own */
     builtOn?: string;
+    effortLevels?: readonly EffortLevel[];
     custom?: boolean;
     loaded?: boolean;
     /** total context window in tokens, when the driver knows it — sizes
@@ -543,6 +544,7 @@ export interface DriverCreateInput<Config> {
   account?: import("./account-policy.ts").AccountContext;
   deferAccountAuth?: boolean;
   deferCatalog?: Promise<void>;
+  cachedModels?: { key: string; models: ModelCatalog };
   instanceId: InstanceId;
   /** registry.incarnation(instanceId) for this instance; Captured.incarnation must equal it. Absent outside the registry (tests): the driver mints its own. */
   incarnation?: string;
@@ -597,6 +599,7 @@ export interface ProviderInstance {
   hidden?(): boolean;
   readonly enabled: boolean;
   readonly models: ModelCatalog;
+  readonly modelCacheKey?: string | null;
   /** Completes when a background catalog discovery started during create(). */
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */

@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import type { Action, useStore } from "@/state/store";
+import type { Action, Bot, useStore } from "@/state/store";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, state: null as ReturnType<typeof useStore>["state"] | null, actions: [] as Action[] }));
 vi.mock("@/state/store", async (importOriginal) => {
@@ -23,6 +23,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 import App from "./App";
 import * as calls from "@/lib/live-call/active";
 import { closeShow, showItem } from "@/lib/show-pane";
+import { hasLanded, landStart } from "@/lib/start-flow";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 import { CHAT_SWITCH_PATH } from "@/lib/chat-switch-diag";
 
@@ -75,6 +76,64 @@ describe("desktop notification routing", () => {
 });
 
 describe("a tapped phone notification", () => {
+  it.each(["link", "paired link", "creation"])("keeps the later chat and its draft after a slow %s", async (way) => {
+    const bots: Bot[] = ["a", "b", "c"].map((id) => ({
+      id, threadId: "t" + id, name: id, title: "", description: "", notifications: true, color: "blue", unread: false,
+      modelSelection: { instanceId: "inst", model: "m" }, messages: [],
+    }));
+    const creating = way === "creation";
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+    let made!: (answer: Response) => void;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("EventSource", class { close = vi.fn(); });
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => new Promise<Response>((done) => {
+      if (path === "/api/bots" && init?.method === "POST") made = done;
+    }));
+    history.replaceState(null, "", creating ? "/" : "/?bot=b&thread=" + (way === "link" ? "tb" : "b"));
+    localStorage.setItem("omb-onboarding-done", "true");
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots, groups: [], selectedId: "a" }));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const load = () => act(async () => store.dispatch!({ type: "hydrate", bots, groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } }));
+    const box = () => host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+    try {
+      await act(async () => root.render(createElement(App)));
+      if (creating) {
+        await load();
+        await act(async () => {
+          store.dispatch!({ type: "connected", value: true });
+          store.dispatch!({ type: "newBot" });
+        });
+        const submit = () => host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] [type="submit"]');
+        await vi.waitFor(() => expect(submit()).toBeTruthy());
+        await act(async () => submit()!.click());
+        await act(async () => worker.dispatchEvent(new MessageEvent("message", { data: { type: "orbit-open", url: "/?bot=c&thread=tc" } })));
+      } else {
+        await act(async () => host.querySelector<HTMLElement>('[data-sidebar-row-id="c"] [role=button]')!.click());
+      }
+      expect(store.state!.selectedId).toBe("c");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), "for c");
+        box().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      if (creating) {
+        await act(async () => made(Response.json({ bot: { ...bots[0], id: "new", threadId: "new" } })));
+        expect(store.state!.bots.some((bot) => bot.id === "new")).toBe(true);
+      } else await load();
+      expect([store.state!.selectedId, box().value, location.search]).toEqual(["c", "for c", ""]);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      history.replaceState(null, "", "/");
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      sessionStorage.clear();
+      store.actions.length = 0;
+    }
+  });
+
   it.each(["", "&call=Hello", "browser", "frozen"])("keeps the open conversation in place for a tap %s", async (call) => {
     localStorage.setItem("omb-onboarding-done", "true");
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -202,6 +261,49 @@ describe("a tapped phone notification", () => {
       closeShow();
       host.remove();
       delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      store.dispatch = null;
+      store.state = null;
+      store.actions.length = 0;
+    }
+  });
+
+  it.each([["/?bot=b1&thread=b1", true], ["/?room=iris", false], ["/?bot=b2&thread=t2", false]])("keeps the question after the scan open when %s opened Wink", async (url, scan) => {
+    localStorage.setItem("omb-onboarding-done", "true");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const bots = ["b1", "b2"].map((id, at) => ({ id, threadId: `t${at + 1}`, name: id, messages: [], modelSelection: { instanceId: "inst", model: "m" } }));
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path.startsWith("/api/bots?")) return Response.json({ bots, groups: [], cursor: "s:1" });
+      if (path.startsWith("/api/about-you?")) return Response.json({ startCard: "show" });
+      return new Promise<Response>(() => {});
+    }));
+    let stream: { onmessage: ((event: MessageEvent) => void) | null };
+    vi.stubGlobal("EventSource", class {
+      onmessage = null;
+      close = vi.fn();
+      constructor() { stream = this; }
+    });
+    if (!scan) landStart("t1", "asked");
+    window.history.replaceState({}, "", url);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(App)));
+      await act(async () => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }) })));
+      await vi.waitFor(() => expect(window.location.search).toBe(""));
+      expect(hasLanded("t1")).toBe(true);
+      if (url === "/?room=iris") {
+        expect(store.state!.selectedId).toBe("joined:iris");
+        await act(async () => store.dispatch!({ type: "select", id: "b1" }));
+        await vi.waitFor(() => expect(host.querySelector("[data-start-row]")?.textContent).toContain("May I look at the file names?"));
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      window.history.replaceState({}, "", "/");
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       localStorage.clear();

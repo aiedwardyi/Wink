@@ -636,6 +636,23 @@ describe("Store", () => {
     expect(reloaded.bot(bot.id)?.readThrough).toBeUndefined();
   });
 
+  it.each(["bot", "group"] as const)("keeps a later %s reply unread when an earlier read arrives last", (kind) => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const chat = kind === "bot" ? bot : store.createGroup("Team", [bot.id]);
+    const patch = (change: { unread: boolean; readAt?: number }) => kind === "bot"
+      ? store.patchBot(chat.id, change) : store.patchGroup(chat.id, change);
+    for (const at of [1000, 2000]) {
+      store.appendMessage(chat.threadId, { role: "bot", kind: "text", text: "Reply " + at, at });
+      patch({ unread: true });
+    }
+    expect(patch({ unread: false, readAt: 1000 })).toMatchObject({ unread: true, readAt: 1000 });
+    store.flushSaves();
+    expect(new Store(selection)[kind](chat.id)).toMatchObject({ unread: true, readAt: 1000 });
+    expect(patch({ unread: false, readAt: 2000 })).toMatchObject({ unread: false, readAt: 2000 });
+    expect(patch({ unread: false, readAt: 1000 })).toMatchObject({ unread: false, readAt: 2000 });
+  });
+
   it.each(["bot", "group"] as const)("keeps an explicit %s readAt when clearing unread", (kind) => {
     const store = new Store(selection);
     const bot = store.createBot();

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type HTMLAttributes } from "react";
+import { flushSync } from "react-dom";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
@@ -7,7 +8,7 @@ export const FOLD_FADE = "[mask-image:linear-gradient(to_bottom,black_60%,transp
 export function FoldToggle({ expanded, onToggle }: { expanded: boolean; onToggle: () => void }) {
   const { t } = useI18n();
   return (
-    <button type="button" data-fold-toggle onClick={onToggle} className="mt-1 text-[12.5px] text-ink-secondary hover:text-ink">
+    <button type="button" data-fold-toggle className="mt-1 text-[12.5px] text-ink-secondary hover:text-ink" onClick={() => flushSync(onToggle)}>
       {t(expanded ? "chat.showLess" : "chat.showFullMessage")}
     </button>
   );

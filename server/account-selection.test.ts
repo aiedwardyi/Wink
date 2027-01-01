@@ -11,6 +11,7 @@ import { modelWindows } from "./limit-rotation.ts";
 import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { modelRequirements, sameModelSelection } from "../shared/model-selection.ts";
+import { isGrok5 } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
 import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, recordGeminiKeyModelUnavailable } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
@@ -53,7 +54,7 @@ function fixture(useDefault = true) {
   const botAccounts = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
   interface FixtureCfg { gemini?: { apiKey?: string; chatAuth?: "login" | "key" } }
   const cfg: FixtureCfg = {};
-  const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
+  const globals = { accounts, botAccounts, registry, cfg, isGrok5, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticRequirements: modelRequirements, automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
@@ -72,6 +73,31 @@ function fixture(useDefault = true) {
 }
 
 describe("server account selection paths", () => {
+  it.each([["grok-5", "grok-5-beta"], ["grok-5-beta", "grok-5"]])("uses Main's spelling of %s", (model, listed) => {
+    const f = fixture();
+    const [base, main] = f.instances;
+    Object.assign(base, { driverKind: "grokAgent" });
+    Object.assign(main, { driverKind: "grokAgent" });
+    main.models.options.push({ id: listed, label: "Grok 5" });
+    const selection = { instanceId: base.instanceId, model };
+    expect(f.instanceOffersModel(base.instanceId, model)).toBe(true);
+    expect(f.instanceOffersSyncedModel(base.instanceId, model)).toBe(true);
+    expect(f.botAccounts.checkSelection(selection).model).toBe(listed);
+    expect(f.botAccounts.resolve({ modelSelection: selection })).toMatchObject({ instanceId: main.instanceId, model: listed });
+  });
+
+  it.each([true, false])("checks helper and synced Grok 5 picks against Main (listed: %s)", (listed) => {
+    const f = fixture();
+    const [base, main] = f.instances;
+    const instanceId = "grok";
+    Object.assign(base, { instanceId, driverKind: "grokAgent" });
+    Object.assign(main, { driverKind: "grokAgent", account: { of: instanceId } });
+    vi.spyOn(f.botAccounts, "routedAccount").mockReturnValue(main.instanceId);
+    const model = "grok-5";
+    (listed ? main : base).models.options.push({ id: model, label: "Grok 5" });
+    expect([f.instanceOffersModel(instanceId, model), f.instanceOffersSyncedModel(instanceId, model)]).toEqual([listed, listed]);
+  });
+
   it("keeps an unread line on the built-in account when Main moves to an added one", () => {
     const f = fixture(false);
     const original = f.botAccounts.resolve(f.bot);

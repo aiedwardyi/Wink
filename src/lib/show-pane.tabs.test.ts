@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
-import { closeShow, closeTab, endPaneHop, moveTab, paneHop, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, tabKey, togglePane, useAutoShow, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, useWorkersThread, type ShowItem } from "./show-pane";
+import { closeShow, closeTab, endPaneHop, moveTab, onTab, PANE_TAB_KEY, PANE_TABS_KEY, paneHop, paneTabs, showFolders, showItem, showMap, showMedia, showTerminal, showTimeline, tabKey, togglePane, useAutoShow, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, useWorkersThread, type ShowItem } from "./show-pane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,6 +57,36 @@ it("keeps each chat's tabs, their order and its open tab across a reload", async
   await act(async () => restarted.togglePane("t1", "idle"));
   await act(async () => restarted.togglePane("t2", "idle"));
   expect(seen).toEqual([null, "t2"]);
+});
+
+it.each(["terminal", "folders"] as const)("comes back on %s in its place after a restart, with nothing an older build can't read", async (tab) => {
+  const thread = tab === "terminal" ? "t10" : "t13";
+  await act(async () => {
+    showMedia(thread);
+    if (tab === "terminal") showTerminal(thread);
+    else showFolders(thread);
+    showMap(thread);
+    moveTab(thread, "map", null);
+    if (tab === "terminal") showTerminal(thread);
+    else showFolders(thread);
+    showMedia("t11");
+    closeShow();
+  });
+  expect(`${localStorage.getItem(PANE_TABS_KEY)}${localStorage.getItem(PANE_TAB_KEY)}`).not.toContain(tab);
+  vi.resetModules();
+  const restarted = await import("./show-pane");
+  expect(restarted.paneTabs(thread)).toEqual(["media", tab, "map"]);
+  await act(async () => restarted.togglePane(thread, "idle"));
+  expect(restarted.onTab(thread)).toBe(tab);
+  await act(async () => { restarted.closeShow(); restarted.togglePane("t11", "idle"); });
+  expect(restarted.onTab("t11")).toBe("media");
+});
+
+it("a visit to the terminal by key leaves the pane's last tab as it was", async () => {
+  await act(async () => { showMedia("t12"); showMap("t12"); });
+  const hop = paneHop("t12")!;
+  await act(async () => { showTerminal("t12"); endPaneHop(hop); closeShow(); togglePane("t12", "idle"); });
+  expect(onTab("t12")).toBe("map");
 });
 
 it("closing the open tab makes its neighbour the chat's last tab, and closing the last one shows the tool list", async () => {

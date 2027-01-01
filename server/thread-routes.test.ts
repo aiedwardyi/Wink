@@ -124,12 +124,64 @@ describe("pages of an unloaded chat", () => {
       return { status: res.statusCode, ...page, ids: page.messages?.map(row => row.id) };
     }
     const list = sliceBetween(source, "const open = req.headers[OPEN_CHAT_HEADER]", 'if (typeof open === "string")', "server/index.ts");
-    const openChat = (open?: string, limit = 50) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean }>>({
+    const openChat = (open?: string, limit = 50) => evalSlice<Promise<{ messages: Message[]; hasMore: boolean; earlierRequests?: Message[] }>>({
       store, threadId, limit, req: { headers: { open } }, OPEN_CHAT_HEADER: "open", chatListPage, lateWorkerStatus, clientMessage: undefined, messagePage: pages.messagePage,
       chatRow: pages.slimChatRow, slimMessage: undefined, unreadWorkerPage, usesRoomOrder,
     }, ts.transpileModule(list, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText + 'return page({ id: "chat", threadId }, store.activeLeaf(threadId));', "chat list");
     return { store, threadId, rows, request, ended, route, pullSyncedThread, openChat };
   }
+
+  it("brings waiting approvals with a clipped page without moving them into the transcript", async () => {
+    const { store, threadId, openChat, rows } = savedChat();
+    const card = { title: "Allow?", subtitle: "Read", options: ["Allow", "Deny"], tool: "Read", requestId: "read" };
+    applySyncedRows(threadId, [{ ...rows[1]!, kind: "options", card }, { ...rows[2]!, kind: "options", card: { ...card, answered: "deny" } }]);
+    for (const loaded of [false, true]) {
+      if (loaded) {
+        const tail = store.messagesFor(threadId).slice(-50);
+        const path = vi.spyOn(store, "activePath");
+        expect(store.earlierRequests(threadId, tail, row => row.id)).toEqual(["r1"]);
+        expect(path).not.toHaveBeenCalled();
+        path.mockRestore();
+      }
+      const page = await openChat("chat");
+      expect(page.messages).toHaveLength(50);
+      expect(page.earlierRequests?.map(row => row.id)).toEqual(["r1"]);
+      expect(store.loaded(threadId)).toBe(loaded);
+    }
+  });
+
+  it("leaves a passed alarm above the opening page when the typed line is up there too", async () => {
+    const { store, threadId, openChat, rows } = savedChat();
+    const card: Message["card"] = { title: "Pause Brief?", subtitle: "Brief", options: ["Confirm", "Cancel"], tool: "manage_routine", requestId: "a",
+      routineRequest: { version: 1, requestId: "a", botId: "b", threadId, createdAt: 1, operation: { action: "pause", routineId: "r", expectedUpdatedAt: 1 } } };
+    applySyncedRows(threadId, [{ ...rows[1]!, kind: "options", card }, { ...rows[2]!, role: "user", text: "Next" }]);
+    expect((await openChat("chat")).earlierRequests ?? []).toEqual([]);
+    store.messagesFor(threadId);
+    expect((await openChat("chat")).earlierRequests ?? []).toEqual([]);
+  });
+
+  it("leaves a passed alarm of a room alone when every answer below it was written side by side", async () => {
+    const { store, threadId, rows } = savedChat();
+    const card: Message["card"] = { title: "Pause Brief?", subtitle: "Brief", options: ["Confirm", "Cancel"], tool: "manage_routine", requestId: "a",
+      routineRequest: { version: 1, requestId: "a", botId: "b", threadId, createdAt: 1, operation: { action: "pause", routineId: "r", expectedUpdatedAt: 1 } } };
+    applySyncedRows(threadId, [{ ...rows[1]!, kind: "options", card }, { ...rows[2]!, role: "user", text: "Next" }, ...rows.slice(3, 400).map(row => ({ ...row, parentId: "r1" })), { ...rows[400]!, parentId: "r1" }]);
+    vi.spyOn(store, "groupByThread").mockReturnValue({ id: "room", threadId } as GroupRecord);
+    expect(store.earlierRequests(threadId, rows.slice(-50), row => row.id) ?? []).toEqual([]);
+    store.messagesFor(threadId);
+    expect(store.earlierRequests(threadId, rows.slice(-50), row => row.id) ?? []).toEqual([]);
+  });
+
+  it("keeps an older pause when the newer proposal belongs to a different branch", async () => {
+    const { threadId, openChat, rows } = savedChat();
+    const pause = (index: number, parentId: string): Message => ({
+      ...rows[index]!, parentId, kind: "options", card: {
+        title: "Pause Brief?", subtitle: "Brief", options: ["Confirm", "Cancel"], tool: "manage_routine", requestId: String(index),
+        routineRequest: { version: 1, requestId: String(index), botId: "b", threadId, createdAt: index, operation: { action: "pause", routineId: "r", expectedUpdatedAt: 1 } },
+      },
+    });
+    applySyncedRows(threadId, [pause(1, "r0"), pause(2, "r1"), { ...rows[3]!, parentId: "r1" }]);
+    expect((await openChat("chat")).earlierRequests?.map(row => row.id)).toEqual(["r1"]);
+  });
 
   it("answers a list refresh with messages=0 without requesting a saved chat's page", async () => {
     const { store, threadId, openChat } = savedChat();
@@ -1166,6 +1218,26 @@ describe("a search over all chats", () => {
     return wrote;
   }
   afterEach(() => vi.restoreAllMocks());
+
+  it("skips unlisted channels before limiting hits or looking for words apart", async () => {
+    const { store, bots, search } = home();
+    const visible = (await search().done)!.hits;
+    const dm = store.createGroup("Ada and Bea", store.bots.slice(0, 2).map((bot) => bot.id), true);
+    const post = (text: string, at: number) => store.appendMessage(dm.threadId, { role: "bot", kind: "text", text, at });
+    const saved = store.appendMessage(bots[0]!, { role: "user", kind: "text", text: "가족 단체 사진", at: 1_000 });
+    const phrase = post("가족 사진", 2_000);
+    for (let i = 0; i < 101; i++) post("kiwi", 10_000 + i);
+    for (const limit of [12, 40, 100]) {
+      const page = await search(`q=kiwi&limit=${limit}`).done;
+      expect(page!.hits).toEqual(visible.slice(0, limit));
+      expect(page!.more).toBe(limit < visible.length);
+    }
+    const query = "q=가족 사진";
+    expect((await search(query).done)!.hits).toMatchObject([{ messageId: saved.id, matches: 0 }]);
+    expect((await search(`${query}&threadId=${dm.threadId}`).done)!.hits).toMatchObject([{ messageId: phrase.id }]);
+    store.appendMessage(dm.threadId, { role: "user", kind: "text", text: "Hello" });
+    expect((await search(query).done)!.hits).toMatchObject([{ messageId: phrase.id }]);
+  });
 
   it("reads neither the rows nor a chat's branch on the thread that serves the app", async () => {
     const { store, bots, search } = home();

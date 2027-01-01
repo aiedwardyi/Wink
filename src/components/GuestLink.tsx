@@ -5,7 +5,7 @@ import { Link } from "lucide-react";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { useSavedField } from "@/lib/saved-field";
-import { endGuestLink, makeGuestLink, readGuestLink, removeGuest, type GuestLinkAnswer } from "@/lib/guest-link";
+import { endGuestLink, keepGuestLink, makeGuestLink, readGuestLink, removeGuest, type GuestLinkAnswer } from "@/lib/guest-link";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { revealInPane } from "@/lib/reveal-on-open";
 import { useGuestLinkAsk } from "@/lib/show-pane";
@@ -132,6 +132,7 @@ function GuestLink({ group }: { group: LinkGroup }) {
   const create = async (turnedOn = false) => {
     const done = begin();
     if (!done) return;
+    keepGuestLink(group.id);
     const created = receipt();
     const failed = await act(makeGuestLink(group, (shared) => dispatch({ type: "groupPatched", group: shared }), name && linkName(name)));
     done();
@@ -183,7 +184,7 @@ function GuestLink({ group }: { group: LinkGroup }) {
       {on && link && (
         <>
           {link.url ? (
-            <div className="w-full"><RoomCode key={link.shortUrl ?? link.url} link code={link.shortUrl ?? link.url} /></div>
+            <div className="w-full"><RoomCode key={link.shortUrl ?? link.url} link code={link.shortUrl ?? link.url} onCopy={() => keepGuestLink(group.id)} /></div>
           ) : (
             <>
               <p className={HINT}>{t(link.open ? "teamRoom.phoneOff" : "guestLink.closed")}</p>

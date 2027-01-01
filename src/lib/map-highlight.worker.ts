@@ -31,7 +31,7 @@ export async function tokenize(path: string, theme: string, code: string[], remo
     // A removed run starts from the new side's state, so a line inside an unchanged comment stays a comment.
     if (gone && !removed[at - 1]) old = state;
     const result = highlighter.codeToTokens(code.slice(at, end).join("\n"), { lang, theme, grammarState: gone ? old : state, tokenizeMaxLineLength: 2_000 });
-    for (const line of result.tokens) tokens.push(line.map(token => token.color === result.fg ? { content: token.content } : { content: token.content, color: token.color }));
+    for (const line of result.tokens) tokens.push(line.map(token => token.color === result.fg ? { content: token.content } : { content: token.content, color: gone ? `color-mix(in oklab, ${token.color} 35%, var(--color-ink))` : token.color }));
     if (gone) old = result.grammarState;
     else state = result.grammarState;
     at = end;

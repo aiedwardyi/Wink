@@ -1,6 +1,7 @@
 // The OpenAI voice route in the real server, with a stand-in for OpenAI: who may open a call, and that no session is left open.
 import type { ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
+import { on } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -27,7 +28,13 @@ let calls = 0;
 
 // Every request the server makes to OpenAI is written down here and goes nowhere.
 const STUB = `
+import { channel } from "node:diagnostics_channel";
 import { appendFileSync, existsSync } from "node:fs";
+channel("http.server.request.start").subscribe(({ request, response }) => {
+  if (request.url.endsWith("/call/openai")) response.once("close", () => {
+    if (!response.writableFinished) process.send("offer closed");
+  });
+});
 const real = globalThis.fetch;
 let made = 0;
 globalThis.fetch = async (input, init) => {
@@ -120,16 +127,16 @@ it.each(["End is pressed", "the page goes away", "the bot is deleted", "access i
   await vi.waitFor(() => expect(asked()).toHaveLength(before + 1));
   if (why === "End is pressed") await send(`/api/bots/${bot.id}/call/openai/end`, { callId });
   if (why === "the page goes away") {
+    const messages = on(child!, "message");
     page.abort();
-    await status;
-    // One more round trip, so the server has seen the closed connection.
-    await harnessFetch(origin + "/api/health");
+    for await (const [message] of messages) if (message === "offer closed") break;
   }
   if (why === "the bot is deleted") await harnessFetch(origin + "/api/bots/" + bot.id, { method: "DELETE" });
   if (why === "access is taken away") rmSync(membership());
   hold(false);
   expect(await status).toBe(why === "the page goes away" ? "gone" : 409);
   await vi.waitFor(() => expect(hungUp()).toHaveLength(ended + 1));
+  expect(hungUp().at(-1)).toBe(LIVE + "/ses-secret-" + (before - ended + 1) + "/hangup");
   if (why === "the bot is deleted") await makeBot();
 });
 

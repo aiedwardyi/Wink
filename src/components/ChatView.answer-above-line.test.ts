@@ -59,10 +59,10 @@ const emit = (frame: object, seq?: number) => act(async () => {
 });
 const order = () => [...host.querySelectorAll("[data-mid]")].map((el) => el.textContent!.replace(/\s+/g, " ").trim());
 
-async function mount() {
+async function mount(open = bot) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
-    if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {}, cursor: "s:1" });
+    if (path === "/api/bots?messages=200") return Response.json({ bots: [open], groups: [], computerControl: {}, cursor: "s:1" });
     if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", driverKind: "codex", displayName: "Engine", models: { default: "m", options: [] }, snapshot: { state: "available" }, capabilities: { queueing: true } }] });
     if (path.startsWith("/api/catching-up/")) return Response.json({ catchingUp: drive });
     if (path === "/api/bots/b1/messages" && init?.method === "POST") {
@@ -150,4 +150,16 @@ it("keeps the answer above the line typed under it while the PC still reads Driv
   await act(async () => vi.advanceTimersByTimeAsync(600));
   const drawn = [...host.querySelectorAll("[data-mid]")].map((el) => el.getAttribute("data-mid"));
   expect(drawn).toEqual(["q1", "a1", "u2", "a2"]);
+});
+
+it("offers a scrolled-in permission in its own row and leaves the message box free", async () => {
+  const card: Message = {
+    id: "read", parentId: null, at: T0 - 1, role: "bot", kind: "options",
+    card: { title: "Approval needed", subtitle: "Read notes", options: ["Allow", "Deny"], tool: "Read", requestId: "r1" },
+  };
+  await mount({ ...bot, messages: [{ ...question, parentId: card.id }] });
+  await act(async () => store.dispatch({ type: "olderMessages", threadId: bot.threadId, before: question.id, messages: [card], hasMore: false }));
+  expect(host.querySelector("[data-pending-approval]")).toBeNull();
+  const row = host.querySelector('[data-mid="read"]')!;
+  expect([...row.querySelectorAll("button")].map(button => button.textContent)).toEqual(expect.arrayContaining(["Cancel turn", "Deny", "Allow once"]));
 });

@@ -467,6 +467,25 @@ describe("group lines in a 1:1 search", () => {
     expect(failed).toHaveBeenCalledOnce();
     failed.mockRestore();
   });
+
+  it("reports a failed group page even when the first page worked", async () => {
+    const group = store.createGroup("Orchard", [rag.id]);
+    for (let n = 0; n < 40; n++) ownerLine(group.threadId, `pear order ${n}`);
+    const more = /"(more-groups:\d+ )"/.exec(await search("pear"));
+    expect(more).toBeTruthy();
+    const query = more![1] + "pear";
+    expect(await search(query)).toContain("pear order");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(recallInGroup).mockRejectedValueOnce(new Error("disk"));
+      const text = await search(query);
+      expect(text).not.toContain("no further match");
+      expect(text).toContain("Could not search the next page of group messages");
+      expect(text).not.toContain("disk");
+    } finally {
+      log.mockRestore();
+    }
+  });
 });
 
 describe("who gets group lines", () => {

@@ -17,6 +17,8 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   options = {};
   cols = 80;
   rows = 24;
+  buffer = { active: { viewportY: 0, baseY: 0 } };
+  getSelectionPosition() {}
   loadAddon() {}
   open() {}
   focus() {}

@@ -8,7 +8,7 @@ interface Page {
   more: boolean;
 }
 
-const mock = vi.hoisted(() => ({ landed: new Array<string>(), asked: new Array<string>(), answers: new Array<(body: Page) => void>(), dispatch: () => {} }));
+const mock = vi.hoisted(() => ({ landed: new Array<string>(), asked: new Array<string>(), answers: new Array<(body: Page | Promise<Page>) => void>(), dispatch: vi.fn() }));
 
 const hit = (messageId: string, row = 7) => ({ threadId: "t", messageId, at: 1, row, role: "bot", kind: "text", snippet: "q", matchStart: 0, matchLength: 1, matches: 1 });
 
@@ -46,6 +46,7 @@ afterEach(async () => {
   mock.landed.length = 0;
   mock.asked.length = 0;
   mock.answers.length = 0;
+  mock.dispatch.mockClear();
   document.body.innerHTML = "";
 });
 
@@ -63,6 +64,20 @@ async function open(initialMessageId: string | null = null) {
 const rest = Array.from({ length: 99 }, (_, i) => hit(`m${i + 1}`));
 
 describe("ChatFindBar first hit", () => {
+  it.each([false, true])("reports a failed read and keeps any hit already found (landed: %s)", async (landed) => {
+    const { label, answer } = await open();
+    if (landed) await answer({ hits: [hit("m0")], more: true });
+    await act(async () => mock.answers.shift()!(Promise.reject(new Error("offline"))));
+    expect(mock.dispatch).toHaveBeenCalledWith({ type: "error", message: "offline" });
+    expect(label()).toBe(landed ? "find.of 1/1+" : "search.error");
+    expect(mock.landed).toEqual(landed ? ["m0"] : []);
+    if (!landed) return;
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="find.older"]')!.click());
+    await answer({ hits: [hit("m1")], more: false });
+    expect(label()).toBe("find.of 2/2");
+    expect(mock.landed).toEqual(["m0", "m1"]);
+  });
+
   it("lands on the newest hit before the rest of the page, then counts the whole page", async () => {
     const { label, answer } = await open();
     expect(mock.asked).toEqual(["/api/search?q=q&limit=1&threadId=t&view=chips"]);

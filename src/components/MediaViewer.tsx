@@ -50,10 +50,30 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [announcement, setAnnouncement] = useState("");
-  const attachment = image.retryPicture ? image.src : "";
+  const [loaded, setLoaded] = useState<{ original: string; url: string | null }>();
+  const full = loaded?.original === image.original ? loaded?.url : undefined;
+  const original = full === null ? undefined : image.original;
+  const attachment = !full && image.retryPicture ? image.src : "";
   const retry = usePictureRetry(attachment);
-  const src = attachment ? retry.src : attempt ? `${image.src}${image.src.includes("?") ? "&" : "?"}retry=${attempt}` : image.src;
-  const unavailable = attachment ? retry.failed : failed;
+  const src = full ?? (attachment ? retry.src : attempt ? `${image.src}${image.src.includes("?") ? "&" : "?"}retry=${attempt}` : image.src);
+  const unavailable = !original && (attachment ? retry.failed : failed);
+
+  useLayoutEffect(() => {
+    if (!original || closing) return;
+    const stop = new AbortController();
+    let url = "";
+    void fetch(original, { signal: stop.signal }).then(async (res) => {
+      if (!res.ok) throw new Error(res.statusText);
+      const blob = await res.blob();
+      if (stop.signal.aborted) return;
+      const photo = new Image();
+      url = URL.createObjectURL(blob);
+      photo.src = url;
+      await photo.decode();
+      if (!stop.signal.aborted) setLoaded({ original, url });
+    }).catch(() => { if (!stop.signal.aborted) setLoaded({ original, url: null }); });
+    return () => { stop.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [image.src, original, closing]);
 
   const retryMedia = () => {
     if (attachment) retry.retryNow();
@@ -138,7 +158,13 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
     rect.current = { left: bounds.left - swipeX.current, top: bounds.top - dismiss.current };
     if (stage.clientWidth < 1 || stage.clientHeight < 1) return;
     const f = imageFrame(stage.clientWidth, stage.clientHeight, natural.current.w, natural.current.h);
-    view.current = frame.current ? resizeView(view.current, frame.current, f) : fitView(f);
+    const before = frame.current;
+    if (before && before.sourceW !== f.sourceW) {
+      const ratio = before.fit < 1 ? f.fit / before.fit : before.sourceW / f.sourceW;
+      for (const v of new Set([view.current, drag.current?.view, pinch.current?.view])) {
+        if (v) v.scale *= ratio;
+      }
+    } else view.current = before ? resizeView(view.current, before, f) : fitView(f);
     frame.current = f;
     img.style.width = `${f.sourceW}px`;
     img.style.height = `${f.sourceH}px`;
@@ -158,6 +184,7 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
     setFailed(false);
     setLoading(true);
     setAttempt(0);
+    setLoaded(undefined);
     setAnnouncement("");
     const img = imgRef.current;
     if (img?.complete && img.naturalWidth) {
@@ -166,7 +193,7 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
       measure();
     }
     wake();
-  }, [image.src]);
+  }, [image.src, image.original]);
 
   useLayoutEffect(() => {
     const observer = new ResizeObserver(measure);
@@ -369,7 +396,7 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
       <header data-viewer-controls="" className="relative z-10 flex shrink-0 items-center justify-between gap-3 border-b border-white/15 bg-black/80 px-4 backdrop-blur-sm">
         <div className="min-w-0 truncate text-[13px] font-medium" aria-live="polite">{name}</div>
         <div className="flex shrink-0 items-center gap-1">
-          <button type="button" data-viewer-download="" onClick={() => saveFile(image.src, name)} className="media-viewer-button" aria-label={t("viewer.download", { name })} title={t("viewer.downloadTitle")}><Download size={18} /></button>
+          <button type="button" data-viewer-download="" onClick={() => saveFile(original ?? image.src, name)} className="media-viewer-button" aria-label={t("viewer.download", { name })} title={t("viewer.downloadTitle")}><Download size={18} /></button>
           <button onClick={close} data-viewer-close="" className="media-viewer-button" aria-label={t("viewer.close")} title={t("viewer.close")}><X size={20} /></button>
         </div>
       </header>
@@ -379,15 +406,20 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
         onPointerUp={(event) => endPointer(event)} onPointerCancel={(event) => endPointer(event, true)}>
         {loading && !unavailable && <LoaderCircle aria-hidden="true" data-viewer-loading="" size={28} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 animate-spin text-white/70" />}
         {unavailable ? <div className="flex h-full flex-col items-center justify-center gap-3 text-white/70">
-          <ImageOff size={34} /><p>{t("viewer.unavailable")}</p>
+          <ImageOff size={34} /><p>{t(image.video ? "show.failed" : "viewer.unavailable")}</p>
           {image.caption && <p className="max-w-prose px-4 text-center text-[13px]">{image.caption}</p>}
           <button className="rounded-lg bg-white/15 px-4 py-3 text-white hover:bg-white/25" onClick={retryMedia}>{t("viewer.retry")}</button>
         </div> : image.video ? <video ref={play} key={image.src} controls autoPlay playsInline data-viewer-video=""
           className="absolute inset-0 size-full object-contain" onLoadedData={() => setLoading(false)} onError={() => setFailed(true)} />
         : <img ref={imgRef} key={image.src} src={src} alt={name} draggable={false}
           className="absolute left-0 top-0 h-full w-full max-w-none object-contain" style={{ transformOrigin: "0 0", maxWidth: "none" }}
-          onLoad={(event) => { setLoading(false); natural.current = { w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight }; measure(); }}
-          onError={() => { if (attachment) retry.onError(); else setFailed(true); }} />}
+          onLoad={(event) => {
+            setLoading(false);
+            natural.current = { w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight };
+            measure();
+            if (!full) window.dispatchEvent(new CustomEvent("orbit:picture-shown", { detail: { src: image.src, url: src } }));
+          }}
+          onError={() => { if (full && original) setLoaded({ original, url: null }); else if (attachment) retry.onError(); else setFailed(true); }} />}
       </div>
       {previous && <button data-viewer-controls="" data-viewer-previous="" className="media-viewer-button absolute left-4 top-1/2 rounded-full border border-white/15" onClick={() => navigate(-1)} aria-label={t("viewer.previous")} title={t("viewer.previous")}><ChevronLeft size={22} /></button>}
       {next && <button data-viewer-controls="" data-viewer-next="" className="media-viewer-button absolute right-4 top-1/2 rounded-full border border-white/15" onClick={() => navigate(1)} aria-label={t("viewer.next")} title={t("viewer.next")}><ChevronRight size={22} /></button>}

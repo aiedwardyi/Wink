@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Bot } from "@/state/store";
+import * as attachments from "@/lib/composer-attachments";
 import { I18nProvider } from "@/lib/i18n";
 import { BotProfileAvatarCard } from "./BotProfileAvatarCard";
 
@@ -41,6 +42,30 @@ async function renderCard(bot: Bot, onPatch = vi.fn()) {
 }
 
 describe("BotProfileAvatarCard", () => {
+  it.each(["here", "on the phone"])("keeps a late photo without replacing the preset picked %s during upload", async (where) => {
+    let finish!: (image: attachments.ImageAttachment) => void;
+    const photo = new Promise<attachments.ImageAttachment>((resolve) => { finish = resolve; });
+    const upload = vi.spyOn(attachments, "imageAttachmentFromFile").mockReturnValue(photo);
+    const { host, root, onPatch } = await renderCard({ ...uploaded, avatarCrop: "mascot" });
+    try {
+      const input = host.querySelector("input")!;
+      Object.defineProperty(input, "files", { value: [new File([], "new.png")] });
+      await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+      const remote = where === "on the phone" ? { mascotStyle: "icon-50" as const } : {};
+      if (where === "here") await act(async () => host.querySelector<HTMLButtonElement>('button[title="Wink geometric"]')!.click());
+      else await act(async () => root.render(createElement(I18nProvider, null, createElement(BotProfileAvatarCard, {
+        bot: { ...uploaded, ...remote, avatarCrop: "mascot" }, activeState: "idle", mascotMotion: null, onPatch,
+      }))));
+      await act(async () => finish({ kind: "image", id: "new", name: "new.png", path: "new.png", size: 1, mime: "image/png" }));
+      expect(Object.assign({ avatarCrop: "mascot", ...remote }, ...onPatch.mock.calls.map(([patch]) => patch))).toEqual({
+        mascotStyle: "icon-50", avatarUrl: "/api/attachments/new.png", avatarCrop: "mascot",
+      });
+    } finally {
+      upload.mockRestore();
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps the preset grid open with an uploaded image, and a pick replaces it", async () => {
     const { host, root, onPatch } = await renderCard(uploaded);
     try {

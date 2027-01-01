@@ -56,6 +56,7 @@ export function createReplayPacer({ sliceMs = SLICE_MS, clock = () => performanc
       };
       const paced = Object.create(pty, {
         onData: { value: (listener) => pty.onData((text) => { for (const piece of pieces(text, pacing ? PIECE : Infinity)) hand(() => listener(piece)); }) },
+        onSize: { value: (listener) => pty.onSize?.((size) => hand(() => listener(size))) },
         onExit: { value: (listener) => pty.onExit((event) => hand(() => listener(event))) },
         onError: { value: (listener) => pty.onError((error) => hand(() => listener(error))) },
       });

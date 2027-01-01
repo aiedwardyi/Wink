@@ -202,7 +202,7 @@ function WorkingFolder({ bot }: { bot: Bot }) {
       method: "PATCH",
       body: JSON.stringify({ cwd }),
     });
-    if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
+    if (result.bot) dispatch({ type: "folderSaved", botId: bot.id, before: bot.cwd, cwd: result.bot.cwd });
   }).catch((cause) => setError(folderProblem(cause, t)));
   const pick = async () => {
     const chosen = await window.ogb?.pickFolder?.(bot.cwd ?? undefined);
@@ -624,9 +624,10 @@ export function SettingsPanel({
   };
   const paging = useDetailsTabs(panelRef, pagesRef, phone, closing || !active, memoryTab, showTab);
   const [localAutoWarning, setLocalAutoWarning] = useState<"auto" | null>(null);
-  const [nameBefore, setNameBefore] = useState<{ id: string; name: string } | null>(null);
+  const [nameBefore, setNameBefore] = useState<{ id: string; name: string; typed?: string } | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const name = useSavedField(`bot:${bot.id}:name`);
+  const shownName = name.draft ?? bot.name;
   const title = useSavedField(`bot:${bot.id}:title`);
   const instructions = useSavedField(`bot:${bot.id}:description`);
   const description = instructions.draft ?? bot.description ?? "";
@@ -655,9 +656,13 @@ export function SettingsPanel({
       >
     > & { acknowledgeLocalAuto?: boolean },
   ) => dispatch({ type: "updateBot", botId: bot.id, patch: p });
-  // the name saves as you type, so cancel writes the focus-time name back
+  const rename = (typed: string) => {
+    if (nameBefore?.id === bot.id) setNameBefore({ id: bot.id, name: nameBefore.typed === shownName ? nameBefore.name : shownName, typed });
+    name.change(typed);
+    patch({ name: typed });
+  };
   const restoreName = () => {
-    if (nameBefore?.id === bot.id && nameBefore.name !== (name.draft ?? bot.name)) {
+    if (nameBefore?.id === bot.id && nameBefore.typed === shownName && nameBefore.name !== shownName) {
       name.change(nameBefore.name);
       patch({ name: nameBefore.name });
     }
@@ -806,9 +811,9 @@ export function SettingsPanel({
                       aria-label={t("bot.name")}
                       className={DETAILS_INPUT}
                       maxLength={BOT_PROFILE_LIMITS.name}
-                      value={name.draft ?? bot.name}
-                      onChange={(e) => { name.change(e.target.value); patch({ name: e.target.value }); }}
-                      onFocus={() => setNameBefore({ id: bot.id, name: name.draft ?? bot.name })}
+                      value={shownName}
+                      onChange={(e) => rename(e.target.value)}
+                      onFocus={() => setNameBefore({ id: bot.id, name: shownName })}
                       onBlur={() => setNameBefore(null)}
                       onKeyDown={(event) => {
                         if (isImeKey(event.nativeEvent)) return;

@@ -2,6 +2,8 @@
 @keyframes start-bar { from { opacity: 0; transform: translateY(6px); } }
 /* Under the six it keeps its room, or the chat below would move. */
 .start-bar[data-under] { visibility: hidden; }
+/* The question in the message box says it, with the way back beside it. */
+.start-bar:has(~ [data-composer-root] [data-box-question]) { display: none; }
 .start-bar button { position: relative; flex: none; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 10px; border-radius: 10px; font-weight: 600; white-space: nowrap; color: var(--color-ink); background: linear-gradient(var(--key1), var(--key2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 12%, #0000), inset 0 1px 0 var(--lip), 0 1px 2px #0000001f; cursor: pointer; transition: transform var(--motion-fast), filter var(--motion-fast); }
 .start-bar button::before { content: ""; position: absolute; inset: -6px -4px; }
 .start-bar button:active { transform: translateY(1px); filter: brightness(.94); }

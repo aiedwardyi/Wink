@@ -205,6 +205,33 @@ describe("a tap still waiting for its answer", () => {
     }
   });
 
+  it.each(["pick", "back", "marked"])("reads only the chat revealed from the phone menu via %s", async (way) => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width") || query.includes("reduce"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    await mount();
+    await press("[data-phone-menu]");
+    const reads = () => vi.mocked(fetch).mock.calls.filter(([path, init]) => path === "/api/bots/b1" && init?.method === "PATCH");
+    if (way === "marked") {
+      await frame({ kind: "bot", bot: { ...bots[1], unread: true, unreadAfterId: "m2" } });
+      await pick("b2");
+      expect(vi.mocked(fetch).mock.calls.some(([path, init]) => path === "/api/bots/b2" && init?.method === "PATCH")).toBe(true);
+      return;
+    }
+    await say("The tickets are ready.");
+    const { messages, ...bot } = bots[0]!;
+    await frame({ kind: "bot", bot: { ...bot, activeLeafId: leaf.t1, unread: true } });
+    expect(reads()).toHaveLength(0);
+    if (way === "pick") {
+      await pick("b2");
+      await find("[data-phone-menu] [data-menu-unread]");
+      expect(reads()).toHaveLength(0);
+    } else {
+      await back();
+      await vi.waitFor(() => expect(reads()).toHaveLength(1));
+    }
+  });
+
   it("ends when the person opens the list on a phone", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width") || query.includes("reduce"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
     await mount();

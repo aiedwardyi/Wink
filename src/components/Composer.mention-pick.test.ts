@@ -116,6 +116,20 @@ it.each([false, true])("sends the broadcast pick before existing words (edited: 
   expect(ui.sent()).toEqual([expect.objectContaining({ text: edited ? "@everyone review this!" : "@everyone review this", mentionIds: ["__everyone__"] })]);
 });
 
+it.each([
+  ["chat", "@asp", "@Aspen "],
+  ["chat", "@KO", "@Koda "],
+  ["chat", "@row", "@Rowan "],
+  ["group", "@ze", "@Zest "],
+  ["group", "@asp", "@Aspen "],
+])("Enter in a %s picks the name that begins with %s", async (where, typed, picked) => {
+  const names = ["Jasper", "Zuko", "Yarrow", "Hazel", "Aspen", "Koda", "Rowan", "Zest"];
+  const members = names.map((name) => member(name.toLowerCase(), name, "steers", false));
+  const ui = await mount(members, idle(members.map((m) => m.id)), where === "chat" ? member("me", "Willow", "steers", false) : undefined);
+  await ui.send(typed);
+  expect(ui.box.value).toBe(picked);
+});
+
 it("distinguishes a typed archived name from an older client's broadcast", async () => {
   const members = [member("qa", "QA", "steers", false), { ...member("old", "everyone review", "waits", false), hidden: true }];
   const ui = await mount(members, idle(members.map(m => m.id)));

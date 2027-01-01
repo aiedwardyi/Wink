@@ -3,7 +3,7 @@ import { useI18n } from "@/lib/i18n";
 import { api } from "@/state/store";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 import { cn } from "@/lib/cn";
-import { usageStatsSwitched } from "@/lib/usage-stats";
+import { usageStatsSwitched, watchStatsSwitch } from "@/lib/usage-stats";
 
 export function ErrorReportsRow() {
   const { t } = useI18n();
@@ -19,8 +19,9 @@ export function ErrorReportsRow() {
     const value = consent.current;
     return value.reports || value.usage ? true : value.reports === false && value.usage === false ? false : undefined;
   };
+  useEffect(() => watchStatsSwitch(() => setReady(false)), []);
   useEffect(() => {
-    if (ready || !window.ogb?.setErrorReportConsent) return;
+    if (ready || saving || !window.ogb?.setErrorReportConsent) return;
     let gone = false;
     let retry: ReturnType<typeof setTimeout>;
     const refresh = async () => {
@@ -32,7 +33,7 @@ export function ErrorReportsRow() {
     };
     void refresh();
     return () => { gone = true; clearTimeout(retry); };
-  }, [ready]);
+  }, [ready, saving]);
   if (!window.ogb?.setErrorReportConsent) return null;
   const save = async (want: boolean, missingOnly: boolean) => {
     if (saving || !ready) return;

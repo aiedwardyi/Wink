@@ -6,6 +6,7 @@ import { isWakeCard } from "../shared/routine-run.ts";
 import { isReply } from "../src/lib/shown-message.ts";
 import { SHORT_VERSION_PREFIX } from "./replies.ts";
 import type { Message, RowMark } from "./store.ts";
+import { turnRegistry } from "./turn-registry.ts";
 
 export type TurnReplyStep = { text: string; replace?: boolean } | "completed" | null;
 
@@ -53,7 +54,7 @@ const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? 
 // links, link or image targets, code, paths and file names
 const KEPT = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]|\]\([^)\s]+\)|```[\s\S]*?```|`[^`\n]+`|(?:[A-Za-z]:)?[\w.~-]*(?:[\\/][\w.~-]+)+|\b[\w-]+\.[A-Za-z]\w{1,4}\b/g;
 
-type Said = { id: string; text: string; line?: string; joined?: boolean; note?: boolean; substantial?: boolean; sentences?: string[]; stays?: boolean; beforeLine?: boolean; holds?: string[] };
+type Said = { id: string; text: string; line?: string; joined?: boolean; source?: Message["replySource"]; substantial?: boolean; sentences?: string[]; stays?: boolean; beforeLine?: boolean; holds?: string[] };
 
 // Only fold wording within a sentence. Case, punctuation and order can change the result.
 function sentences(row: Said): string[] {
@@ -91,9 +92,19 @@ function sentences(row: Said): string[] {
   }).filter(Boolean);
 }
 
+function repeatsOpening(text: string, earlier: string): boolean {
+  const first = earlier.trimEnd();
+  if (!first || !text.startsWith(first)) return false;
+  const rest = text.slice(first.length);
+  return !rest.trim() || /^\r?\n/.test(rest) || /[.!?。！？]$/u.test(first) && /^[ \t]/.test(rest);
+}
+
+const isAnswer = (source: Said["source"]) => source === "answer" || source === "final_answer";
+
 /** Keep headings with their results. Links and timings may move to the end. */
 function restates(later: Said, earlier: Said): boolean {
   if (!earlier.joined && earlier.text.trim() && later.text.trim() === earlier.text.trim()) return true;
+  if (!earlier.joined && (!later.source || isAnswer(later.source)) && repeatsOpening(later.text, earlier.text)) return true;
   if (!(earlier.substantial ??= new Set(words(earlier.text)).size >= 8)) return false;
   if (later.text.replace(/^Done\.\s+/, "") === earlier.text || (earlier.text.endsWith("\n") && later.text.startsWith(earlier.text))) return true;
   const after = sentences(later);
@@ -120,6 +131,17 @@ function restates(later: Said, earlier: Said): boolean {
 
 const said = (text: string, id = ""): Said => ({ id, text });
 
+const quickReplies = new WeakMap<object, Map<string, Said>>();
+
+export function quickReplyTaken(threadId: string, ask: Message, answer: Message) {
+  const run = turnRegistry.run(threadId) ?? ask;
+  return () => {
+    const replies = quickReplies.get(run) ?? new Map<string, Said>();
+    replies.set(ask.id, said(answer.text ?? "", answer.id));
+    quickReplies.set(run, replies);
+  };
+}
+
 /** The texts no later one restates. */
 export function unrestated(texts: string[]): string[] {
   const rows = texts.map((text) => said(text));
@@ -129,7 +151,7 @@ export function unrestated(texts: string[]): string[] {
 /** Per thread, what the turn said: a text a later one restates is hidden at its end, one a line cut as soon as a later one begins with it.
  * Once a line joined the turn, the same short text twice can answer two lines: only a working note goes behind the answer right after it. */
 export function turnSummaries(hide: (threadId: string, ids: string[]) => void) {
-  const turns = new Map<string, { turnId?: string; said: Said[] }>();
+  const turns = new Map<string, { turnId?: string; said: Said[]; repeated?: Set<string> }>();
   return {
     /** `stays` for a row no restatement hides, or is hidden by. A `message` with pictures or files is hidden only by one that shows them all. */
     note(threadId: string, turnId: string | undefined, messageId: string, text: string, stays?: boolean, message?: Message, line?: Pick<Message, "id" | "steered">) {
@@ -140,15 +162,21 @@ export function turnSummaries(hide: (threadId: string, ids: string[]) => void) {
       if (begun.length) hide(threadId, begun.map((row) => row.id));
       turn.said = turn.said.filter((row) => !begun.includes(row));
       const prior = turn.said.at(-1);
-      if (prior?.note && message?.replySource === "final_answer" && message.parentId === prior.id) prior.joined = false;
-      if (text) turn.said.push({ ...said(text, messageId), line: line?.id, joined: line?.steered, note: message?.replySource === "commentary", stays, beforeLine: message?.beforeLine, holds: [...Object.entries(message?.pictures ?? {}).map((shown) => shown.join("\n")), ...(message?.roomFiles ?? []).map((file) => file.sha256 ?? file.id)] });
+      const source = message?.replySource;
+      const question = message?.replyToId ?? line?.id;
+      if (prior?.source === "commentary" && source === "final_answer" && message?.parentId === prior.id) prior.joined = false;
+      if (!stays && line && question && isAnswer(source)) {
+        const quick = quickReplies.get(turnRegistry.run(threadId) ?? line)?.get(question);
+        if (quick && repeatsOpening(text, quick.text)) (turn.repeated ??= new Set()).add(quick.id);
+      }
+      if (text) turn.said.push({ ...said(text, messageId), line: question, joined: line?.steered, source, stays, beforeLine: message?.beforeLine, holds: [...Object.entries(message?.pictures ?? {}).map((shown) => shown.join("\n")), ...(message?.roomFiles ?? []).map((file) => file.sha256 ?? file.id)] });
     },
     settle(threadId: string, turnId: string | undefined): void {
       const turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) return;
       turns.delete(threadId);
       const restated = turn.said.filter((row, i) => !row.stays && turn.said.slice(i + 1).some((later) => !later.stays && row.line === later.line && row.holds?.every((held) => later.holds?.includes(held)) && restates(later, row)));
-      if (restated.length) hide(threadId, restated.map((row) => row.id));
+      if (restated.length || turn.repeated) hide(threadId, [...restated.map((row) => row.id), ...(turn.repeated ?? [])]);
     },
   };
 }

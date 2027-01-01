@@ -126,6 +126,50 @@ function markedScratch(f, name) {
   return dir;
 }
 
+for (const action of ["clean", "sweep"]) {
+  test(`${action} waits a quiet day after a draft changes in a closed scratch`, async (t) => {
+    const f = fixture(t);
+    const dir = markedScratch(f, "TEST");
+    const draft = path.join(dir, "file");
+    const session = f.session();
+    f.cleanup.opened(session);
+    f.cleanup.exited(session);
+    f.advance(2 * DAY_MS);
+    const written = new Date(f.now() - 60 * 60_000);
+    fs.writeFileSync(draft, "only copy");
+    fs.utimesSync(draft, written, written);
+    if (action === "clean") {
+      const shown = await f.cleanup.measure();
+      assert.deepEqual([shown.total, shown.bots], [0, []]);
+      assert.equal((await f.cleanup.clean(shown.at)).cleaned.removed, 0);
+    } else await f.cleanup.sweep();
+    assert.equal(fs.readFileSync(draft, "utf8"), "only copy");
+    f.advance(DAY_MS - 60 * 60_000);
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(dir), false);
+  });
+}
+
+test("Clean up counts and frees only the idle scratch beside a fresh draft", async (t) => {
+  const f = fixture(t);
+  for (const label of ["DRAFT", "IDLE"]) {
+    markedScratch(f, label);
+    const session = f.session({ id: label, botId: label, label });
+    f.cleanup.opened(session);
+    f.cleanup.exited(session);
+  }
+  f.advance(2 * DAY_MS);
+  const draft = path.join(f.tempRoot, "wink-DRAFT", "file");
+  const written = new Date(f.now() - 2 * 60_000);
+  fs.utimesSync(draft, written, written);
+  const shown = await f.cleanup.measure();
+  const { cleaned } = await f.cleanup.clean(shown.at);
+  assert.deepEqual(shown.bots, [{ botId: "IDLE", folders: 1, bytes: shown.total }]);
+  assert.deepEqual([cleaned.removed, cleaned.freed], [1, shown.total]);
+  assert.equal(fs.existsSync(path.join(f.tempRoot, "wink-IDLE")), false);
+  assert.equal(fs.readFileSync(draft, "utf8"), "DRAFT");
+});
+
 test("C1: a scratch folder that was already there without Wink's mark survives pane close and sweep", async (t) => {
   const f = fixture(t);
   const byClose = path.join(f.tempRoot, "wink-BUILD");
@@ -515,6 +559,82 @@ async function finish(f, cwd = f.home) {
   await f.cleanup.measure();
   return (await f.cleanup.clean()).cleaned;
 }
+
+for (const note of ["private-note.txt", "dist/draft.txt", null]) {
+  test(`Clean up ${note ? "keeps " + note : "removes only build output"} in an idle scratch clone`, async (t) => {
+    const f = fixture(t);
+    const { main } = repo(f);
+    const { dir, cwd } = clone(f, main, "nested");
+    fs.appendFileSync(path.join(cwd, ".git", "info", "exclude"), "\nprivate-note.txt\ndist/\n");
+    for (const file of ["dist/app.js", "node_modules/pkg/index.js"]) {
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, file), "built");
+    }
+    if (note) fs.writeFileSync(path.join(cwd, note), "only copy");
+    assert.equal(git(cwd, "status", "--porcelain"), "");
+    const session = f.session({ reportAt: null });
+    f.cleanup.opened(session);
+    await f.cleanup.closed(session);
+    f.advance(2 * DAY_MS);
+    const shown = await f.cleanup.measure();
+    const { cleaned } = await f.cleanup.clean(shown.at);
+    assert.equal(shown.bots.length, note ? 0 : 1);
+    assert.deepEqual([cleaned.removed, cleaned.freed], [note ? 0 : 1, shown.total]);
+    if (note) assert.equal(fs.readFileSync(path.join(cwd, note), "utf8"), "only copy");
+    else assert.equal(fs.existsSync(dir), false);
+  });
+}
+
+// What installs, builds and test runs leave, and what a person or a bot could have put beside it.
+const LEFT = {
+  "node_modules/sdk": [["package.json", "lib/credentials.js", "src/credentials.ts", "lib/credentials/index.txt", "test/key.pem", "dist/run.DB-7oCpn.js", ".claude/settings.local.json"], ["test/.env", "data.db", "lib/credentials.json", ".git/config"]],
+  "node_modules/.vite": [["deps/_metadata.json", "deps/package.json", "vitest/results.json", `vitest/${"a".repeat(40)}/results.json`], ["notes.json", "deps/plan.md"]],
+  dist: [["manifest.json", ".vite/manifest.json"], ["results.json", "my.pem", "credentials.js", "rows.sqlite", "data.xyz"]],
+  ".next": [["BUILD_ID", "trace", "build-manifest.json", "required-server-files.json", "types/validator.ts", "static/media/icon.0lq0oih~y_5rc.svg", "server/app/ko.html", "server/app/ko.rsc", "server/app/page.js.nft.json", "server/pages-manifest.json", `cache/fetch-cache/${"b".repeat(64)}`, "cache/.rscinfo", "cache/webpack/client-production/0.pack.gz"], ["plan.ts", "notes.json", "cache/plan.md", "static/media/photo.png"]],
+  coverage: [["lcov.info", "clover.xml", "coverage-final.json", "index.html", "lcov-report/src/app.ts.html", "lcov-report/sort-arrow-sprite.png"], ["notes.md", "report.html", "photo.png"]],
+  ".pytest_cache": [["CACHEDIR.TAG", "README.md", ".gitignore", "v/cache/lastfailed", "v/cache/nodeids"], ["findings", "v/cache/plan.txt"]],
+};
+for (const [folder, [left, own]] of Object.entries(LEFT)) for (const note of [null, ...own]) {
+  test(`Clean up ${note ? `keeps ${folder}/${note}` : `takes a scratch clone with what a tool left in ${folder}`}`, async (t) => {
+    const f = fixture(t);
+    const { dir, cwd } = clone(f, repo(f).main, "nested");
+    fs.appendFileSync(path.join(cwd, ".git", "info", "exclude"), "\ndist/\n.next/\ncoverage/\n.pytest_cache/\n");
+    for (const file of note ? [...left, note] : left) {
+      fs.mkdirSync(path.dirname(path.join(cwd, folder, file)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, folder, file), "{}");
+    }
+    const session = f.session({ reportAt: null });
+    f.cleanup.opened(session);
+    await f.cleanup.closed(session);
+    f.advance(2 * DAY_MS);
+    const shown = await f.cleanup.measure();
+    assert.equal(shown.bots.length, note ? 0 : 1);
+    await f.cleanup.clean(shown.at);
+    assert.equal(fs.existsSync(dir), Boolean(note));
+  });
+}
+
+test("Clean up keeps a key somebody put into a package after it came", async (t) => {
+  const f = fixture(t);
+  const { dir, cwd } = clone(f, repo(f).main, "nested");
+  const key = path.join(cwd, "node_modules", "sdk", "prod.key");
+  fs.mkdirSync(path.dirname(key), { recursive: true });
+  for (const file of [key, path.join(cwd, "node_modules", "sdk", "package.json")]) fs.writeFileSync(file, "{}");
+  const lstat = fs.promises.lstat;
+  t.mock.method(fs.promises, "lstat", async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === key && !options?.bigint) stat.birthtimeMs += 60 * 60_000;
+    return stat;
+  });
+  const session = f.session({ reportAt: null });
+  f.cleanup.opened(session);
+  await f.cleanup.closed(session);
+  f.advance(2 * DAY_MS);
+  const shown = await f.cleanup.measure();
+  assert.equal(shown.bots.length, 0);
+  await f.cleanup.clean(shown.at);
+  assert.equal(fs.existsSync(dir), true);
+});
 
 for (const kind of ["nested", "root", "tracked link"]) {
   test(`a clean ${kind} clone saved on its own origin goes with scratch`, async (t) => {

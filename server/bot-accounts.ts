@@ -1,5 +1,5 @@
 import { providerDestination } from "../shared/local-models.ts";
-import { currentModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { currentModelEffort, isEffortOffered, isGrok5 } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, PREVIOUS_CODEX_ASTRA, savedModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import { automaticSiblings, type AutomaticCandidate, type AutomaticCapability, type AutomaticRotation } from "./automatic-selection.ts";
@@ -69,6 +69,7 @@ export class BotAccounts {
   }
 
   forRetry(selection: ModelSelection, { id, generation }: RetryAccount): ModelSelection {
+    if (isGrok5(selection.model)) selection = this.offered(id, selection);
     const instance = this.validate(id, selection);
     if ((this.accounts.get(id)?.of ?? id) !== selection.instanceId || (instance.account?.generation ?? 0) !== generation) {
       throw new AccountError(SIGN_IN_UNCONFIRMED);
@@ -117,6 +118,7 @@ export class BotAccounts {
           if (!rotation.allowed(slot)) continue;
           const models = instances.find(row => row.instanceId === slot.id)?.models;
           for (const option of models?.options ?? []) {
+            if (slot.engine === "grok" && slot.id !== main?.instanceId && isGrok5(option.id)) continue;
             if (option.custom || options.has(option.id) || !rotation.offers(slot.id, option.id)) continue;
             options.set(option.id, option);
           }
@@ -156,6 +158,10 @@ export class BotAccounts {
 
   private offered(id: string, selection: ModelSelection): ModelSelection {
     const instance = this.registry.get(id);
+    if (instance?.driverKind === "grokAgent" && isGrok5(selection.model)) {
+      const model = instance.models.options.find(option => isGrok5(option.id))?.id;
+      return model && model !== selection.model ? { ...selection, model } : selection;
+    }
     if (instance?.driverKind !== "antigravityAgent" && instance?.driverKind !== "codex") return selection;
     const listed = listsModel(instance.models, selection.model);
     if (listed && instance.driverKind === "codex" && selection.model === PREVIOUS_CODEX_ASTRA.id) return selection;
@@ -168,6 +174,7 @@ export class BotAccounts {
     if (/^acct_[0-9a-f-]{36}$/.test(selection.instanceId)) throw new AccountError("Use Set as Main on the Usage page to choose this engine's account", 400);
     selection = this.normalizeEffort(selection);
     const accountId = this.routedAccount(selection.instanceId);
+    if (isGrok5(selection.model)) selection = this.offered(accountId ?? selection.instanceId, selection);
     if (accountId) this.validate(accountId, this.current(selection));
     const kind = this.registry.get(accountId ?? selection.instanceId)?.driverKind;
     const model = kind ? savedModel(kind, selection.model) : selection.model;
@@ -299,6 +306,7 @@ export class BotAccounts {
   }
 
   private canHandOff(instance: ProviderInstance, model: string) {
+    if (instance.driverKind === "grokAgent" && isGrok5(model)) return false;
     const rotation = this.rotation?.();
     if (!rotation?.offers || providerDestination(instance.driverKind, model, instance.models)) return false;
     const base = instance.account?.of ?? instance.instanceId;

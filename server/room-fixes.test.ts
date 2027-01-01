@@ -1,6 +1,6 @@
 import { linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { fileRefusal } from "./group-post-files.ts";
@@ -38,7 +38,12 @@ const deps = (git: RoomFixDeps["git"] = async () => WINK_REMOTES, send = botSend
   botSend: send,
   now: () => linkedAt,
 });
-const fixes = (...args: Parameters<typeof deps>) => createRoomFixes(deps(...args));
+function fixesWith(options: RoomFixDeps) {
+  const live = createRoomFixes(options);
+  onTestFinished(() => live.looksSaved());
+  return live;
+}
+const fixes = (...args: Parameters<typeof deps>) => fixesWith(deps(...args));
 
 function seedJoined(roomId: string, roomName: string, localBotId: string, roomBotId = "tb-rag", ownerSeat = false) {
   const me = ownerSeat ? { id: "seat-5090", name: "Edward", host: true as const } : { id: "p-mina", name: "Mina" };
@@ -183,7 +188,7 @@ describe("post_to_group", () => {
     const posted = vi.fn();
     const shareHostLinks = vi.fn(() => (expect(committed()).toEqual([]), posted));
     const shareMemberLinks = vi.fn(() => (expect(botSend).not.toHaveBeenCalled(), posted));
-    const post = (group: string) => createRoomFixes({ ...deps(), shareHostLinks, shareMemberLinks }).postToGroup(bot.id, { group, text }, context && { threadId: bot.threadId, ...context });
+    const post = (group: string) => fixesWith({ ...deps(), shareHostLinks, shareMemberLinks }).postToGroup(bot.id, { group, text }, context && { threadId: bot.threadId, ...context });
     await post("Team");
     expect(committed()).toEqual([text]);
     expect(shareHostLinks.mock.calls).toEqual(shared ? [[expect.objectContaining({ id: room.id }), bot.id, bot.threadId, text]] : []);

@@ -26,7 +26,7 @@ export const KEPT_LIMITS: Limits = {
   "electron/worker-host-entry.mjs": { MAX_PANES: "Crash: each hosted pane holds a terminal thread and output buffers.", MAX_UNAUTHENTICATED: OUTSIDER },
   "electron/worker-host-protocol.mjs": { MAX_FRAME: BODY, MAX_CHUNK: "Crash: UTF-8 expansion must fit the protocol frame.", MAX_BACKLOG: "Crash: a stalled pipe reader must not accumulate unbounded buffered output." },
   "server/account-notice.ts": { MAX_LABELS: DISPLAY },
-  "server/app-maker.ts": { "Ask at most two quick tap questions": PROMPT },
+  "server/app-maker.ts": { "Ask at most two quick tap questions": PROMPT, "a JPEG at most 2400 px wide": PROMPT },
   "server/auto-review.ts": { MAX_REVIEW_REASON_CHARS: TOKENS, MAX_REVIEW_FIELD_CHARS: TOKENS },
   "server/avatar-image.ts": { MAX_UPSTREAM_RESPONSE_BYTES: FILE },
   "server/board-recall.ts": { MAX_UNRESOLVED_CHATS: STATE },

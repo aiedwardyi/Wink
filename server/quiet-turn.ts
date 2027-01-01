@@ -75,7 +75,7 @@ export function createQuietTurns(messages: (threadId: string) => RowsBack) {
 // "∅", "." or a lone emoji closing a woken turn reads as a stray symbol, not a report; "네", "好" and "5" are words.
 const wordless = (text: string) => !/[\p{L}\p{N}]/u.test(text) || ([...text.trim()].length <= 1 && !/[\p{N}\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text));
 
-const steered = (messages: RowsBack, startedAt: number) => (messages.findLast((m) => m.at < startedAt || typed(m))?.at ?? -1) >= startedAt;
+export const steered = (messages: RowsBack, startedAt: number) => (messages.findLast((m) => m.at < startedAt || typed(m))?.at ?? -1) >= startedAt;
 
 /** A turn nobody typed into posts no reply without word content: its text is held while wordless and dropped if it ends so. */
 export function createWordlessReplies(messages: (threadId: string) => RowsBack) {

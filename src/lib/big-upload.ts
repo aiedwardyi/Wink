@@ -59,6 +59,7 @@ const Failure = z.object({ code: z.string().optional() }).catch({});
 const Created = z.object({ id: z.string(), offset: z.number(), chunkBytes: z.number().optional() });
 const Progress = z.object({
   offset: z.number(),
+  shared: z.boolean().optional(),
   done: z.boolean().optional(),
   path: z.string().optional(),
   name: z.string().optional(),
@@ -195,6 +196,7 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
           if (!response.ok) await fail(response);
           const status = Progress.parse(await response.json());
           if (status.done) ended = status;
+          if (status.done || status.shared || status.offset >= offset + chunkBytes) own = false;
           offset = status.offset;
           onProgress?.(offset);
           resync = false;
@@ -212,6 +214,14 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
           body: file.slice(offset, Math.min(file.size, offset + chunkBytes)),
           signal: attempt,
         });
+        if (response.status === 409) {
+          own = false;
+          const busy = Progress.parse(await response.json());
+          if (!busy.shared || signal?.aborted) throw new Retry("409");
+          others.push(id);
+          id = "";
+          continue;
+        }
         if (!response.ok) await fail(response);
         const body = Progress.parse(await response.json());
         if (failures) onPhase?.("uploading");
@@ -348,7 +358,7 @@ export function retryUpload(id: string): void {
   queueUpload(id, job.file, job.uploadId, job.save, job.shrink, job.send);
 }
 
-/** Stops and forgets an upload; whatever reached the PC is deleted there. */
+/** Stops and forgets an upload. Shared parts stay until the PC's idle sweep. */
 export function dropUpload(id: string, uploadId?: string): void {
   const job = jobs.get(id);
   setJob(id, null);

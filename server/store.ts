@@ -17,6 +17,7 @@ import { peerAllowKey, type PeerAction } from "./peer-approval-key.ts";
 import { DATA_DIR } from "./config.ts";
 import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
+import { currentAlarm, isOpenRequest, passesAlarm } from "../shared/open-question.ts";
 import { maybeAsking, openAskCards } from "./open-cards.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { storedLeaf, syncPathChanged } from "./thread-sync-path.ts";
@@ -24,9 +25,10 @@ import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, pathNow, rowPlaces,
 import type { SafetyEngine } from "../shared/chat-error.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { parentPlaces } from "../shared/parent-places.ts";
-import { carryPlaces, isNoteRow, pathPlaces, pathRows, pathRuns, rowKind, strays, trackPlaces, tracksPlaces } from "../shared/path-rows.ts";
+import { carryPlaces, isNoteRow, pathPlaces, pathRows, pathRuns, placesBefore, rowKind, strays, trackPlaces, tracksPlaces } from "../shared/path-rows.ts";
 import { linkOldLines, roomOrder } from "../shared/room-order.ts";
 import { sendClock } from "../shared/send-clock.ts";
+import { isReply } from "../src/lib/shown-message.ts";
 import type { LeftFolder } from "../shared/group-folder.ts";
 import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { moveMentionPicks, type MentionPick } from "../shared/mention-picks.ts";
@@ -125,6 +127,7 @@ export interface OptionCardData {
   requestId?: string;
   /** A bot's non-blocking ask_user question; never has a requestId. */
   askUser?: true;
+  askedAt?: number;
   expect?: string;
   came?: { text: string; messageId: string; answerId: string; at?: number; gone?: number[]; asExpected?: boolean };
   /** an ask_user card that waits until answered; older ones closed when typed past */
@@ -1663,16 +1666,31 @@ export class Store {
     ).sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1))[0];
   }
 
+  private readPatch<T extends { unread?: boolean; readAt?: number }>(chat: BotRecord | GroupRecord, patch: T): T {
+    if (patch.readAt === undefined || patch.unread === true) return patch;
+    if (patch.readAt < (chat.readAt ?? -Infinity)) {
+      const rest = { ...patch };
+      delete rest.readAt;
+      delete rest.unread;
+      return rest;
+    }
+    if (patch.unread === false && chat.unread && (this.findLastOnPath(chat.threadId, isReply)?.at ?? -Infinity) > patch.readAt) {
+      return { ...patch, unread: true };
+    }
+    return patch;
+  }
+
   patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
+    patch = this.readPatch(group, patch);
     if (patch.hosted && !group.hosted) mdb.saveRoomOrder(group.threadId, this.messagesFor(group.threadId), this.activeLeaf(group.threadId));
     const wasBusy = Boolean(group.busyBotId);
     const active = !group.dm && Object.hasOwn(patch, "pinnedMessageId") ? this.activeGroupTask(id) : undefined;
     let removed = this.removedLeads.get(id);
     saveChanges(active ? [group, active] : [group], () => {
       const lead = group.defaultResponder;
-      if (patch.unread === false) group.readAt = Date.now();
+      if (patch.unread === false && patch.readAt === undefined) group.readAt = Date.now();
       Object.assign(group, patch);
       if (active) active.pinnedMessageId = patch.pinnedMessageId;
       group.defaultResponder = normalizeGroupDefaultResponder(group.defaultResponder, group.memberIds, Boolean(group.dm));
@@ -1968,6 +1986,40 @@ export class Store {
   /** The chat's question and approval cards, oldest first: from memory when the thread is loaded, else from their index. */
   optionRows(threadId: string): readonly Message[] {
     return this.threads.has(threadId) ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
+  }
+
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T) {
+    const shown = new Set(page.map(row => row.id));
+    const waiting = (row: Message) => isOpenRequest(row) && row.card?.tool && !shown.has(row.id);
+    const loaded = this.threads.peek(threadId);
+    const group = this.groupByThread(threadId);
+    let options: Message[] = [], first = 0;
+    if (loaded) {
+      const { messages, activeLeafId } = loaded;
+      const cards = pathPlaces(messages, isOptionsRow);
+      if (!cards.length) return;
+      const typed = pathPlaces(messages, passesAlarm);
+      const runs = group ? [[0, messages.length] as const] : pathRuns(messages, rowPlace(messages, activeLeafId ?? "") ?? -1);
+      for (const [from, to] of runs) {
+        const start = placesBefore(cards, from);
+        const last = typed[placesBefore(typed, to) - 1];
+        if (last !== undefined && last >= from) first = options.length + placesBefore(cards, last) - start;
+        for (let i = start; cards[i]! < to; i++) options.push(messages[cards[i]!]!);
+      }
+    } else {
+      options = mdb.quizRows(threadId).filter(row => row.card?.requestId);
+      if (!options.some(waiting)) return;
+      if (!group) {
+        const path = this.onActivePath(threadId, options.map(row => row.id));
+        options = options.filter(row => path.has(row.id));
+      }
+      const typed = options.some(row => row.card?.routineRequest && waiting(row)) &&
+        (group ? this.findLast(threadId, passesAlarm) : this.findLastOnPath(threadId, passesAlarm, { typed: true }));
+      const last = typed ? mdb.rowCursor(threadId, typed.id) : undefined;
+      if (last !== undefined) first = options.findLastIndex(row => mdb.rowCursor(threadId, row.id)! < last) + 1;
+    }
+    if (!options.some(waiting)) return;
+    return options.filter((row, i) => waiting(row) && (!row.card?.routineRequest || (i >= first && currentAlarm(row, options)))).map(project);
   }
 
   unansweredAsks(threadId: string): Array<{ id: string; at: number }> {
@@ -2358,6 +2410,7 @@ export class Store {
     const rows = t.messages;
     let at = rows.findLastIndex((m) => m.id === messageId);
     if (at < 0) return null;
+    if (rows[at + 1]?.parentId !== messageId && rows[0]?.parentId !== messageId && !pathPlaces(rows, strays).some(i => rows[i]!.parentId === messageId)) return messageId;
     // each row's newest child
     const below = new Int32Array(rows.length).fill(-1);
     parentPlaces(rows).forEach((parent, child) => {
@@ -2572,6 +2625,7 @@ export class Store {
   patchBot(id: string, patch: Partial<BotRecord>, opts: { soon?: boolean } = {}): BotRecord | null {
     const bot = this.bot(id);
     if (!bot) return null;
+    patch = this.readPatch(bot, patch);
     // Settings Clear is cwd: null. Drop the remembered auto-folder too or
     // the next unpinned task still lands there. Negation uses
     // forgetProjectCwd and leaves an explicit pin alone. The stamp keeps

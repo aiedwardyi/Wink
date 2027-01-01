@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createWebTerminalBridge, useWebTerminalBridge, webTerminalFonts, type LiveOutput, type WebTerminalBridge } from "./web-terminal-bridge";
 
-type Frame = Partial<{ kind: string; lease: string; sessionId: string; generation: number; output: string; data: string; seq: number; cols: number; rows: number; exitCode: number | null; modes: number[]; resetModes: number[] }>;
+type Frame = Partial<{ kind: string; lease: string; sessionId: string; generation: number; output: string; data: string; seq: number; cols: number; rows: number; exitCode: number | null; sizes: LiveOutput["sizes"]; modes: number[]; resetModes: number[] }>;
 type Live = { url: string; aborted: boolean; push: (frame: Frame) => void; end: () => void };
 type Post = { path: string; body: Frame };
 type Pane = { sessionId: string; label: string | null; generation: number; main: boolean };
@@ -262,6 +262,38 @@ describe("createWebTerminalBridge", () => {
     expect(seen.map(event => event.data)).toEqual(["\x1bcback", "live"]);
     expect(seen[0].seq).toBeGreaterThan(421);
     expect(seen[1].seq).toBeGreaterThan(seen[0].seq);
+  });
+
+  it("hands on the size each piece was written at, on opening and after a missed stretch", async () => {
+    const bridge = make();
+    const seen: LiveOutput[] = [];
+    bridge.onData((event) => seen.push(event));
+    const sizes = [{ at: 0, cols: 120, rows: 30 }, { at: 4, cols: 48, rows: 30 }];
+    expect(await attach(bridge, { output: "widenarrow", sizes })).toMatchObject({ output: "widenarrow", sizes });
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    lives[1].push(snapshot({ seq: 9, output: "widenarrower", sizes, modes: [2004] }));
+    await flush();
+    const [{ data, sizes: sent }] = seen;
+    expect(sent!.map(({ at, cols }, n) => [cols, data.slice(at, sent![n + 1]?.at)])).toEqual([[120, "\x1bcwide"], [48, "narrower\x1b[?2004h"]]);
+  });
+
+  it("hands on the terminal's one width after a missed stretch", async () => {
+    const bridge = make();
+    const seen: LiveOutput[] = [];
+    bridge.onData((event) => seen.push(event));
+    await attach(bridge, { cols: 120 });
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    lives[1].push(snapshot({ seq: 9, cols: 120 }));
+    await flush();
+    expect(seen.map(({ sizes }) => sizes)).toEqual([[{ at: 0, cols: 120, rows: 30 }]]);
   });
 
   it("closes the stream on a hidden tab and reopens on show without a replay when nothing was missed", async () => {

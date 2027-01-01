@@ -21,7 +21,7 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput, wholeAsk } from "../auto-approve.ts";
 import { inputDigest } from "../repeat-detector.ts";
-import { ANSWER_NOW } from "../send-deliver.ts";
+import { ANSWER_NOW, CODEX_ANSWER_NOW } from "../send-deliver.ts";
 import { replayItemText } from "../turn-context.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
@@ -792,6 +792,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         pendingLine = undefined;
         if (voice) voiceSteers = (voiceSteers ?? 0) + 1;
         if (ownAccount && opts?.fromUser && !text.includes(ANSWER_NOW)) text = `${ANSWER_NOW}\n\n${text}`;
+        if (ownAccount) text = text.replace(ANSWER_NOW, CODEX_ANSWER_NOW);
         const sent = {
           id: newId(),
           text: state.lastText ? `${STEER_NOTE}\n\n${text}` : text,

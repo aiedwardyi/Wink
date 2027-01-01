@@ -670,6 +670,33 @@ it.each(["the same line", "another line", "the list of chats"])("keeps the guest
   expect(made).toEqual([false]);
 });
 
+it.each(["the same line", "the list of chats"])("leaves no link for whoever only looked into the group before it was answered: %s", async (by) => {
+  const { copied, link } = sharing();
+  const release = hold("/guest-link");
+  await press("friend");
+  await vi.waitFor(() => expect(posts("/guest-link")).toHaveLength(1));
+  await ways["the six"]();
+  await event({ kind: "group", group: { ...roomOf("room-1"), hosted: { roomId: "host" }, visitors: { since: 1, here: 0 } } });
+  if (by === "the list of chats") await act(async () => go({ type: "select", id: "room-1" }));
+  else await press("friend");
+  await inRoom("room-1");
+  await ways["another chat"]();
+  await release();
+  await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1));
+  expect(link.on).toBe(false);
+  expect(copied).toEqual([]);
+});
+
+it.each([["there", 1, []], ["away for a moment", 0, [{ id: "visitor-finch", name: "Finch", joinedAt: 2, here: false }]]] as const)("keeps the link a guest came in by when it is answered in another chat: %s", async (_, here, guests) => {
+  const release = hold("/guest-link", () => Response.json({ on: true, open: true, url: "https://wink.test/r/1", madeAt: 1, guests }));
+  await press("friend");
+  await vi.waitFor(() => expect(posts("/guest-link")).toHaveLength(1));
+  await ways["another chat"]();
+  await event({ kind: "group", group: { ...roomOf("room-1"), hosted: { roomId: "host" }, visitors: { since: 1, here } } });
+  await release();
+  expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "DELETE")).toEqual([]);
+});
+
 it.each(["phone", "friend"] as const)("lets no device in behind the six opened while Google's login for %s was open", async (line) => {
   const account = await waiting(line);
   await allSix();
@@ -880,6 +907,20 @@ it("starts the two bots again, once, when their first line was refused", async (
 });
 
 const broke = (id: string, parentId: string): Message => ({ id, parentId, at: Date.now(), role: "bot", kind: "activity", tool: { name: "error: Request failed", ok: false } });
+
+it("tries the chosen checklist again on Go on after an error", async () => {
+  await asked();
+  const said = (message: Message) => event({ kind: "message", threadId: nova.threadId, message });
+  await said({ id: "ideas", parentId: "said", at: 2, role: "bot", kind: "options", card: { title: "Nova asks", subtitle: "Which one?", options: ["Daily checklist", "Timer"], askUser: true } });
+  await said({ id: "picked", parentId: "ideas", at: 3, role: "user", kind: "text", text: "Daily checklist", answersCard: "ideas" });
+  await said(broke("broke", "picked"));
+  await vi.waitFor(() => expect(bar()).toContain("It stopped. Try once more"));
+  await allSix();
+  await press("build");
+  await vi.waitFor(() => expect(posts("/messages/picked/edit")).toHaveLength(1));
+  expect(JSON.parse(String(posts("/messages/picked/edit")[0]![1]?.body)).text).toBe("Daily checklist");
+  expect(posts("/messages")).toHaveLength(1);
+});
 
 it("sends the line again, once, after the bot broke off", async () => {
   await asked();

@@ -15,7 +15,7 @@ import { JumpToLatest } from "./JumpToLatest";
 import { PromptBanner } from "./PromptBanner";
 import { VerdictCard } from "./VerdictCard";
 import { VerifyCard } from "./VerifyCard";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
 import { isVoiceLine, wasTyped } from "../../shared/live-call";
 import { isVisitor } from "../../shared/visitors";
@@ -47,7 +47,7 @@ import { useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, needsYou, openRequests, pinnedQuestion, shownAnswer } from "@/lib/open-question";
+import { isAskUserCard, openQuestions, visibleRequests, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { shortcutLetter } from "@/lib/shortcuts";
@@ -118,7 +118,7 @@ import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, 
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
 import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
-import { holdUnderStrip } from "@/lib/hold-under-strip";
+import { holdUnderStrip, rememberReadingPlace } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { lockAxis, type SwipeAxis } from "@/lib/swipe-motion";
@@ -136,6 +136,7 @@ import { liveReply } from "@/lib/turn-stage";
 import { splitAttachedImages, TAPPED } from "@/lib/composer-attachments";
 import { usePresence } from "@/lib/use-presence";
 import {
+  TRANSCRIPT_FIRST_SIZE,
   TRANSCRIPT_TAIL_SIZE,
   TRANSCRIPT_WINDOW_SIZE,
   focusWindow,
@@ -408,8 +409,8 @@ export const Transcript = memo(function Transcript({
   const focusedId = focus && !focus.consumed && focus.threadId === group.threadId ? focus.messageId : null;
   const findCurrent = useFindCurrentId();
   const pinnedQuestionId = useMemo(
-    () => pinnedQuestion({ messages: withAcceptedMessages(group.messages, state.acceptedSends?.[group.threadId]), pageHead: group.pageHead, hasMore: group.hasMore })?.id,
-    [group.messages, group.threadId, group.pageHead, group.hasMore, state.acceptedSends],
+    () => pinnedQuestion({ messages: withAcceptedMessages(group.messages, state.acceptedSends?.[group.threadId]), pageHead: group.pageHead, routines: state.routines, earlierRequests: group.earlierRequests, hasMore: group.hasMore })?.id,
+    [group.messages, group.threadId, group.pageHead, group.earlierRequests, group.hasMore, state.routines, state.acceptedSends],
   );
   const lastBotTextId = useMemo(
     () => transcript.findLast((entry) => entry.role === "bot" && entry.kind === "text" && !isVoiceLine(entry) && isShownMessage(entry))?.id,
@@ -566,7 +567,7 @@ export const Transcript = memo(function Transcript({
             <ConnectorCard botId={m.from.botId} threadId={group.threadId} message={m} />
           ) : m.kind === "options" && m.card?.requestId && m.card.tool ? (
             <div className="flex justify-start">
-              <ApprovalCard bot={memberOf(m.from?.botId)} message={m} />
+              <ApprovalCard chat={readOnly ? undefined : group} bot={memberOf(m.from?.botId)} message={m} />
             </div>
           ) : isAskUserCard(m) ? (
             <div className="flex justify-start empty:hidden">
@@ -1150,7 +1151,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
   const stored = archive?.messages ?? live.messages;
-  const group = useMemo(() => ({ ...live, ...(archive && { threadId: archive.threadId, workerPermissions: undefined, hasMore: archive.hasMore, pageHead: archive.pageHead }), messages: withoutNotices(stored) }), [archive, live, stored]);
+  const group = useMemo(() => ({ ...live, ...(archive && { threadId: archive.threadId, earlierRequests: undefined, workerPermissions: undefined, hasMore: archive.hasMore, pageHead: archive.pageHead }), messages: withoutNotices(stored) }), [archive, live, stored]);
   const { t, locale } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
@@ -1347,6 +1348,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const windowEnd = useRef<{ window?: typeof transcriptWindow; id?: string }>({});
   const end = transcriptWindow.end !== null && windowEnd.current.window === transcriptWindow ? shown.findIndex((message) => message.id === windowEnd.current.id) + 1 : 0;
   if (end > (transcriptWindow.end ?? 0)) setTranscriptWindow((w) => ({ ...w, end }));
+  // the newest rows answer the press, as in ChatView
+  const [wholeTail, setWholeTail] = useState("");
+  const focusing = state.focusMessage?.threadId === group.threadId;
+  const firstRows = useDeferredValue(transcriptKey, "") !== transcriptKey && wholeTail !== transcriptKey && !compactWindow && !focusing
+    && !jump.messages && transcriptWindow.end === null && !transcriptWindow.expanded;
   const {
     visible: windowedMessages,
     hiddenCount,
@@ -1354,10 +1360,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     startIndex,
     endIndex,
   } = useMemo(
-    () => resolveTranscriptWindow(shown, follow && !jump.messages
+    () => resolveTranscriptWindow(shown, Math.max(firstRows ? tailWindowStart(shown.length, TRANSCRIPT_FIRST_SIZE, renders) : 0, follow && !jump.messages
       ? followedWindow(transcriptWindow, shown.length, followSize, renders).start
-      : transcriptWindow.start, windowSize, transcriptWindow.end),
-    [shown, follow, jump.messages, renders, transcriptWindow, windowSize, followSize],
+      : transcriptWindow.start), windowSize, transcriptWindow.end),
+    [shown, firstRows, follow, jump.messages, renders, transcriptWindow, windowSize, followSize],
   );
   useTranscriptHead({
     key: transcriptKey, shown, window: transcriptWindow, setWindow: setTranscriptWindow, startIndex, earlier,
@@ -1410,17 +1416,16 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockLive = docked?.live ?? false;
   const hostName = state.config?.profile?.name ?? "";
   const online = room ? room.online ?? NO_ONLINE : undefined;
-  const { messages: history, pageHead, hasMore } = group;
+  const { messages: history, pageHead, earlierRequests, hasMore } = group;
   const readWaitingIds = useMemo(() => {
     let ids: string[] | undefined;
     return () => {
       if (ids) return ids;
-      const open = needsYou({ messages: history, pageHead, hasMore });
-      const requests = open.request ? openRequests(history) : [];
-      ids = [...new Set([...open.questions, ...requests].flatMap((message) => message.from?.botId ?? []))];
+      const chat = { messages: history, pageHead, earlierRequests, hasMore, routines: state.routines };
+      ids = [...new Set([...openQuestions(chat), ...visibleRequests(chat)].flatMap((message) => message.from?.botId ?? []))];
       return ids;
     };
-  }, [history, pageHead, hasMore]);
+  }, [history, pageHead, earlierRequests, hasMore, state.routines]);
   const waitingIds = useGroupTab(group.threadId) === "people" ? readWaitingIds() : undefined;
   const working = useMemo(() => [...(mainId ? [{ id: mainId, since }] : []), ...(group.replying ?? []).filter((work) => work.id !== mainId), ...(room?.working ?? [])], [group.replying, mainId, since, room?.working]);
   const queuedIds = group.waitingBotIds;
@@ -1595,6 +1600,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     if (!preview && fillPaging && el && transcriptUnderfilled(el)) loadOlder();
   }, [fillPaging, loadOlder, underfilled, preview]);
 
+  useLayoutEffect(() => {
+    if (firstRows && scrollRef.current && transcriptUnderfilled(scrollRef.current)) setWholeTail(transcriptKey);
+  }, [firstRows, transcriptKey]);
+
   const preExpandScroll = useRef<TranscriptScroll | null>(null);
   const expandEarlier = (onFail: () => void, beforeCommit: () => boolean, pages: number) => {
     // expanding means reading scrollback - never let a mid-expand stream
@@ -1638,7 +1647,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       if (end !== null) setTranscriptWindow((w) => (w.end === null || end < w.end ? { ...w, end } : w));
     },
   });
-  const olderRow = useOlderOnScroll(scrollRef, `${head}:${startIndex}`, !preview && !jump.pending && !revealing && (!phone || !follow), follow, showEarlier);
+  const olderRow = useOlderOnScroll(scrollRef, `${head}:${startIndex}`, !preview && !jump.pending && !revealing && !firstRows && (!phone || !follow), follow, showEarlier);
 
   const advanceLater = useForwardWindow({
     key: transcriptKey, window: transcriptWindow, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop,
@@ -1654,6 +1663,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // every gesture back at the end resumes here, so a revealing box holds follow off until the reader scrolls the chat
   const resumeFollow = (back: boolean) => {
     if (back && !revealing && !jump.messages && laterCount === 0) setBottomFollow(true);
+  };
+  // the toggle has redrawn its row by the time its press gets here
+  const followFold = (target: EventTarget) => {
+    if (!(target instanceof Element) || !target.closest("[data-fold-toggle]")) return;
+    if (atEnd()) resumeFollow(true);
+    else setBottomFollow(false);
   };
   // a transcript too short to scroll has no scrollback to read, so an upward swipe there keeps follow
   const breakFollow = () => {
@@ -1799,9 +1814,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           });
           previousScrollTop.current = scrollTop;
           resumeFollow(resume && !reaching.current);
+          if (!followRef.current) rememberReadingPlace(el);
           measure();
         }}
         onClick={(e) => {
+          followFold(e.target);
           if (findOpen) return;
           if (!shouldFocusComposerOnTranscriptClick(e.target, e, window.getSelection()?.isCollapsed ?? true, e.currentTarget)) return;
           focusComposer();

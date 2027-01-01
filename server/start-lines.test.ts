@@ -26,7 +26,7 @@ function files(folder: string, ...names: string[]) {
 
 let count = 0;
 const row = (over: Partial<Message>): Message => ({ id: `row-${++count}`, at: count, role: "user", kind: "text", parentId: null, ...over });
-const make = (locale: "en" | "ko" = "en") => row({ text: makeLine[locale], sendId: appMakerId() });
+const make = (locale: "en" | "ko" = "en", from?: "phone-" | "scan-") => row({ text: makeLine[locale], sendId: appMakerId(from) });
 const fetches = (locale: "en" | "ko" = "en") => row({ text: fetchLine[locale], sendId: fetchFileId() });
 const card = (options: string[]) => row({ role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle: "?", options, askUser: true } });
 const answer = (to: Message, text: string) => row({ text, answersCard: to.id });
@@ -70,7 +70,12 @@ describe("which start line a turn works on", () => {
   it("looks at once, and builds what was picked", () => {
     expect(startOrder(() => [line].toReversed(), line)).toEqual({ does: "look", line });
     const picked = answer(ideas, "Timer");
-    expect(startOrder(() => [line, ideas, picked].toReversed(), picked)).toEqual({ does: "build", line });
+    expect(startOrder(() => [line, ideas, picked].toReversed(), picked)).toEqual({ does: "build", line, told: false });
+  });
+
+  it("looks at no name after a no on the phone", () => {
+    const quiet = row({ text: makeLine.en, sendId: "app-maker-ideas-1" });
+    expect(startOrder(() => [quiet], quiet)).toEqual({ does: "ideas", line: quiet });
   });
 
   it("still hears the answer to the question 1.0.367 asked", () => {
@@ -81,7 +86,7 @@ describe("which start line a turn works on", () => {
     const typed = answer(asked, "Something for my cafe");
     expect(startOrder(() => [line, asked, typed].toReversed(), typed)).toEqual({ does: "ideas", line });
     const picked = answer(ideas, "Timer");
-    expect(startOrder(() => [line, asked, given, ideas, picked].toReversed(), picked)).toEqual({ does: "build", line });
+    expect(startOrder(() => [line, asked, given, ideas, picked].toReversed(), picked)).toEqual({ does: "build", line, told: false });
   });
 
   it("keeps the look the long line of an older window asked for", () => {
@@ -92,7 +97,7 @@ describe("which start line a turn works on", () => {
   it("builds the idea picked right under the long line of an older window", () => {
     const old = row({ text: appMakerLine.en, sendId: appMakerId() });
     const picked = answer(ideas, "Timer");
-    expect(startOrder(() => [old, ideas, picked].toReversed(), picked)).toEqual({ does: "build", line: old });
+    expect(startOrder(() => [old, ideas, picked].toReversed(), picked)).toEqual({ does: "build", line: old, told: false });
   });
 
   it("sends the picked file, and hears words typed instead", () => {
@@ -111,6 +116,123 @@ describe("which start line a turn works on", () => {
     const rows = [line, asked, answer(asked, yes!), next, poem, chosen];
     expect(startOrder(() => rows.toReversed(), next)).toBeUndefined();
     expect(startOrder(() => rows.toReversed(), chosen)).toBeUndefined();
+  });
+});
+
+describe("a piece for their business", () => {
+  const line = make("en", "scan-");
+  const piece = card(["Pitch page: your coffee", "Timer", "Colors"]);
+  const picked = answer(piece, "Pitch page: your coffee");
+  const more = card([]);
+  const told = answer(more, "We roast coffee and sell the beans to cafes.");
+
+  it.each(["Pitch page: your coffee", "Company page", "제안서: 원두 납품", "회사 소개"])("is built with its own words: %s", async (label) => {
+    const given = await noted({ does: "build", line, picked: label });
+    expect(given.text).toContain("They asked for a piece for their business");
+    expect(given.text).not.toContain("They asked for a small app");
+    expect(given.resumeFallback?.text).toContain("They asked for a piece for their business");
+  });
+
+  it("stays that piece when the bot has asked what the business does, and is not asked again", async () => {
+    const first = startOrder(() => [line, piece, picked].toReversed(), picked)!;
+    const second = startOrder(() => [line, piece, picked, more, told].toReversed(), told)!;
+    expect([first.picked, second.picked]).toEqual(["Pitch page: your coffee", "Pitch page: your coffee"]);
+    const [asks, builds] = [(await noted(first)).text, (await noted(second)).text];
+    expect(asks).toContain("What does your business do?");
+    expect(builds).toContain("They asked for a piece for their business");
+    expect(builds).toContain("ask nothing more");
+    expect(asks).not.toContain("ask nothing more");
+  });
+
+  it.each(["wait, stop", "what do you mean?"])("is not made from words that do not answer: %s", async (text) => {
+    const words = answer(more, text);
+    const given = await noted(startOrder(() => [line, piece, picked, more, words].toReversed(), words)!);
+    expect(given.text).toContain("If their words do not tell what the business is, make nothing");
+    expect(given.text).not.toContain("They have answered");
+  });
+
+  it("is no small app, and a small app is none", async () => {
+    const timer = answer(piece, "Timer");
+    const given = await noted(startOrder(() => [line, piece, timer].toReversed(), timer)!);
+    expect(given.text).toContain("They asked for a small app");
+    expect(given.text).not.toContain("their business");
+  });
+
+  it.each(["Pitch page, no thanks. I want Timer.", "make me a pitch tuner", "Pitch page: your coffee, what is that?", "제안서 말고 타이머요"])("leaves it to the bot what other words mean: %s", async (text) => {
+    const said = answer(piece, text);
+    const given = await noted(startOrder(() => [line, piece, said].toReversed(), said)!);
+    for (const part of ["not what a word in them names", "They asked for a small app", "They asked for a piece for their business"]) expect(given.text).toContain(part);
+    expect(given.text).not.toContain("You have asked already");
+  });
+
+  it.each(["Pitch page: your coffee", "Checklist"])("leaves own words to the bot in Korean like in English, whatever the first idea is: %s", async (first) => {
+    const ideas = card([first, "Timer", "Colors"]);
+    for (const text of ["회사 소개 페이지 부탁드립니다", "아니요, 아무것도 만들지 마세요", "이게 뭐예요?", "Pitch, no thanks", "Build a countdown timer"]) {
+      const said = answer(ideas, text);
+      const given = await noted(startOrder(() => [line, ideas, said].toReversed(), said)!);
+      for (const part of ["want nothing made, make nothing", "They asked for a small app", "They asked for a piece for their business"]) expect(given.text).toContain(part);
+    }
+  });
+
+  it("tells no more than the wish needs, and how the piece is made once it is wanted", async () => {
+    const wish = answer(piece, "Make me a practice timer with a bell.");
+    const { text } = await noted(startOrder(() => [line, piece, wish].toReversed(), wish)!);
+    for (const part of ["They asked for a small app", "What does your business do?", "after a question offer the same ideas again"]) expect(text).toContain(part);
+    expect(text).not.toContain("Five or six screens");
+    expect(text.length).toBeLessThan(3_500);
+    const named = answer(piece, "a pitch for my cafe");
+    const business = answer(more, "We roast coffee.");
+    for (const rows of [[line, piece, named], [line, piece, picked], [line, piece, wish, more, business]]) {
+      expect((await noted(startOrder(() => rows.toReversed(), rows.at(-1)!)!)).text).toContain("Five or six screens");
+    }
+  });
+
+  it("follows the idea tapped on the card that comes after a question", async () => {
+    const asked = answer(piece, "Pitch page, what is that?");
+    const again = card(piece.card!.options!);
+    for (const [label, says] of [["Timer", "They asked for a small app"], ["Pitch page: your coffee", "They asked for a piece for their business"]] as const) {
+      const tapped = answer(again, label);
+      const { text } = await noted(startOrder(() => [line, piece, asked, again, tapped].toReversed(), tapped)!);
+      expect(text).toContain("said\n\n" + says);
+      expect(text).not.toContain("You have asked already");
+    }
+  });
+
+  it("is offered first when the names show one, with no price, sale, debt or customer in any idea", async () => {
+    files(desktop, "wholesale-list.xlsx");
+    const { text } = await noted({ does: "look", line });
+    expect(text).toContain("When the names show a business of their own, the first choice is a piece for it");
+    expect(text).toMatch(/No label or reason .*price.*sale.*debt.*customer/);
+    expect((await noted({ does: "ideas", line })).text).not.toContain("a business of their own");
+  });
+
+  it.each([undefined, "phone-"] as const)("comes only with the yes after the scan, not with another press (%s)", async (from) => {
+    files(desktop, "wholesale-list.xlsx");
+    const other = make("en", from);
+    expect((await noted(startOrder(() => [other], other)!)).text).not.toMatch(/business of their own|No label or reason/);
+    expect((await noted(startOrder(() => [other, piece, picked].toReversed(), picked)!)).text).toContain("They asked for a small app");
+  });
+
+  it("is still picked and told after a question typed beside the ideas", async () => {
+    const aside = [row({ text: "What does pitch mean?" }), row({ role: "bot", text: "A short introduction." })];
+    const rows = [line, piece, ...aside, picked, more, told].toReversed();
+    expect(startOrder(() => rows.slice(2), picked)).toMatchObject({ line, picked: "Pitch page: your coffee", told: false });
+    expect(startOrder(() => rows, told)).toMatchObject({ line, picked: "Pitch page: your coffee", told: true });
+  });
+
+  it("reads a long chat back no further than its start line", () => {
+    const read: Message[] = [];
+    startOrder(function* () { for (const each of [line, piece, picked, more, told].toReversed()) { read.push(each); yield each; } throw new Error("read on"); }, told);
+    expect(read.at(-1)).toBe(line);
+  });
+
+  it("is over once a page stands, not when the bot only spoke of one", () => {
+    const later = card(["Korean", "English"]);
+    const reply = answer(later, "English");
+    const order = (text: string, over: Partial<Message> = {}) => startOrder(() => [line, piece, picked, more, told, row({ role: "bot", text, ...over }), later, reply].toReversed(), reply);
+    expect(order("Here it is: [pitch.html](pitch.html).")).toBeUndefined();
+    expect(order("Like [this one](https://example.com/pitch.html)?")).toMatchObject({ does: "build" });
+    expect(order("[pitch.html](pitch.html)", { stopped: true })).toMatchObject({ does: "build" });
   });
 });
 

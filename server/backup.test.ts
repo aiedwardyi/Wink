@@ -490,6 +490,20 @@ describe("backup worker", () => {
 });
 
 describe("keeping", () => {
+  it("leaves a person's dated folder beside the daily backups", async () => {
+    seed(1);
+    const dir = join(temp(), "Wink Backups");
+    const now = new Date(2026, 11, 31, 12, 30).getTime();
+    await writeBackup(options(dir, now - DAY));
+    const dated = join(dir, "2026-12-31-123000");
+    mkdirSync(dated);
+    writeFileSync(join(dated, "bots.json"), "[]");
+    writeFileSync(join(dated, "shopping.txt"), "tea and apples");
+    await writeBackup(options(dir, now));
+    expect(listBackups(dir).map(({ summary }) => summary.at)).toEqual([now, now - DAY]);
+    expect(readFileSync(join(dated, "shopping.txt"), "utf8")).toBe("tea and apples");
+  });
+
   it("keeps 7 daily and 4 weekly, never the newest two lost", () => {
     const start = new Date(2026, 9, 1, 12).getTime();
     const ats = Array.from({ length: 40 }, (_, day) => start + day * DAY).reverse();

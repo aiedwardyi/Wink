@@ -123,6 +123,7 @@ import { activityVisibleInChat, busyRetryLabel, groupActivityRuns, isCommsNotice
 import { chatTranscriptRows, messageVisible } from "@/lib/chat-transcript";
 import { isShownMessage, isWorkingNote } from "@/lib/shown-message";
 import { importOfferId } from "@/lib/import-links";
+import { detectChatOptions } from "@/lib/chat-options";
 import { focusComposerOnActivation, focusComposerOnSend, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { MemoryCleanSave } from "./MemoryTidyLine";
 import { MemorySaveRun } from "./MemorySaveChip";
@@ -130,9 +131,9 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, settleInPlace, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
-import { holdUnderStrip } from "@/lib/hold-under-strip";
+import { holdUnderStrip, rememberReadingPlace } from "@/lib/hold-under-strip";
 import { subscribeUsageBoard } from "@/lib/usage-board-client";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -155,7 +156,7 @@ import { queuedModelLabel } from "@/lib/model-chip";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { noAiYet } from "@/lib/no-ai-yet";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
-import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
+import { isAskUserCard, isSentByPerson, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { needsPaidPlan } from "../../shared/model-selection";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
@@ -172,7 +173,7 @@ import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
 import { lazyView } from "@/lib/stale-build";
 import { StartCardView } from "./first-card-view";
-import { pressStart, useStartFlow } from "@/lib/start-flow";
+import { beginStartFlow, hasLanded, pressStart, useStartFlow } from "@/lib/start-flow";
 
 export { warmCallViews } from "./CallControls";
 
@@ -667,6 +668,25 @@ const TypedBubble = memo(function TypedBubble(props: ComponentProps<typeof Bubbl
   return <Bubble {...props} message={useTypedRow(props.message, props.threadId)} streaming={props.message.peerTyped === "typing"} />;
 });
 
+function chatPrompts(messages: Message[]) {
+  const transcript = messages.filter((m) => m.role === "user" ? isSentByPerson(m) : isAskUserCard(m) || (m.kind === "text" && detectChatOptions(m.text ?? "")));
+  const laterAnswers = new Map<string, string>();
+  let next: Message | undefined;
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const message = transcript[i];
+    if (message.role === "user") {
+      if (wasTyped(message) && message.text?.trim()) next = message;
+    } else if (next) {
+      const target = next.answersCard ?? next.replyToId;
+      if (target && target !== message.id) continue;
+      if (message.kind === "text" && (next.answersCard || !next.mentionIds?.length)) laterAnswers.set(message.id, next.text!.trim());
+      next = undefined;
+    }
+  }
+  const importOffer = importOfferId(messages);
+  return { laterAnswers, importOffer };
+}
+
 const MessagesList = memo(function MessagesList({
   bot,
   messages,
@@ -731,7 +751,7 @@ const MessagesList = memo(function MessagesList({
   emptyIntroRef?: Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore(["config", "instances", "routineRuns", "pendingQueued", "focusMessage"]);
+  const { state, dispatch } = useStore(["config", "instances", "routines", "routineRuns", "pendingQueued", "focusMessage"]);
   const readStore = useStoreRead();
   const skin = useSkin();
   const terminal = isTerminalToolSkin(skin);
@@ -790,23 +810,18 @@ const MessagesList = memo(function MessagesList({
   const streamedPeerReply = streamingMessage?.text?.trim() ? pendingPeerReply : undefined;
   const { pictured, tailPictures } = useMemo(() => picturedReplies(transcript), [transcript]);
   const idleAfterOnboarding = useMemo(() => transcriptIdleAfterOnboarding(transcript), [transcript]);
-  // the first user text after each bot reply, for its option chips
-  const laterAnswers = useMemo(() => {
-    const answers = new Map<string, string>();
-    let next: string | null = null;
-    for (let i = transcript.length - 1; i >= 0; i--) {
-      const message = transcript[i];
-      if (message.role === "user") {
-        if (!message.kind || wasTyped(message)) next = message.text?.trim() || next;
-      } else if (next && message.kind === "text") answers.set(message.id, next);
-    }
-    return answers;
-  }, [transcript]);
-  const importOffer = useMemo(() => importOfferId(transcript), [transcript]);
+  const { laterAnswers, importOffer } = useMemo(() => chatPrompts(transcript), [transcript]);
   // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
   const empty = useMemo(() => transcript.every((m) => shouldHideOnboardingCard(m) || (m.role === "bot" && m.roomEcho)), [transcript]);
   const importRow = useImportOffer(bot.id, bot.threadId, empty && !bot.hasMore && !bot.pageHead && !bot.hidden);
   const startFlow = useStartFlow(bot.threadId);
+  // Own words answer the question after the scan too: the six stay behind Menu.
+  const loaded = useStoreSelect((store) => store.hydrated);
+  const freshIn = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (importRow.start && empty && loaded && !window.ogb) freshIn.current = bot.threadId;
+    else if (!empty && freshIn.current === bot.threadId && hasLanded(bot.threadId)) beginStartFlow(bot.threadId, undefined);
+  }, [importRow.start, empty, loaded, bot.threadId]);
   const bubble = bubbleBot(bot);
   const calls = useMemo(() => callRows(transcript, onCall), [transcript, onCall]);
   // A live call holds its first row; an ended one moves to its last spoken line, after what was sent during it.
@@ -900,10 +915,10 @@ const MessagesList = memo(function MessagesList({
               // a live permission ask gets the approval box; questions keep
               // the list card. The first-run quiz drops out once they talk.
               if (m.card?.requestId && m.card.tool) {
-                return <ApprovalCard bot={bot} message={m} />;
+                return <ApprovalCard chat={bot} bot={bot} message={m} />;
               }
               if (m.card && isAskUserCard(m)) {
-                const pinned = pinnedQuestion(bot, visibleMessages(bot))?.id === m.id;
+                const pinned = pinnedQuestion({ ...bot, routines: state.routines }, visibleMessages(bot))?.id === m.id;
                 return (
                   <AskUserRecord
                     message={m}
@@ -1503,7 +1518,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     lastMessage,
     accepted: state.acceptedSends[bot.threadId],
   });
-  const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying ? {
+  const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended || !bot.busy) && turn.replying ? {
     id: `stream:${bot.threadId}:${lastMessage?.id ?? ""}`,
     parentId: lastMessage?.id,
     role: "bot",
@@ -1511,7 +1526,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     text: "",
     at: lastMessage?.at ?? 0,
     placeholder: true,
-  } : null, [waiting, turn.ended, turn.replying, bot.threadId, lastMessage?.id, lastMessage?.at]);
+    stopped: turn.cached && turn.ended && state.hydrated ? true : undefined,
+  } : null, [waiting, turn.ended, bot.busy, turn.replying, turn.cached, state.hydrated, bot.threadId, lastMessage?.id, lastMessage?.at]);
   const liveTail = laterCount === 0 && !jump.messages;
   // a held answer that belongs above the mounted rows shows once those are loaded
   const aboveWindow = heldAt !== undefined && startIndex > 0 && streamBefore !== undefined && messages.indexOf(streamBefore) <= startIndex;
@@ -1667,12 +1683,14 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   // user's own send, which re-anchors via onSend even from scrollback.
   const pinFrame = useRef(0);
   const previousPage = useRef({ length: messages.length, last: lastMessage?.id });
+  const wasLive = useRef<string | null | undefined>(undefined);
+  const stopping = useRef(false);
   const pinBottom = useCallback(() => {
     cancelAnimationFrame(pinFrame.current);
     pinFrame.current = 0;
     const el = scrollRef.current;
     if (!el || !followRef.current) return;
-    if (contentRef.current?.querySelector("[data-start-card]")) return;
+    if (stopping.current || contentRef.current?.querySelector("[data-start-card]")) return;
     previousScrollTop.current = scrollToFollowBottom(el);
   }, []);
   useLayoutEffect(() => {
@@ -1680,9 +1698,12 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     const previous = previousPage.current;
     const replaced = previous.last !== lastMessage?.id && messages.length !== previous.length + 1;
     previousPage.current = { length: messages.length, last: lastMessage?.id };
+    stopping.current = Boolean(listedStreaming && !bot.busy && readStore().stoppingBots[bot.id]);
+    if (!replaced && lastMessage?.stopped && wasLive.current === previous.last) settleInPlace(scrollRef.current);
     if (replaced || transcriptWindow.size !== undefined) pinBottom();
     else if (!pinFrame.current) pinFrame.current = requestAnimationFrame(pinBottom);
   }, [bot.id, bot.threadId, pinBottom, windowSize, transcriptWindow.size, startIndex, messages.length, lastMessage?.id, bot.busy, composerDock.pad]);
+  useLayoutEffect(() => { wasLive.current = listedStreaming?.parentId; });
   useEffect(() => () => cancelAnimationFrame(pinFrame.current), []);
 
   // Late layout, images and viewport changes fire no scroll event, so the pill and fill read geometry here too.
@@ -1791,6 +1812,12 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   // every gesture back at the end resumes here, so a revealing box holds follow off until the reader scrolls the chat
   const resumeFollow = (back: boolean) => {
     if (back && !revealing && !jump.messages && laterCount === 0) setBottomFollow(true);
+  };
+  // the toggle has redrawn its row by the time its press gets here
+  const followFold = (target: EventTarget) => {
+    if (!(target instanceof Element) || !target.closest("[data-fold-toggle]")) return;
+    if (atEnd()) resumeFollow(true);
+    else setBottomFollow(false);
   };
   // a transcript too short to scroll has no scrollback to read, so an upward swipe there keeps follow
   const breakFollow = () => {
@@ -2060,9 +2087,11 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           });
           previousScrollTop.current = scrollTop;
           resumeFollow(resume && !reaching.current);
+          if (!followRef.current) rememberReadingPlace(el);
           measure();
         }}
         onClick={(e) => {
+          followFold(e.target);
           if (focusComposerBlocked || findOpen) return;
           if (!shouldFocusComposerOnTranscriptClick(e.target, e, window.getSelection()?.isCollapsed ?? true, e.currentTarget)) return;
           focusComposer();

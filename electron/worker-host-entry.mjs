@@ -253,7 +253,8 @@ const commands = {
       if (pane.exit !== null) notify("exit", { id, exitCode: pane.exit, error: pane.error });
       if (pane.gone) notify("gone", { id });
     });
-    return { pid: pane.pid, seq: pane.seq, first, truncated: fromSeq + 1 < first, exit: pane.exit, cols: pane.cols, rows: pane.rows };
+    const sizes = pane.ring.slice(pane.head).filter(({ cols, rows }, n, all) => cols !== all[n - 1]?.cols || rows !== all[n - 1].rows).map(({ seq, cols, rows }) => ({ seq, cols, rows }));
+    return { pid: pane.pid, seq: pane.seq, sizes, first, truncated: fromSeq + 1 < first, exit: pane.exit, cols: pane.cols, rows: pane.rows };
   },
   async resize({ id, cols, rows }) {
     const pane = find(id);

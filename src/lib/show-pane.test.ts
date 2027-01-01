@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
-import { appMakerLine, makeLine, startQuestions } from "../../shared/app-maker";
+import { appMakerId, appMakerLine, makeLine, startQuestions } from "../../shared/app-maker";
 import { paneKind } from "./open-file";
 import * as usageStats from "./usage-stats";
 import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showCheck, showItem, showKind, showMap, showMedia, showTerminal, showTimeline, takeTurn, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, watchFile, type AutoShow, type ShowItem } from "./show-pane";
@@ -387,6 +387,117 @@ it("refreshes the first app once, when its bot is done and only if the page chan
     await act(async () => closeShow());
   }
   expect(refreshed).toEqual(["new"]);
+});
+
+it.each(["Pitch page: your coffee", "제안서: 원두 납품"])("opens the piece for a business (%s) after the one question it asks", (picked) => {
+  const start = [{ ...user("make"), text: appMakerLine.en, sendId: "app-maker-1" }, { ...user("pick"), text: picked, answersCard: "ideas" }];
+  const asks = (id: string, options: string[] = []): Message => ({ ...bot(id, ""), kind: "options", card: { title: "Nova asks", subtitle: "What does your business do?", options, askUser: true } });
+  const told = (id: string, to: string): Message => ({ ...user(id), answersCard: to });
+  const opened = (before: Message[]) => walk([{ messages: before }, { messages: [...before, page] }])[1];
+  const answered = [...start, asks("asks"), told("told", "asks")];
+  expect(opened(answered)).toBe("C:\\work\\sync-flow.html");
+  expect(opened([...start, { ...bot("stop", "Stopped"), stopped: true }, asks("asks"), told("told", "asks")])).toBeNull();
+  expect(opened([...answered, user("else")])).toBeNull();
+  const stopped = [...answered, bot("fine", "Fine, I make nothing.")];
+  expect(walk([{ messages: answered }, { messages: stopped }, { messages: [...stopped, user("else"), page] }])).toEqual([null, null, null]);
+});
+
+it("follows every change once the phone ordered, and only then", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("16 g")));
+  const at = (thread: string, messages: Message[], busy: boolean) => act(async () => root.render(createElement(Probe, { thread, messages, busy, free: true })));
+  const refreshed: string[] = [];
+  for (const from of ["", "phone-", "scan-"] as const) {
+    const rows: Message[] = [{ ...user("make"), text: makeLine.en, sendId: appMakerId(from) }, { ...user("pick"), answersCard: "ideas" }];
+    await at("t" + from, rows, true);
+    await at("t" + from, [...rows, page], true);
+    const stop = watchFile(shown!, (alone) => refreshed.push(from + alone));
+    rows.push(page);
+    await at("t" + from, rows.slice(), false);
+    expect(refreshed.filter((each) => each === from + true)).toEqual([]);
+    for (let change = 1; change <= 10; change++) {
+      rows.push(user("change" + change));
+      await at("t" + from, rows.slice(), true);
+      rows.push(bot("done" + change, "Changed."));
+      await at("t" + from, rows.slice(), false);
+    }
+    stop();
+    await act(async () => closeShow());
+  }
+  expect(refreshed).toEqual([...Array(10).fill("phone-true"), ...Array(10).fill("scan-true")]);
+});
+
+describe("a job that links another page before the finished one", () => {
+  const rows = [{ ...user("make"), text: makeLine.en, sendId: "app-maker-1" }, { ...user("pick"), answersCard: "ideas" }, bot("aside", "I used [this](C:\\work\\reference.html).")];
+  beforeEach(async () => {
+    await render("t1", rows.slice(0, 2));
+    await render("t1", rows);
+    expect(shown?.path).toBe("C:\\work\\reference.html");
+  });
+
+  it("ends on the finished one", async () => {
+    await render("t1", [...rows, page]);
+    expect(shown?.path).toBe("C:\\work\\sync-flow.html");
+    await render("t1", [...rows, page, bot("tail", "Try it.")]);
+    expect(shown?.path).toBe("C:\\work\\sync-flow.html");
+  });
+
+  it("leaves the first where somebody used or closed it", async () => {
+    takeTurn();
+    await render("t1", [...rows, page]);
+    expect(shown?.path).toBe("C:\\work\\reference.html");
+    await act(async () => closeShow());
+    await render("t1", [...rows, page, bot("again", page.text!)]);
+    expect(shown).toBeNull();
+  });
+});
+
+it("ends on the finished page also when both links come in at once", async () => {
+  const rows = [{ ...user("make"), text: makeLine.en, sendId: "app-maker-1" }, { ...user("pick"), answersCard: "ideas" }];
+  await render("t1", rows);
+  await render("t1", [...rows, bot("aside", "I used [this](C:\\work\\reference.html)."), page]);
+  await render("t1", [...rows, bot("aside", "I used [this](C:\\work\\reference.html)."), page, bot("tail", "Try it.")]);
+  expect(shown?.path).toBe("C:\\work\\sync-flow.html");
+});
+
+it("opens no page while a line of theirs still waits for its turn", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("16 g", { headers: { "x-sends-next": "1" } })));
+  const rows = [{ ...user("make"), text: makeLine.en, sendId: "app-maker-1" }, { ...user("pick"), answersCard: "ideas" }];
+  await render("t1", rows);
+  await render("t1", [...rows, page]);
+  expect(fetch).toHaveBeenCalled();
+  expect(shown).toBeNull();
+});
+
+it("shows a changed universe on the page that is open, after any later turn, also once it was pressed", async () => {
+  const start = [{ ...user("make"), text: appMakerLine.en, sendId: "app-maker-1" }, { ...user("pick"), text: "A universe", answersCard: "ideas" }];
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("lit")));
+  const at = (thread: string, messages: Message[], busy: boolean) => act(async () => root.render(createElement(Probe, { thread, messages, busy, free: true })));
+  const refreshed: [string, boolean | undefined][] = [];
+  for (const [thread, path] of [["laid", "C:\\data\\workspaces\\nova\\universe-3f9a01bc.html"], ["own", "C:\\work\\universe.html"]] as const) {
+    const link = bot("link-" + thread, `[Your universe](<${path}>)`);
+    await at(thread, start, true);
+    await at(thread, [...start, link], true);
+    expect(shown?.path).toBe(path);
+    await at(thread, [...start, link], false);
+    const stop = watchFile(shown!, (alone) => refreshed.push([thread, alone]));
+    await at(thread, [...start, link, user("colder")], true);
+    await at(thread, [...start, link, user("colder"), bot("done", "Colder now.")], false);
+    stop();
+    await act(async () => closeShow());
+  }
+  expect(refreshed).toEqual([["laid", undefined]]);
+});
+
+it("opens the universe also when its bot looked at the page first", () => {
+  const link = bot("link", "[Your universe](<C:\\data\\workspaces\\nova\\universe.html>)");
+  const looks = { ...bot("looks", ""), kind: "activity" as const, tool: { name: "Read", ok: true } };
+  const opened = (label: string) => {
+    const start = [{ ...user("make"), text: appMakerLine.en, sendId: "app-maker-1" }, { ...user("pick"), text: label, answersCard: "ideas" }];
+    return walk([{ messages: start }, { messages: [...start, looks, link] }])[1];
+  };
+  expect(opened("A universe")).not.toBeNull();
+  expect(opened("나만의 우주")).not.toBeNull();
+  expect(opened("Focus timer")).toBeNull();
 });
 
 it("opens a new file in the open chat, and stays shut after the user closes it this turn", async () => {

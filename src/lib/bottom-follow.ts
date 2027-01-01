@@ -116,8 +116,17 @@ export function keyLeavesBottom(event: React.KeyboardEvent<HTMLElement> | React.
   return false;
 }
 
+const boxSize = (el: HTMLElement) => `${el.scrollHeight} ${el.clientHeight}`;
+const settledSizes = new WeakMap<HTMLElement, string>();
+
+/** The saved words took the live ones' place, and only their mark came under them: the chat keeps its place until its size changes again. */
+export function settleInPlace(el: HTMLElement | null): void {
+  if (el) settledSizes.set(el, boxSize(el));
+}
+
 export function scrollToFollowBottom(el: HTMLElement): number {
-  if (touchHeld.has(el)) return el.scrollTop;
+  if (touchHeld.has(el) || settledSizes.get(el) === boxSize(el)) return el.scrollTop;
+  settledSizes.delete(el);
   const previousTop = el.scrollTop;
   el.scrollTo({ top: el.scrollHeight });
   const top = el.scrollTop;
@@ -169,7 +178,7 @@ export function restoreTranscriptScroll(el: TranscriptScroll, before: Transcript
   el.scrollTop = before.scrollTop + el.scrollHeight - before.scrollHeight;
 }
 
-export type TranscriptAnchor = { attribute: "data-mid" | "data-run"; id: string; top: number };
+export type TranscriptAnchor = { attribute: "data-mid" | "data-run"; id: string; top: number; line?: { range: Range; top: number } };
 
 function rowBox(row: Element): DOMRect | undefined {
   if (row.hasAttribute("data-team-room-line")) {
@@ -180,26 +189,33 @@ function rowBox(row: Element): DOMRect | undefined {
 }
 
 /** `whole`: a row that starts in view, so one cut off at the top grows upward. */
-export function captureTranscriptAnchor(el: HTMLElement | null, whole = false): TranscriptAnchor | null {
+export function captureTranscriptAnchor(el: HTMLElement | null, whole: boolean | "line" = false): TranscriptAnchor | null {
   if (!el) return null;
   const pane = el.getBoundingClientRect();
   for (const row of el.querySelectorAll("[data-mid], [data-run]")) {
     const box = rowBox(row);
-    if (!box || (whole ? box.top < pane.top : box.bottom <= pane.top) || box.top >= pane.bottom) continue;
+    if (!box || box.bottom <= pane.top || box.top >= pane.bottom) continue;
     const attribute = row.hasAttribute("data-mid") ? "data-mid" : "data-run";
-    return { attribute, id: row.getAttribute(attribute)!, top: box.top - pane.top };
+    const anchor: TranscriptAnchor = { attribute, id: row.getAttribute(attribute)!, top: box.top - pane.top };
+    if (!whole || box.top >= pane.top) return anchor;
+    if (whole === true) continue;
+    const walk = document.createTreeWalker(row.querySelector("[data-orbit-message-content]") ?? row, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node; (node = walk.nextNode());) for (const word of node.textContent!.matchAll(/\S+/g)) {
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      const at = range.getClientRects()[0];
+      if (at?.height && at.top >= pane.top - 0.5 && at.bottom <= pane.bottom) return { ...anchor, line: { range, top: at.top - pane.top } };
+    }
   }
   return null;
 }
 
-function transcriptAnchorRow(el: HTMLElement, anchor: TranscriptAnchor): Element | undefined {
-  return Array.from(el.querySelectorAll(`[${anchor.attribute}]`)).find((row) => row.getAttribute(anchor.attribute) === anchor.id);
-}
-
 export function restoreTranscriptAnchor(el: HTMLElement, anchor: TranscriptAnchor): boolean {
-  const row = transcriptAnchorRow(el, anchor);
-  const box = row && rowBox(row);
-  if (box) el.scrollTop += box.top - el.getBoundingClientRect().top - anchor.top;
+  const row = el.querySelector(`[${anchor.attribute}="${CSS.escape(anchor.id)}"]`);
+  const line = anchor.line?.range.getClientRects()[0];
+  const box = line ?? (row && rowBox(row));
+  if (box) el.scrollTop += box.top - el.getBoundingClientRect().top - (line ? anchor.line!.top : anchor.top);
   return Boolean(box);
 }
 

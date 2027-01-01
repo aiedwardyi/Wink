@@ -55,6 +55,7 @@ let media: Record<string, MediaWire> = {};
 const sizes = ["clientWidth", "clientHeight"].map((name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)!] as const);
 
 beforeEach(() => {
+  vi.stubGlobal("EventSource", class { close() {} });
   calls = [];
   room = { files: roomFiles };
   media = {};

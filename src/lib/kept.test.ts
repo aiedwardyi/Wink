@@ -20,6 +20,11 @@ it("shows no kept file names once the session is gone, even while the sign-in pa
     if (url.includes("/folders/list")) return answer();
     throw new TypeError("Failed to fetch");
   }));
+  const streams = new Set<object>();
+  vi.stubGlobal("EventSource", class {
+    constructor() { streams.add(this); }
+    close() { streams.delete(this); }
+  });
   const visit = async () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
@@ -31,6 +36,7 @@ it("shows no kept file names once the session is gone, even while the sign-in pa
   answer = () => new Promise(() => {});
   const leave = await visit();
   expect(names()).toBe(1);
+  expect(streams.size).toBe(1);
   await leave();
 
   let late!: (response: Response) => void;
@@ -47,6 +53,7 @@ it("shows no kept file names once the session is gone, even while the sign-in pa
   const leaveLast = await visit();
   expect(names()).toBe(0);
   await leaveLast();
+  expect(streams.size, "nobody listens to a folder that is closed").toBe(0);
 });
 
 it("hands back what it kept as shown, never as confirmed", () => {

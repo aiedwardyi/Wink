@@ -139,7 +139,7 @@ function useFlow(base: string, worker: string, active: boolean) {
       if (controller.signal.aborted) return;
       const kept = withoutChecks(data);
       if (data || !cached) { flows.set(`${base}\0${worker}`, kept); setFlow({ worker, flow: cached ? kept : data }); }
-      if (!cached && data?.pr?.state !== "merged" && data?.pr?.state !== "closed") timer = setTimeout(read, FLOW_POLL);
+      if (!cached) timer = setTimeout(read, FLOW_POLL);
     }, () => {
       if (cached || controller.signal.aborted) return;
       setFlow(old => ({ worker, flow: withoutChecks(old?.worker === worker ? old.flow : null) }));
@@ -262,7 +262,8 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
     cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, file.stamp ?? helper.revision ?? helper.editedAt]].join("\0"),
     also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
   }));
-  const note = helper.reading && !helper.git ? t("code.loading") : !helper.git ? t("code.notGit")
+  const note = helper.reading && !helper.git ? t("code.loading")
+    : !helper.git ? "gitMissing" in helper && helper.gitMissing ? t("engineConnect.gitFailed", { name: "Wink" }) : t("code.notGit")
     : helper.error || commit?.failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={helper.error ? retry : retryCommit}>{t("code.retry")}</button></>
       : sha && !commit ? t("code.loading")
         : !shown.length ? t("code.noChanges") : null;

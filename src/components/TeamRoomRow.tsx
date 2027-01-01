@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
-import { holdUnderStrip } from "@/lib/hold-under-strip";
+import { holdUnderStrip, rememberReadingPlace } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useForwardWindow } from "@/lib/message-pages";
 import { expandWindowStart, focusWindow, followedWindow, resolveTranscriptWindow, shiftForPrepend, tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
@@ -24,7 +24,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import { alreadyInLanguage, useRoomTranslation, useTranslationAvailable } from "@/lib/room-translate";
 import type { PreviewImage } from "@/lib/media-viewer";
-import { isRoomImage, isRoomPicture, sharedFileUrl } from "@/lib/chat-media";
+import { isRoomImage, isRoomPicture, roomCopy, sharedFileUrl } from "@/lib/chat-media";
 import type { AttachedFile } from "@/lib/composer-attachments";
 import { foldedLines, ownerName, roomMessage, type JoinedPerson, type RoomFile, type RoomLine } from "@/lib/team-rooms";
 import { catalogModelLabel } from "@/lib/model-chip";
@@ -63,7 +63,7 @@ function RoomFileRow({ base, file, threadId, view }: { base: string; file: RoomF
   const tap: FileTap = { threadId, path: file.name, src: sharedFileUrl(base, file), type: file.type };
   const open = tapOpen(tap);
   const row = <FileAttachmentRow file={{ path: file.id, name: file.name, size: file.bytes }} />;
-  if (open === "audio" && (playing || !window.ogb)) return <div data-room-file className="flex flex-col gap-1.5">{row}<InlineAudio src={tap.src!} autoPlay={playing} /></div>;
+  if (open === "audio" && (playing || !window.ogb)) return <div data-room-file className="flex flex-col gap-1.5">{row}<InlineAudio src={tap.src!} name={file.name} autoPlay={playing} /></div>;
   return (
     <button
       type="button"
@@ -103,17 +103,14 @@ export function RoomFileRows({ base, files, threadId, className }: { base: strin
 /** The host's own attached files: each opens the room's copy, as for everyone else. A picture keeps this PC's row, and so does a line saved without copies; one still on its way has nothing to open yet. */
 export function HostFileRows({ base, files, message, threadId, className }: { base: string; files: readonly AttachedFile[]; message: Pick<Message, "roomEntryId" | "roomCopies">; threadId: string; className?: string }) {
   if (!files.length) return null;
-  const named = <T extends { name: string }>(list: readonly T[], name: string) => list.filter((each) => each.name === name);
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
       {files.map((file, index) => {
         const key = `${file.path}:${index}`;
-        const tags = named(files, file.name);
-        const copies = named(message.roomCopies ?? [], file.name);
-        // a tag that only looks attached, or a private file, has no copy: then a name says nothing about which is whose
-        const copy = copies.length === tags.length ? copies[tags.indexOf(file)] : undefined;
+        const copy = roomCopy(files, file, message.roomCopies);
         if (!copy || copy.deleted || isRoomPicture(copy)) {
-          const opens = message.roomEntryId && !copy || fileOpen(file.path) !== "pdf";
+          const kind = fileOpen(file.path);
+          const opens = kind === "picture" || (kind === "pdf" && message.roomEntryId && !copy);
           return <FileAttachmentRow key={key} file={file} threadId={opens ? threadId : undefined} />;
         }
         if (isRoomImage(copy)) return <FileAttachmentRow key={key} file={file} drawing={sharedFileUrl(base, copy)} />;
@@ -576,6 +573,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
           const held = pulled.current && el.scrollHeight - el.scrollTop - el.clientHeight >= 1;
           if (!laterCount && !revealing.current && !held && shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight })) atEnd.current = true;
           previousTop.current = el.scrollTop;
+          if (!atEnd.current) rememberReadingPlace(el);
           setBehind(!atEnd.current && (!revealing.current || newestBelowView(el)));
           if (!target && el.scrollTop < 80 && (!laterCount || !landing.current || up)) loadPage();
         }}
