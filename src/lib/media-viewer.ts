@@ -1,12 +1,14 @@
 import { markdownImages, markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures";
 import { decodeHref } from "../../shared/markdown-file-target";
 import { defaultUrlTransform } from "react-markdown";
+import { linkedFileSrc } from "./chat-media";
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments";
 import { isShownMessage } from "./shown-message";
 import { waitingPicture } from "./tray-media";
 
 export interface PreviewImage {
   src: string;
+  original?: string;
   name: string;
   caption?: string;
   video?: boolean;
@@ -49,7 +51,7 @@ export function markdownImage(src: string | undefined, alt = ""): PreviewImage |
   return { src, name: name || alt || src, caption: alt || undefined };
 }
 
-export function mediaList(messages: readonly MediaMessage[], rendered: readonly MediaReference[] = []): MediaReference[] {
+export function mediaList(messages: readonly MediaMessage[], rendered: readonly MediaReference[] = [], threadId?: string): MediaReference[] {
   const result: MediaReference[] = [];
   for (const message of messages) {
     if (!isShownMessage(message)) continue;
@@ -65,8 +67,13 @@ export function mediaList(messages: readonly MediaMessage[], rendered: readonly 
     }
     if (message.kind === "text" && message.text) {
       if (message.role === "user") {
-        const { images, names } = splitAttachedImages(message.text);
-        images.forEach((path) => add(previewImage(path, names[path])));
+        const { images, names, originals } = splitAttachedImages(message.text);
+        for (const path of images) {
+          const image = previewImage(path, names[path]);
+          const original = originals?.get(path);
+          if (image && original && threadId) image.original = linkedFileSrc(threadId, original);
+          add(image);
+        }
       } else if (message.pictures) {
         for (const { href, image, alt } of markdownPictureTargets(message.text)) {
           const name = savedPictureName(message.pictures, href);

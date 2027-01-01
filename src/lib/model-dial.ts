@@ -3,12 +3,11 @@ import { MODEL_INDEX_ENTRIES, MODEL_INDEX_SOURCES } from "../../shared/model-ind
 import { movePicker, pickerEfforts, pickerModels, selectPickerEffort, type PickerRow } from "./cross-model-picker";
 import type { Translate } from "./i18n";
 import { chipEffortLabel } from "./model-chip";
-import { blendedPrice, effortRank, modelIndexToday, priceOn } from "./model-index";
+import { blendedPrice, effortRank, indexId, modelIndexToday, priceOn } from "./model-index";
 
 export type DialStat = "intelligence" | "coding";
 
 const tierOf = (model: string) => model.match(/^gemini-.+-(xhigh|high|medium|low)$/)?.[1];
-const indexId = (model: string) => model.replace(/^(gemini-.+)-(xhigh|high|medium|low)$/, "$1");
 
 const dialEntry = (model: string, effort: string | undefined, index: DialStat) => {
   const id = indexId(model);

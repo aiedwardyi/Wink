@@ -179,6 +179,22 @@ describe("subscription store", () => {
     expect(loadPushSubscriptions(dir).map((s) => s.endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/b"]);
   });
 
+  it.each(["group-1", "joined:r1"])("names code in each language without sending it from %s", (chat) => {
+    const ping = roomPing({ chat, threadId: chat, room: "Menu", name: "Mina", text: "```ts\nconst petals = 9;\n```" });
+    const payload = pushPayload(ping, { botId: chat, threadId: chat }, chat);
+    expect(payload.body).toMatch(/Mina: .*code/i);
+    expect(payload.bodyKo).toMatch(/Mina: .*코드/);
+    expect(JSON.stringify(payload)).not.toContain("petals");
+  });
+
+  it("keeps the guest label on code and the words around code", () => {
+    const guest = { chat: "joined:r1", threadId: "joined:r1", room: "Menu", name: "Kim", guest: true } as const;
+    for (const text of ["~~~js\nprivateValue()\n~~~", "`privateValue()`", "```\na\n```\n\n```\nb\n```", "- ~~~\n  privateValue()\n  ~~~", "> ```\n> privateValue()\n> ```"]) {
+      expect(roomPing({ ...guest, text })).toMatchObject({ message: "(Guest) Kim: Code", messageKo: "(손님) Kim: 코드" });
+    }
+    expect(roomPing({ ...guest, text: "Ready\n```\nprivateValue()\n```" }).message).toBe("(Guest) Kim: Ready");
+  });
+
   it.each(["group-1", "joined:r1"])("says guest on each phone in its language for %s", async (chat) => {
     for (const locale of ["en", "ko"] as const) addPushSubscription(dir, { ...sub(locale), on: [chat], locale });
     const ping = roomPing({ chat, threadId: chat, room: "Menu", guest: true, name: "Kim", text: "/Users/sam.lee/Clients/menu.pdf" });
@@ -322,6 +338,24 @@ describe("pushPayload", () => {
     expect(payload.body).toContain("ChatGPT's safety check");
     expect(payload.bodyKo).toContain("ChatGPT 안전 검사");
     expect(JSON.stringify(payload)).not.toContain("private");
+  });
+
+  it("keeps names and messages intact in a Korean alarm and hides failure details", () => {
+    const alert = buildNotification("question", bot, "thread-1", "Ready?")!;
+    const ping = pingForNotification(alert, 1, { name: "Report {name}", unattended: true })!;
+    expect(pushPayload(ping, alert)).toMatchObject({ titleKo: "Scout의 ‘Report {name}’ 알람에 도움이 필요해요", body: "Ready?" });
+    const failed = buildNotification("routine-failed", bot, "thread-1", "private")!;
+    expect(pushPayload(pingForNotification(failed)!, failed)).toMatchObject({
+      titleKo: expect.stringContaining("알람"), bodyKo: expect.stringContaining("멈췄어요"),
+    });
+  });
+
+  it.each(["FAIL", "BLOCKED"])("leaves the phone both languages for %s and keeps the worker's words", (status) => {
+    const ping = pingForMailbox("Mina", `${status} CARD branch=x\nCheck the build.`, "/icon.png")!;
+    const payload = pushPayload(ping, target);
+    expect(payload.titleKo).toMatch(/^Mina.*[가-힣]/);
+    expect(payload.bodyKo).toMatch(/^CARD.*[가-힣].*Check the build\.$/);
+    expect(payload.guest).toBeUndefined();
   });
 
   it("follows the phone ping filters", () => {

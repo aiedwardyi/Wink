@@ -205,8 +205,15 @@ async function prepareCall(data, locale) {
 }
 
 async function alertOptions(data, event) {
+  let locale = self.navigator?.language?.startsWith("ko") ? "ko" : "en";
+  if (data.call || data.titleKo || data.bodyKo) {
+    const saved = await caches.open(CALL_CACHE).then(cache => cache.match(LOCALE)).catch(() => null);
+    if (saved) locale = await saved.text();
+  }
+  const korean = locale === "ko";
   const options = {
-    body: (self.navigator?.language?.startsWith("ko") && data.bodyKo) || data.body || "",
+    title: (korean && data.titleKo) || data.title || "Wink",
+    body: (korean && (data.askKo || data.bodyKo)) || data.body || "",
     tag: data.tag,
     renotify: Boolean(data.tag),
     vibrate: [200, 100, 200],
@@ -215,9 +222,6 @@ async function alertOptions(data, event) {
     data: { url: data.url || "/", chat: data.chat, at: data.at },
   };
   if (!data.call) return options;
-  const saved = await (await caches.open(CALL_CACHE)).match(LOCALE);
-  const locale = saved ? await saved.text() : self.navigator?.language?.startsWith("ko") ? "ko" : "en";
-  if (locale === "ko" && data.askKo) options.body = data.askKo;
   if (event && data.askKo && !(await callHandled(data.call))) event.waitUntil(prepareCall(data, locale).catch(() => {}));
   options.icon = await callerIcon(options.icon).catch(() => options.icon);
   if (await callHandled(data.call)) {
@@ -225,11 +229,12 @@ async function alertOptions(data, event) {
     delete options.vibrate;
     return { ...options, renotify: false, silent: true };
   }
+  const [answer, later] = (korean && data.actionsKo) || ["Answer", "Not now"];
   return {
     ...options,
     requireInteraction: true,
     vibrate: CALL_VIBRATE,
-    actions: [{ action: "answer", title: "Answer" }, { action: "later", title: "Not now" }],
+    actions: [{ action: "answer", title: answer }, { action: "later", title: later }],
     data: { ...options.data, call: data.call },
   };
 }
@@ -242,7 +247,7 @@ self.addEventListener("push", (event) => {
     // Malformed payloads still owe the user a visible notification.
   }
   event.waitUntil(
-    alertOptions(data, event).then((options) => self.registration.showNotification(data.title || "Wink", options)).then(async () => {
+    alertOptions(data, event).then(({ title, ...options }) => self.registration.showNotification(title, options)).then(async () => {
       for (const client of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {
         client.postMessage({ type: "orbit-push" });
       }

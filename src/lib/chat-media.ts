@@ -3,7 +3,7 @@ import { decodeHref, localFilePath } from "../../shared/markdown-file-target.ts"
 import { markdownImages, markdownPictureTargets, savedPictureName, spacedLinks } from "../../shared/markdown-pictures.ts";
 import { fromTeammate } from "../../shared/room-routing.ts";
 
-import { attachmentBasename, attachmentImageUrl, savedPictureUrl, splitAttachedImages } from "./composer-attachments.ts";
+import { attachmentBasename, attachmentImageUrl, pictureOriginal, savedPictureUrl, splitAttachedImages } from "./composer-attachments.ts";
 import { isShownMessage } from "./shown-message.ts";
 
 export type ShowKind = "image" | "pdf" | "page";
@@ -77,12 +77,14 @@ export interface MediaMessage {
   author?: { kind: string; owner?: string };
   /** what a hosted room keeps for this message */
   roomFiles?: ReadonlyArray<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
+  roomCopies?: MediaMessage["roomFiles"];
   /** the room's copies of files the line links */
   roomLinks?: Readonly<Record<string, { id: string; name: string; type: string; bytes: number }>>;
 }
 
 /** a: an uploaded picture, s: a saved picture that has its own name, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
 export interface MediaRef {
+  original?: string;
   kind: "a" | "s" | "u" | "l" | "f" | "r";
   name: string;
   /** the URL or path; empty for `a`, whose name is its address */
@@ -110,7 +112,7 @@ function safeImageUrl(url: string): boolean {
 export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   if (!isShownMessage(message)) return [];
   // a path a teammate's bot named is on its own PC
-  const refs = ownRefs(message).filter((ref) => ref.kind !== "l" || !fromTeammate(message.author));
+  const refs = ownRefs(message, roomId).filter((ref) => ref.kind !== "l" || !fromTeammate(message.author));
   const files = message.roomFiles?.filter((file) => !file.deleted) ?? [];
   // this PC's own bot's links are listed above, by their path
   const linked = fromTeammate(message.author) ? Object.values(message.roomLinks ?? {}) : [];
@@ -122,7 +124,14 @@ export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] 
   return [...pictures, ...refs, ...others, ...copies];
 }
 
-function ownRefs(message: MediaMessage): MediaRef[] {
+/** A private file or a stray tag with the same name makes the order ambiguous. */
+export function roomCopy<T extends { name: string }>(files: readonly T[], file: T, copies: MediaMessage["roomCopies"]) {
+  const tags = files.filter((each) => each.name === file.name);
+  const kept = copies?.filter((each) => each.name === file.name);
+  return kept?.length === tags.length ? kept[tags.indexOf(file)] : undefined;
+}
+
+function ownRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   const refs: MediaRef[] = [];
   const attached = (path: string, name = attachmentBasename(path)) => {
     const url = attachmentImageUrl(path);
@@ -132,11 +141,24 @@ function ownRefs(message: MediaMessage): MediaRef[] {
   if (message.kind !== "text" || !message.text) return refs;
   const { text } = message;
   if (message.role === "user") {
-    const { images, names, files } = splitAttachedImages(text);
-    images.forEach((path) => attached(path, names[path]));
+    const { images, names, originals, files } = splitAttachedImages(text);
+    images.forEach((path) => {
+      const original = originals?.get(path);
+      const ref = original && attachmentImageUrl(path);
+      if (ref) refs.push({ kind: "s", name: names[path]!, ref, original });
+      else attached(path, names[path]);
+    });
     for (const file of files) {
+      if (roomId && showKind(file.path) === "pdf") {
+        const copy = roomCopy(files, file, message.roomCopies);
+        if (copy?.deleted) continue;
+        if (copy) {
+          refs.push({ kind: "r", name: copy.name, ref: sharedFileUrl(hostRoomBase(roomId), copy), size: copy.bytes, type: copy.type });
+          continue;
+        }
+      }
       const saved = savedPictureUrl(file);
-      refs.push(saved ? { kind: "s", name: file.name, ref: saved } : { kind: "f", name: file.name, ref: file.path, size: file.size });
+      refs.push(saved ? { kind: "s", name: file.name, ref: saved, original: pictureOriginal(file) } : { kind: "f", name: file.name, ref: file.path, size: file.size });
     }
     return refs;
   }

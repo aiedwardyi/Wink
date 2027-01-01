@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { cn } from "@/lib/cn";
 import { localizeServerLine } from "@/lib/activity-runs";
-import { useI18n, type Translate } from "@/lib/i18n";
+import { type Translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
-import { FOLD_FADE, FoldClip } from "./FoldClip";
+import { FOLD_FADE, FoldClip, FoldToggle } from "./FoldClip";
 
 // the fold a long user message gets in ChatView
 const FOLD_CHARS = 600;
@@ -20,7 +20,6 @@ export function commLabel(message: Message, t: Translate): string {
 
 /** The sent message or reply under its comm chip. `short` clips it at 3 lines. */
 export function PeerMessageBody({ text, short = false }: { text: string; short?: boolean }) {
-  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const long = text.length > FOLD_CHARS || text.split("\n").length > FOLD_LINES;
   return (
@@ -29,9 +28,7 @@ export function PeerMessageBody({ text, short = false }: { text: string; short?:
         {text}
       </div>}
       {!short && long && (
-        <button type="button" onClick={() => setExpanded(!expanded)} className="mt-1 text-[12.5px] text-ink-secondary hover:text-ink">
-          {t(expanded ? "chat.showLess" : "chat.showFullMessage")}
-        </button>
+        <FoldToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
       )}
     </div>
   );

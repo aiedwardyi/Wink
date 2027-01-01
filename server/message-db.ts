@@ -25,7 +25,7 @@ import { answerRows, isNewReply, isWorkingNote } from "../src/lib/shown-message.
 
 import { canWait } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
-import { hasNoun, loneNoun } from "./recall-row.ts";
+import { cleanExcerpt, hasNoun, loneNoun } from "./recall-row.ts";
 import { drawnWords } from "./replies.ts";
 import { BLOCK_ROWS, searchIndexFile, type BlockRow, type FoundRow, type SearchIndex } from "./search-index.ts";
 import type { Message, TaskRecord } from "./store.ts";
@@ -1495,7 +1495,7 @@ export function lastStoredCompaction(threadId: string, kept?: string | null): Me
   return undefined;
 }
 
-export type NoteMarkers = Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesSkippedId"> & { textOnly?: boolean };
+export type NoteMarkers = Pick<TaskRecord, "paneNotesDeliveredId" | "paneNotesSkippedId"> & { textOnly?: boolean; typed?: boolean };
 
 export function stepsPendingOn(handle: DatabaseSync, threadId: string): boolean {
   return !!handle.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId);
@@ -1512,20 +1512,22 @@ function* noteRowsBack(threadId: string, leaf: string, markers: NoteMarkers): Ge
   const delivered = place(markers.paneNotesDeliveredId);
   const skipped = place(markers.paneNotesSkippedId);
   // The last batch still lives in messages alone.
-  const last = unfilledRows(database, "wake_rows") ?? 0;
-  const positions = database.prepare(`SELECT position FROM wake_rows WHERE thread_id = ?1 AND position BETWEEN ?2 AND ?3
+  const list = markers.typed ? "ask_rows" : "wake_rows";
+  const wanted = markers.typed ? typedRow("") : wakeRow("");
+  const last = unfilledRows(database, list) ?? 0;
+  const positions = database.prepare(`SELECT position FROM ${list} WHERE thread_id = ?1 AND position BETWEEN ?2 AND ?3
     UNION SELECT rowid FROM messages WHERE thread_id = ?1 AND rowid BETWEEN
-      max(?2, (SELECT MAX(rowid) FROM messages) / ${ASK_BATCH} * ${ASK_BATCH} + 1) AND ?3 AND ${wakeRow("")}
+      max(?2, (SELECT MAX(rowid) FROM messages) / ${ASK_BATCH} * ${ASK_BATCH} + 1) AND ?3 AND ${wanted}
     UNION SELECT ?4 WHERE ?4 BETWEEN ?2 AND ?3
     UNION SELECT ?5 WHERE ?5 BETWEEN ?2 AND ?3 ORDER BY 1 DESC`);
   const older = last && database.prepare(`SELECT rowid AS position FROM messages WHERE thread_id = ? AND rowid BETWEEN ? AND ?
-    AND (rowid IN (?, ?) OR ${markers.textOnly ? "text IS NOT NULL AND " : ""}${wakeRow("")}) ORDER BY rowid DESC`);
+    AND (rowid IN (?, ?) OR ${markers.textOnly ? "text IS NOT NULL AND " : ""}${wanted}) ORDER BY rowid DESC`);
   function* places(bottom: number, top: number) {
     if (top > last) yield* positions.iterate(threadId, Math.max(bottom, last + 1), top, delivered, skipped);
     if (older && bottom <= last) yield* older.iterate(threadId, bottom, Math.min(top, last), delivered, skipped);
   }
   // A row can change during a fill or reuse the place of a replaced note.
-  const read = database.prepare(`SELECT json FROM messages WHERE thread_id = ? AND rowid = ? AND (rowid IN (?, ?) OR ${wakeRow("")})`);
+  const read = database.prepare(`SELECT json FROM messages WHERE thread_id = ? AND rowid = ? AND (rowid IN (?, ?) OR ${wanted})`);
   const seen = new Set<number>();
   for (const { top, bottom } of pathStretches(threadId, leaf)) {
     for (const row of places(bottom, top)) {
@@ -1538,7 +1540,7 @@ function* noteRowsBack(threadId: string, leaf: string, markers: NoteMarkers): Ge
   }
 }
 
-/** The active path newest first, or just rows that can affect a note window when given its markers. */
+/** The active path newest first, or just rows that can affect a note window when given its markers, or just typed lines. */
 export function activePathBack(threadId: string, kept?: string | null, notes?: NoteMarkers): Iterable<Message> | null {
   if (!notes) return activePathBackOn(db(), threadId, kept);
   const leaf = storedHead(threadId, kept);
@@ -2517,10 +2519,12 @@ export function bestRows<Row>(
       open = true;
       break;
     }
-    const lower = text.toLowerCase();
+    const attached = role === "user" && text.includes("<attached-");
+    const lower = (attached ? cleanExcerpt(drawnWords(text)) : text).toLowerCase();
     const typed = lower.includes(phrase);
-    const score = noun && !hasNoun(lower, noun) ? Number(lower.includes(inside!)) / 2 : typed ? whole : noun ? 1 : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
+    let score = noun && !hasNoun(lower, noun) ? Number(lower.includes(inside!)) / 2 : typed ? whole : noun ? 1 : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
     if (!score) continue;
+    if (attached && !cleanExcerpt(text)) score /= 2;
     const found = idOf(row);
     if (!found) continue;
     if (!found.cardId || !cards.has(found.cardId)) total++;

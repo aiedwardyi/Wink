@@ -132,7 +132,7 @@ export function StartPage({ glass, words, flow, leaving, handheld, covered, busy
 
   // Whoever came back by keyboard goes on from the line they left.
   useLayoutEffect(() => {
-    if (left !== undefined && document.activeElement?.matches("[data-start-bar] :focus-visible")) step(0);
+    if (left !== undefined && document.activeElement?.matches("[data-start-menu]:focus-visible")) step(0);
   }, []);
   useEffect(() => {
     if (away) return;

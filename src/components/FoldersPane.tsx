@@ -1,9 +1,10 @@
-import { Fragment, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { Fragment, memo, startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MessageSquarePlus, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
-import type { FolderEntry, FolderListing, FolderSearch } from "../../shared/folders-pane";
-import { dateText, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
+import type { FolderEntry, FolderListing, FolderNews, FolderSearch } from "../../shared/folders-pane";
+import { dateText, folderNewsSrc, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
 import { addFolderFile, endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
+import { useFolderNews } from "@/lib/file-state";
 import { closePane } from "@/lib/verify-watch";
 import { useI18n } from "@/lib/i18n";
 import { keepUnchanged } from "@/lib/keep-unchanged";
@@ -30,7 +31,7 @@ interface RowActs {
   hover(event: DragEvent<HTMLElement>, to: string): void;
   dropOn(event: DragEvent<HTMLElement>, to: string): void;
   toggle(path: string): void;
-  open(row: Row): void;
+  open(row: Row, press: MouseEvent<HTMLElement>): void;
   drag(event: DragEvent<HTMLElement>, row: Row): void;
   dragEnd(): void;
   add(row: Row): void;
@@ -71,7 +72,7 @@ const FolderRow = memo(function FolderRow({ entry, path, level, hint, botName, p
           draggable={!phone}
           title={pathText(botName, path)}
           aria-label={hint === undefined ? entry.name : `${entry.name} ${hint}`}
-          onClick={() => act.current.open(row)}
+          onClick={(event) => act.current.open(row, event)}
           onDragStart={(event) => act.current.drag(event, row)}
           onDragEnd={() => act.current.dragEnd()}
         >
@@ -113,11 +114,24 @@ const FolderRow = memo(function FolderRow({ entry, path, level, hint, botName, p
   );
 });
 
+/** Draws a change with the first row in view, or the next one left, where it was. */
+function keepRow(tree: HTMLElement | null, draw: () => void) {
+  const rows = tree?.scrollTop ? [...tree.querySelectorAll<HTMLElement>(".folders-entry")] : [];
+  const first = rows.findIndex((row) => row.offsetTop + row.offsetHeight > rows[0]!.offsetTop + tree!.scrollTop);
+  const at = rows.slice(Math.max(first, 0)).map((row) => [row, row.offsetTop - tree!.scrollTop] as const);
+  flushSync(draw);
+  const left = at.find(([row]) => row.isConnected);
+  if (left) tree!.scrollTop = left[0].offsetTop - left[1];
+}
+
 /** Takes one press of Back while it is drawn. */
 function BackStep({ close }: { close: () => void }) {
   useBackLayer(true, close);
   return null;
 }
+
+/** More than the tallest pane shows: a longer folder answers a press first and draws its other rows after that paint. */
+const FIRST_ROWS = 60;
 
 interface Meta { pin: string | null; bin: number }
 /** null: a folder that could not be read. */
@@ -159,16 +173,31 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
   const treeRef = useRef<HTMLDivElement>(null);
   const blank = useRef<HTMLCanvasElement | null>(null);
   const asked = useRef(new Map<string, object>());
+  /** Changed while it was being read. */
+  const behind = useRef(new Set<string>());
+  const pressed = useRef<{ folder: string; at: number; x: number; y: number } | null>(null);
+  const seek = useRef(() => {});
   const words = query.trim();
   const searching = words !== "";
+  const [painted, setPainted] = useState({ sort, searching: true });
+  const long = (lists[folder]?.shown.entries.length ?? 0) > FIRST_ROWS;
+  const order = long ? painted.sort : sort;
+  const firstRows = long && painted.searching && !searching && !treeRef.current?.scrollTop;
+  useEffect(() => {
+    if (painted.sort === sort && painted.searching === searching) return;
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => startTransition(() => setPainted({ sort, searching }))); });
+    return () => cancelAnimationFrame(frame);
+  }, [painted, sort, searching]);
   // A hit belongs to the words that found it.
   const searched = found?.words === words ? found : null;
 
-  const load = useCallback(async (path: string) => {
+  /** `quiet`: news of a change, so what is shown stays usable meanwhile. */
+  const load = useCallback(async (path: string, quiet = false) => {
     const ask = {};
     asked.current.set(path, ask);
-    const change = (to: (all: Shown) => Shown) => { if (asked.current.get(path) === ask) setShown(to); };
-    change((all) => (all.lists[path]?.confirmed ? { ...all, lists: { ...all.lists, [path]: stale(all.lists[path]) } } : all));
+    behind.current.delete(path);
+    const change = (to: (all: Shown) => Shown) => { if (asked.current.get(path) === ask) quiet ? keepRow(treeRef.current, () => setShown(to)) : setShown(to); };
+    if (!quiet) change((all) => (all.lists[path]?.confirmed ? { ...all, lists: { ...all.lists, [path]: stale(all.lists[path]) } } : all));
     try {
       const listing = await listFolder(botId, path);
       change((all) => ({ lists: { ...all.lists, [path]: fresh(keepUnchanged(all.lists[path]?.shown, listing)) }, meta: { pin: listing.pin, bin: listing.bin } }));
@@ -183,7 +212,10 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
       });
       throw error;
     } finally {
-      if (asked.current.get(path) === ask) asked.current.delete(path);
+      if (asked.current.get(path) === ask) {
+        asked.current.delete(path);
+        if (behind.current.has(path)) load(path, true).catch(() => {});
+      }
     }
   }, [botId]);
 
@@ -198,20 +230,63 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     if (!active || !words) return;
     const stop = new AbortController();
     setFound((last) => last?.words === words ? { words, hits: last.hits && stale(last.hits) } : null);
-    searchFolder(botId, words, stop.signal).then((answer) => !stop.signal.aborted && setFound({ words, hits: fresh(answer) }), () => !stop.signal.aborted && setFound({ words, hits: null }));
+    let asks = 0;
+    seek.current = () => {
+      if (asks++) return;
+      searchFolder(botId, words, stop.signal).then(fresh, () => null).then((hits) => {
+        if (stop.signal.aborted) return;
+        keepRow(treeRef.current, () => setFound((last) => ({ words, hits: hits ?? (last?.hits?.confirmed ? last.hits : null) })));
+        const late = asks > 1;
+        asks = 0;
+        if (late) seek.current();
+      });
+    };
+    seek.current();
     return () => stop.abort();
   }, [active, botId, words, searches]);
 
+  const away = useRef(false);
+  useEffect(() => {
+    if (!active) return;
+    const left = () => { away.current = true; };
+    window.addEventListener("blur", left);
+    document.addEventListener("visibilitychange", left);
+    return () => {
+      window.removeEventListener("blur", left);
+      document.removeEventListener("visibilitychange", left);
+    };
+  }, [active]);
   useWhenHere(useConnected(), active, () => {
-    for (const path of new Set([folder, ...opened])) if (!lists[path]?.confirmed && !asked.current.has(path)) load(path).catch(() => {});
+    for (const path of new Set([folder, ...opened])) {
+      const confirmed = !!lists[path]?.confirmed;
+      if ((!confirmed || away.current) && !asked.current.has(path)) load(path, confirmed).catch(() => {});
+    }
     if (searched?.hits === null) setSearches((count) => count + 1);
+    else if (searching && away.current) seek.current();
+    away.current = false;
+  });
+
+  useFolderNews(active ? folderNewsSrc(botId) : null, (news: FolderNews | null) => {
+    if (searching && (!news || news.folders.length)) seek.current();
+    const shown = new Set([folder, ...opened]);
+    const changed = news?.rows.filter((row) => shown.has(row.folder)) ?? [];
+    if (changed.length) keepRow(treeRef.current, () => setShown((all) => ({ ...all, lists: changed.reduce((lists, { folder, entry }) => {
+      const list = lists[folder];
+      const put = (listing: FolderListing) => ({ ...listing, entries: listing.entries.map((old) => (old.name === entry.name ? entry : old)) });
+      return list ? { ...lists, [folder]: { shown: put(list.shown), ...(list.confirmed && { confirmed: put(list.confirmed) }) } } : lists;
+    }, all.lists) })));
+    for (const path of news ? [...news.folders, ...changed.map((row) => row.folder).filter((path) => asked.current.has(path))] : shown) {
+      if (!shown.has(path)) continue;
+      if (asked.current.has(path)) behind.current.add(path);
+      else load(path, true).catch(() => {});
+    }
   });
 
   const rows = useMemo(() => {
-    if (searching) return searched?.hits ? sorted(searched.hits.shown.results, sort).map((entry): Row => ({ entry, path: entry.path, level: 0, hint: pathText(botName, parentOf(entry.path)) })) : [];
+    if (searching) return searched?.hits ? sorted(searched.hits.shown.results, order).map((entry): Row => ({ entry, path: entry.path, level: 0, hint: pathText(botName, parentOf(entry.path)) })) : [];
     const out: Row[] = [];
     const walk = (path: string, level: number) => {
-      for (const entry of sorted(lists[path]?.shown.entries ?? [], sort)) {
+      for (const entry of sorted(lists[path]?.shown.entries ?? [], order)) {
         const at = joinPath(path, entry.name);
         out.push({ entry, path: at, level });
         if (entry.dir && opened.has(at)) walk(at, level + 1);
@@ -219,7 +294,7 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     };
     walk(folder, 0);
     return out;
-  }, [botName, folder, lists, opened, searched, searching, sort]);
+  }, [botName, folder, lists, opened, searched, searching, order]);
 
   // A row that was just copied, moved, renamed or restored comes into view with focus.
   useEffect(() => {
@@ -319,7 +394,13 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     setNotice({ key: done, ok: true });
     void refresh(path === null ? folder : parentOf(path));
   };
-  const open = (row: Row) => {
+  const open = (row: Row, press: MouseEvent<HTMLElement>) => {
+    const last = pressed.current;
+    if (last?.folder === folder && press.detail) {
+      const quick = press.timeStamp - last.at < 500;
+      if (quick ? Math.hypot(press.clientX - last.x, press.clientY - last.y) < 20 : press.detail > 1) return;
+    }
+    pressed.current = row.entry.dir && press.detail ? { folder: row.path, at: press.timeStamp, x: press.clientX, y: press.clientY } : null;
     setMenu(null);
     if (row.entry.dir) return go(row.path);
     setChosen(row.path);
@@ -509,7 +590,7 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
       </div>
       <div ref={treeRef} className="folders-tree" onScroll={() => setMenu(null)}>
         <div role="list" aria-label={t("folders.files")}>
-          {rows.map((row) => (
+          {(firstRows ? rows.slice(0, FIRST_ROWS) : rows).map((row) => (
             <FolderRow
               key={row.path}
               {...row}

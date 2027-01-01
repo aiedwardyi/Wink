@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CARD_BUTTON } from "@/lib/button-style";
 import { failedComposerSends, rememberFailedComposerSend, setDraft } from "@/lib/drafts";
+import { beginStartFlow, endStartFlows } from "@/lib/start-flow";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 import { createBotChatRoutes } from "../../server/bot-chat-routes";
 import { Store as ServerStore } from "../../server/store";
@@ -282,7 +283,9 @@ describe("pinned ask_user question", () => {
     vi.stubGlobal("ResizeObserver", class { constructor() {} observe() {} disconnect() {} });
     screen(true);
     let shown = 113;
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, 0, 0, this.matches("[data-question-body]") ? shown : 0); });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? shown : 0; });
+    // popping in, the card is still drawn smaller than it is
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, 0, 0, this.matches("[data-question-body]") ? shown * 0.96 : 0); });
     vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? 132 : 0; });
     await mount({ bot: bot([question]) });
     const body = card()!.querySelector<HTMLElement>("[data-question-body]")!;
@@ -660,6 +663,100 @@ describe("pinned ask_user question", () => {
     expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([expect.objectContaining({ text: "Staging", threadId: "answer-thread" })]);
   });
 
+  it.each([[true, [], true], [true, ["Prod", "Staging"], false], [false, [], false]] as const)("sends typed words as the answer only after a start line and to a question without choices: started %s, choices %j", async (started, options, linked) => {
+    const threadId = `started-${started}-${options.length}`;
+    const start: Message = { id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: "app-maker-1" };
+    if (started) beginStartFlow(threadId, "build");
+    const open = ask({ options: [...options], staysOpen: true });
+    await mount({ bot: { ...bot([start, open]), threadId } });
+    await type("We roast coffee.");
+    await act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const [body] = sent("POST", "/api/bots/asker/messages").map((call) => call.body as { text: string; cardId?: string; answered?: string });
+    expect([body?.text, body?.cardId, body?.answered]).toEqual(["We roast coffee.", linked ? open.id : undefined, linked ? "We roast coffee." : undefined]);
+    endStartFlows();
+  });
+
+  it.each([
+    ["scan-", "Pitch page", "make me a pitch for my cafe", true], ["scan-", "Pitch page", "제안서 말고 다른 거", true], ["scan-", "Pitch page", "Timer", true],
+    ["scan-", "제안서: 원두 납품", "제안서 만들어 주지 말아 주세요", true], ["scan-", "제안서: 원두 납품", "제안서 만들어 본 적 있어요?", true],
+    ["scan-", "회사 소개", "회사 소개서 작성해 본 적 있나요", true], ["scan-", "제안서: 원두 납품", "제안서 만들어 주세요", true],
+    ["", "A universe", "A universe", true], ["", "나만의 우주", "나만의 우주", true], ["", "A universe", "What's the weather?", false],
+  ])("takes an idea typed as it stands, and any words beside a piece for a business, as the answer: %s %s, %s", async (from, first, words, picked) => {
+    const start: Message = { id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: `app-maker-${from}1` };
+    const ideas = ask({ options: [first, "Timer", "Colors"] });
+    const threadId = `typed-${from}${words}`;
+    beginStartFlow(threadId, "build");
+    await mount({ bot: { ...bot([start, ideas]), threadId } });
+    await type(words);
+    await act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const [body] = sent("POST", "/api/bots/asker/messages").map((call) => call.body as { text: string; cardId?: string });
+    expect([body?.text, body?.cardId]).toEqual([words, picked ? ideas.id : undefined]);
+    endStartFlows();
+  });
+
+  it.each([["a label", "Timer", true], ["a label after a question of their own", "Timer", true], ["other words", "Make me a timer", false]])("takes %s typed on a screen where nothing was started like the tap", async (what, words, picked) => {
+    const start: Message = { id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: "app-maker-1" };
+    const ideas = ask({ options: ["A universe", "Timer", "Colors"], staysOpen: true });
+    const aside: Message = { id: "aside", role: "user", kind: "text", at: 3, text: "What is a universe?" };
+    await mount({ bot: { ...bot([start, ideas, ...(what.includes("after") ? [aside] : [])]), threadId: "away" } });
+    await type(words);
+    await act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const [body] = sent("POST", "/api/bots/asker/messages").map((call) => call.body as { text: string; cardId?: string });
+    expect([body?.text, body?.cardId]).toEqual([words, picked ? ideas.id : undefined]);
+  });
+
+  const enter = () => act(async () => textarea()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  const answers = () => sent("POST", "/api/bots/asker/messages").map((call) => call.body as { text: string; cardId?: string }).map(({ text, cardId }) => [text, cardId]);
+  const begun = (threadId: string, ...rows: Message[]) => {
+    beginStartFlow(threadId, "build");
+    return { ...bot([{ id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: "app-maker-1" }, ...rows]), threadId };
+  };
+
+  it.each(["reload", "other chat", "closed"])("keeps a typed answer with its question: %s", async (after) => {
+    const open = ask({ options: [], staysOpen: true });
+    const asker = begun(`kept-${after}`, open);
+    await mount({ bot: asker });
+    await type("We roast coffee.");
+    const closed = begun(asker.threadId, { ...open, card: { ...open.card!, dismissed: true } });
+    for (const next of after === "other chat" ? [{ ...bot([]), threadId: "elsewhere" }, asker] : [after === "closed" ? closed : asker]) {
+      await act(async () => root!.unmount());
+      host!.remove();
+      await mount({ bot: next });
+    }
+    expect(textarea()!.value).toBe("We roast coffee.");
+    await enter();
+    expect(answers()).toEqual([["We roast coffee.", after === "closed" ? undefined : open.id]]);
+    endStartFlows();
+  });
+
+  it("sends a second quick line behind the answer, and a refused answer goes again as the answer", async () => {
+    const open = ask({ options: [], staysOpen: true });
+    await mount({ bot: begun("two-lines", open) });
+    const served = globalThis.fetch;
+    const waiting: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || path !== "/api/bots/asker/messages") return served(path, init);
+      calls.push({ method: "POST", path, body: JSON.parse(String(init.body)) });
+      return new Promise<Response>((resolve) => { waiting.push(resolve); });
+    }));
+    await type("We sell tea");
+    await enter();
+    await type("And coffee");
+    await enter();
+    await vi.waitFor(() => expect(answers()).toEqual([["We sell tea", open.id], ["And coffee", undefined]]));
+    expect(pin()).toBeNull();
+    await act(async () => waiting[0]!(Response.json({ error: "no" }, { status: 500 })));
+    const retry = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll("button")].find((button) => button.textContent === "Retry");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => retry.click());
+    await vi.waitFor(() => expect(answers()[2]).toEqual(["We sell tea", open.id]));
+    await act(async () => waiting.splice(1).forEach((done) => done(Response.json({ ok: true, threadId: "two-lines" }, { status: 202 }))));
+    endStartFlows();
+  });
+
   it("dismisses with the open card's x", async () => {
     await mount({ bot: bot([question]) });
     await act(async () => pinButton("Dismiss question").click());
@@ -843,6 +940,26 @@ describe("pinned ask_user question", () => {
     expect(pin()).toBeNull();
     expect(host!.querySelector('[role="region"][aria-label="Pending approval"]')).not.toBeNull();
     expect(textarea()?.disabled).toBe(false);
+  });
+
+  it.each([true, false])("keeps only the waiting member over the box after reading back (phone %s)", async (phone) => {
+    screen(phone);
+    const ada = bot([]), max = { ...bot([]), id: "max", name: "Max" };
+    const live = { ...approval, from: { botId: ada.id, name: ada.name, color: ada.color } };
+    const older = { ...approval, id: "old", from: { botId: max.id, name: max.name, color: max.color },
+      card: { ...approval.card!, subtitle: "Old command", requestId: "old" } };
+    const group: Group = {
+      id: "room", threadId: "room-thread", name: "War room", memberIds: [ada.id, max.id], bulletin: "",
+      defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1, messages: [live],
+    };
+    const members = [ada, max];
+    await mount({ group, members });
+    const panel = () => host!.querySelector("[data-pending-approval]")?.textContent;
+    expect(panel()).toContain(live.card!.subtitle);
+    await rerender({ group: { ...group, messages: [older, live], pageHead: live.id }, members });
+    expect(panel()).toContain(live.card!.subtitle);
+    await rerender({ group: { ...group, messages: [older, { ...live, card: { ...live.card!, answered: "allow" } }], pageHead: live.id }, members });
+    await vi.waitFor(() => expect(panel()).toBeUndefined());
   });
 
   it("names the room member who asked and answers in the room", async () => {

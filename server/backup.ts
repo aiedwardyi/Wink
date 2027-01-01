@@ -4,7 +4,7 @@
 // backup, attachments hard links to Wink's own copy, so a quiet day costs nothing.
 import { createHash } from "node:crypto";
 import {
-  chmodSync, copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync,
+  chmodSync, copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync,
   type Stats,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -27,6 +27,7 @@ const CHECK_MS = 15 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const NAME = /^\d{4}-\d{2}-\d{2}-\d{6}(-\d+)?$/;
 const SUMMARY = "summary.json";
+const PENDING = ".wink-backup-pending";
 const CHAT_INDEX = "index.json";
 const SETTINGS_KEPT = ["profile", "rooms", "localVm", "features", "vps"];
 
@@ -238,14 +239,18 @@ export async function writeBackup(options: BackupOptions): Promise<BackupSummary
   const recent = listBackups(dir).find((entry) => entry.summary.at <= now);
   if (recent && now - recent.summary.at < (options.minAgeMs ?? 0)) return null;
   const previous = recent ?? latestBackup(dir);
-  for (const name of readdirSync(dir)) {
-    if (NAME.test(name) && !existsSync(join(dir, name, SUMMARY))) await remove(join(dir, name));
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !NAME.test(entry.name)) continue;
+    const path = join(dir, entry.name);
+    if (!existsSync(join(path, SUMMARY)) && readJson(join(path, PENDING)) === entry.name) await remove(path);
   }
   const target = join(dir, folderName(dir, now));
   mkdirSync(target, { mode: 0o700 });
   let summary: BackupSummary;
   try {
+    writeFileSync(join(target, PENDING), JSON.stringify(basename(target)), { flag: "wx", mode: 0o600 });
     summary = await fill(target, previous?.path ?? null, { dataDir, now, pauseMs });
+    unlinkSync(join(target, PENDING));
     writeFileAtomic(join(target, SUMMARY), JSON.stringify(summary, null, 2));
     keepPrivate(target);
   } catch (error) {

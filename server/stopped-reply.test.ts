@@ -19,6 +19,15 @@ function rig() {
 }
 
 describe("stoppedReplies", () => {
+  it("keeps the open reply once when the driver closes without a final event", () => {
+    const saved: StoppedRow[] = [];
+    const replies = stoppedReplies((_thread, row) => saved.push(row));
+    replies.observe(delta("a", "The sky is"), () => undefined);
+    replies.close();
+    replies.observe(done("a", false), () => "failed");
+    expect(saved).toEqual([{ text: "The sky is", engine: "claudeAgent", replyTurnId: "a" }]);
+  });
+
   it.each([false, true])("saves only the current stopped reply with the first item completed = %s", completed => {
     const store = new Store(() => ({ instanceId: "stub", model: "sample" }));
     const { threadId } = store.createBot({ name: "River" }, { seedMessages: false });

@@ -615,6 +615,52 @@ test("terminal history keeps under one block of text beyond its replay", () => {
   }
 });
 
+test("history names the size each piece was written at, once there was more than one", async (t) => {
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  const { id } = await f.host.open(f.event, f.input);
+  const [child] = f.children;
+  const again = () => f.host.open(f.event, f.input);
+  await f.host.resize(f.event, id, 120, 30);
+  child.data("wide");
+  await f.host.resize(f.event, id, 120, 30);
+  assert.equal("sizes" in await again(), false);
+  await f.host.resize(f.event, id, 90, 30);
+  await f.host.resize(f.event, id, 48, 30);
+  const wide = { at: 0, cols: 120, rows: 30 };
+  assert.deepEqual((await again()).sizes, [wide, { at: 4, cols: 48, rows: 30 }]);
+  await f.host.resize(f.event, id, 120, 30);
+  assert.equal("sizes" in await again(), false);
+  await f.host.resize(f.event, id, 48, 30);
+  child.data("narrow");
+  await f.host.resize(f.event, id, 100, 20);
+  const sizes = [wide, { at: 4, cols: 48, rows: 30 }, { at: 10, cols: 100, rows: 20 }];
+  assert.deepEqual((await again()).sizes, sizes);
+  const watch = f.host.watchBot("bot-1", id, { send: () => 0, end() {}, drop() {} });
+  watch.stop();
+  assert.deepEqual(watch.snapshot.sizes, sizes);
+});
+
+test("trimmed history keeps the size of its first piece, also behind a full-screen switch", async (t) => {
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  const { id } = await f.host.open(f.event, f.input);
+  const [child] = f.children;
+  await f.host.resize(f.event, id, 120, 30);
+  child.data("a".repeat(200_000));
+  await f.host.resize(f.event, id, 48, 30);
+  child.data("b".repeat(200_000));
+  await f.host.resize(f.event, id, 100, 30);
+  child.data("c".repeat(100_000));
+  const pieces = ({ output, sizes }) => sizes.map(({ at, cols }, n) => [cols, [...new Set(output.slice(at, sizes[n + 1]?.at))].join("")]);
+  assert.deepEqual(pieces(await f.host.open(f.event, f.input)), [[48, "b"], [100, "c"]]);
+  child.data("\x1b[?1049h");
+  child.data("c".repeat(1_000));
+  const full = await f.host.open(f.event, f.input);
+  assert.equal(full.output.slice(0, 9), "\x1b[?1049hb");
+  assert.equal(full.output.slice(full.sizes[1].at - 1, full.sizes[1].at + 1), "bc");
+});
+
 test("reads the parsed screen with a stable generation and no side effects", async () => {
   const f = fixture();
   const session = await f.host.open(f.event, f.input);
@@ -2619,6 +2665,64 @@ test("Antigravity folder trust stops scanning once agy is working and re-arms on
   await f.settle();
   assert.deepEqual(child.writes, [AGY_TRUST_COMMAND + "\r", AGY_TRUST_COMMAND + "\r", "\r"]);
 });
+
+function agyScreen(said, job, count, cols = 120) {
+  const rule = "─".repeat(cols);
+  return ["\x1b[2J\x1b[H" + said, rule, ">", rule, job, rule, "? for shortcuts" + `auto · Gemini Neon · high · ${count}`.padStart(cols - 15)].join("\r\n");
+}
+const AGY_COMMAND = ["  ● [11:31:28] node scripts/sample.mjs running", "1 task(s) · /tasks"];
+const agyHelper = (clock) => [`  ● Agent(self: Sample) · Gemini Neon  Waiting for 1 background task · ${clock}`, "1 subagent · /agents"];
+
+test("Antigravity folder trust reads its question in any capitals", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: AGY_TRUST_COMMAND });
+  f.children[0].data(AGY_TRUST_BLOCK.replace("Accessing workspace", "Accessing Workspace").replace("Do you trust", "Do You Trust").replace("requires permission", "requires Permission").replace("I trust this folder", "I trust this Folder").replace("No, exit", "No, Exit").replace("enter Confirm", "Enter confirm"));
+  await f.settle();
+  assert.deepEqual(f.children[0].writes, [AGY_TRUST_COMMAND + "\r", "\r"]);
+});
+
+test("Antigravity folder trust is never answered once the input box was seen", async (t) => {
+  const f = trustFixture(t, { commandEcho: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: AGY_TRUST_COMMAND });
+  f.children[0].data(agyScreen("  Waiting.", ...AGY_COMMAND));
+  await f.settle();
+  f.children[0].data(AGY_TRUST_MENU);
+  await f.advance(1_000);
+  assert.deepEqual(f.children[0].writes, [AGY_TRUST_COMMAND + "\r"]);
+});
+
+for (const [name, screen, minutes, cols = 120] of [
+  ["a command", () => agyScreen("  Waiting.", ...AGY_COMMAND), 20],
+  ["a command in 80 columns", () => agyScreen("  Waiting.", ...AGY_COMMAND, 80), 20, 80],
+  ["a timer", () => agyScreen("  Waiting.", "  ● [12:43:37] 4m timer running", "1 task(s) · /tasks"), 20],
+  ["a sub-helper", () => agyScreen("  Waiting.", ...agyHelper("11m0s")), 20],
+  ["a finished reply over a command", () => agyScreen("  All done.", ...AGY_COMMAND), 20],
+  ["an indented chooser", () => agyScreen("  Choose a file\r\n  > blue\r\n    green\r\n  ↑/↓ navigate · enter confirm", ...AGY_COMMAND), 2],
+  ["its limit line, indented", () => agyScreen("  You've reached your quota limit. Resets 3:00 PM.", ...AGY_COMMAND), 2],
+  ["its limit line in other capitals", () => agyScreen("  You've Reached your Quota Limit.", ...AGY_COMMAND), 2],
+  ["an indented warning", () => agyScreen("  ⚠ The model is overloaded.", ...AGY_COMMAND), 2],
+  ["a question with a line after it", () => agyScreen("  Blue or green?\r\n  I wait for your word.", ...AGY_COMMAND), 2],
+  ["an older question above newer work", () => agyScreen("  Blue or green?\r\n● Ran (sample)\r\n  Waiting for the sample.", ...AGY_COMMAND), 20],
+  ["a sub-helper beside a command", () => agyScreen("  Waiting.", AGY_COMMAND[0], "1 task(s) · 1 subagent · /tasks"), 20],
+  ["a sub-helper whose clock ticks", (s) => agyScreen("  Waiting.", ...agyHelper(`${Math.floor(s / 60)}m${s % 60}s`)), 20],
+]) {
+  test(`Gemini with ${name} is told after ${minutes} min`, async (t) => {
+    const f = trustFixture(t);
+    t.after(() => f.host.dispose());
+    await f.host.openForBot("bot-1", { label: "W", command: "agy go", cols, rows: 30 });
+    const look = async (s) => {
+      f.children[0].data(screen(s));
+      await f.advance(10_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    for (let s = 0; s < minutes * 60; s += 10) await look(s);
+    assert.deepEqual(f.notes, []);
+    await look(minutes * 60);
+    assert.equal(f.notes.length, 1);
+  });
+}
 
 test("a relaunch sent as its line then Enter re-arms folder trust", async (t) => {
   const f = trustFixture(t, { commandEcho: false });

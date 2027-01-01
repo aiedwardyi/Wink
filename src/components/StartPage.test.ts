@@ -4,11 +4,12 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
-import type { StartLine } from "@/lib/start-flow";
+import { beginStartFlow, endStartFlows, startFlow, type StartLine } from "@/lib/start-flow";
 import { StoreProvider, useStoreSelect, type Bot, type InstanceInfo } from "@/state/store";
 
 // happy-dom's canvas has no pen.
 vi.mock("@/scenes/start-page/flat", () => ({ createFlat: () => ({ begin() {}, rim() {}, load: async () => {}, room() {} }) }));
+import { appMakerId, makeLine } from "../../shared/app-maker";
 import { ChatView } from "./ChatView";
 import { StartPage } from "./StartPage";
 import { startWords } from "./start-words";
@@ -38,6 +39,7 @@ const Chat = () => createElement(ChatView, { bot: useStoreSelect((state) => stat
 
 let host: HTMLElement;
 let unmount: () => Promise<void>;
+let messages: object[] = [];
 
 const box = () => host.querySelector<HTMLTextAreaElement>("textarea[data-orbit-composer]")!;
 const key = (name: string) => act(async () => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })));
@@ -55,11 +57,14 @@ beforeEach(async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url.startsWith("/api/bots?")) return Response.json({ bots: [nova], groups: [], computerControl: {} });
+    if (url.startsWith("/api/bots?")) return Response.json({ bots: [{ ...nova, messages }], groups: [], computerControl: {} });
     if (url.startsWith("/api/instances")) return Response.json({ instances: [claude] });
     if (url.startsWith("/api/about-you")) return Response.json({ sources: [], declined: true, startCard: "show" });
     return Response.json({ ok: true, threadId: nova.threadId });
   }));
+  await open();
+});
+const open = async () => {
   host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -68,10 +73,12 @@ beforeEach(async () => {
   await act(async () => FakeEventSource.last?.onopen?.());
   await act(async () => FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }), lastEventId: "s:1" }));
   await act(async () => { await vi.dynamicImportSettled(); });
-});
+};
 afterEach(async () => {
+  messages = [];
   await unmount();
   host.remove();
+  endStartFlows();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -131,11 +138,19 @@ it("asks the chat for no height while it opens, and covers it once told", async 
 });
 
 it("comes back by keyboard to the line that was left, and closes into the message box", async () => {
+  // The way in runs on the frames' own clock: a slow PC draws fewer of them a second.
+  let now = performance.now();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+  const picture = () => act(async () => { now += 50; for (const run of frames.splice(0)) run(now); });
+  await vi.waitFor(() => expect(frames).not.toEqual([]));
   box().focus();
   await key("ArrowDown");
   await key("ArrowUp");
   await key("Enter");
-  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")?.matches("[data-leaving]")).toBe(true));
+  for (let drawn = 0; drawn < 12 && host.querySelector("[data-start-card]"); drawn++) await picture();
+  expect(host.querySelector("[data-start-card]")).toBeNull();
   const six = () => host.querySelector<HTMLButtonElement>("[data-start-bar] button")!;
   await vi.waitFor(() => expect(six()).not.toBeNull());
   await act(async () => { six().focus(); six().click(); });
@@ -143,4 +158,27 @@ it("comes back by keyboard to the line that was left, and closes into the messag
   await act(async () => host.querySelector<HTMLButtonElement>(".start-x")!.click());
   expect(host.querySelector("[data-start-card]")).toBeNull();
   expect(document.activeElement).toBe(box());
+});
+
+it("comes back by keyboard from the question about the business, and the next Enter goes on", async () => {
+  const pick = "Pitch page: your coffee";
+  messages = [
+    { id: "make", at: 1, role: "user", kind: "text", text: makeLine.en, sendId: appMakerId("scan-") },
+    { id: "ideas", at: 2, role: "bot", kind: "options", card: { title: "Question", subtitle: "Which one?", options: [pick, "Timer", "Colors"], askUser: true } },
+    { id: "pick", at: 3, role: "user", kind: "text", text: pick, answersCard: "ideas" },
+    { id: "asks", at: 4, role: "bot", kind: "options", card: { title: "Question", subtitle: "What does your business do?", options: [], askUser: true } },
+  ];
+  await unmount();
+  host.remove();
+  beginStartFlow(nova.threadId, "build");
+  await open();
+  const menu = await vi.waitFor(() => {
+    const found = [...host.querySelectorAll<HTMLButtonElement>("[data-box-question] button")].find((button) => button.textContent === "Menu");
+    expect(found).toBeDefined();
+    return found!;
+  });
+  await act(async () => { menu.focus(); menu.click(); });
+  expect(lit()).toBe("build");
+  await key("Enter");
+  expect(startFlow(nova.threadId)?.open).toBeFalsy();
 });

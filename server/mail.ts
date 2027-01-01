@@ -1,3 +1,4 @@
+import { pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
 import type { Message, Store } from "./store.ts";
 import type { MailRead } from "./mail-types.ts";
@@ -7,16 +8,20 @@ import { findDelegationReceipt, toldReceipts } from "./delegation-ledger.ts";
 import { delegationGist } from "./delegation-context.ts";
 import { isSendCancelled, stopReplyRow } from "./steer-queue.ts";
 
+const delegated = rowKind((row: Message) => Boolean(row.comm?.taskId));
+
 export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFor">, botId: string, threadId: string, roster?: ReadonlySet<string>) {
-  const rows = new Map<string, Message[]>();
   const tasks = toldReceipts().filter((row) => row.sourceThreadId === threadId && (!roster || roster.has(row.toBotId)) && (row.source?.botId ?? store.botByThread(row.sourceThreadId)?.id) === botId);
-  const created = (task: typeof tasks[number]) => {
-    if (!rows.has(task.sourceThreadId)) rows.set(task.sourceThreadId, store.messagesFor(task.sourceThreadId));
-    const messages = rows.get(task.sourceThreadId)!;
-    const index = messages.findIndex((row) => row.comm?.taskId === task.id);
-    return { at: messages[index]?.at ?? task.finishedAt, index };
-  };
-  return tasks.sort((a, b) => created(b).at - created(a).at || (a.sourceThreadId === b.sourceThreadId ? created(b).index - created(a).index : 0)).slice(0, 5).map((row) => ({
+  const messages = tasks.length > 1 ? store.messagesFor(threadId) : [];
+  const first = new Map<string, number>();
+  for (const index of pathPlaces(messages, delegated)) {
+    const id = messages[index]!.comm!.taskId!;
+    if (!first.has(id)) first.set(id, index);
+  }
+  return tasks.map(row => {
+    const index = first.get(row.id) ?? -1;
+    return { row, at: messages[index]?.at ?? row.finishedAt, index };
+  }).sort((a, b) => b.at - a.at || b.index - a.index).slice(0, 5).map(({ row }) => ({
     id: row.id.slice(0, 8), peer: row.toBotName,
     status: row.state === "dispatching" ? "running" : row.status === "done" || row.status === "queued" || row.status === "running" ? row.status : "failed",
     gist: delegationGist(row.result),

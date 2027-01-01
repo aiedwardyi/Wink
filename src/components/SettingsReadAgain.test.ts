@@ -24,12 +24,14 @@ class FakeEventSource {
 const folder = { path: "C:\\Room files", error: null };
 const storage = { at: 1, bots: [], total: 0, free: 1, measuring: false, cleaning: false, failed: false, cleaned: null };
 let answers = false;
+let reporting = true;
 let reads: Record<string, number>;
 let unmount: (() => Promise<void>) | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers();
   answers = false;
+  reporting = true;
   reads = {};
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -38,7 +40,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url).split("?")[0]!;
     const body = {
-      "/api/analytics": { enabled: true, capture: true, period: 7 }, "/api/room-files-folder": folder, "/api/storage": storage,
+      "/api/analytics": { enabled: reporting, capture: true, period: 7 }, "/api/room-files-folder": folder, "/api/storage": storage,
       "/api/about-you": { sources: [] }, "/api/key-uses": { uses: {} },
     }[path];
     if (body === undefined) return path === "/api/bots" ? Response.json({ bots: [], groups: [], computerControl: {} }) : Response.json({}, { status: 404 });
@@ -86,8 +88,11 @@ it("reads the reporting setting again by itself once its PC is back, and shows n
   expect(host.querySelector('[role="alert"]')).toBeNull();
   expect(host.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
   await line(false);
+  // another screen can move the switch meanwhile
+  reporting = false;
   await line(true);
-  expect(reads["/api/analytics"]).toBe(before + 1);
+  expect(reads["/api/analytics"]).toBe(before + 2);
+  expect(host.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false");
 });
 
 it("keeps the red line and Retry when the read fails with the PC there", async () => {

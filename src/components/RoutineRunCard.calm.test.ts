@@ -49,6 +49,12 @@ describe("a routine run that didn't finish", () => {
     expect(inside(html)).toContain("usage_limit");
   });
 
+  it("shows the whole reason in full color", () => {
+    const html = render("en", { error: "usage_limit", usageLimit: { resetsAt, driverKind: "claudeAgent" } });
+    expect(html).not.toContain("opacity-70");
+    expect(html).toContain('<span aria-live="polite" class="min-w-0">');
+  });
+
   it("uses the chat's plain line for other reasons and keeps the code in Details", () => {
     const html = render("en", { error: "no_final_text" });
     expect(outside(html)).toContain("This run didn't finish. ");

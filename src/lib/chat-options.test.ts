@@ -50,6 +50,24 @@ describe("chatOptionChoices", () => {
 });
 
 describe("detectChatOptions", () => {
+  it.each(["-", "*", "+", "1.", "2)", "- 1."])("keeps a sample under %s separate from real choices", (marker) => {
+    const sample = marker + " ~~~text\n   Publish now?\n   - Yes\n   - No\n   ~~~";
+    const question = "Colour?\n- Red\n- Blue";
+    expect(detectChatOptions(sample)).toBeNull();
+    for (const text of [sample + "\n" + question, question + "\n" + sample]) {
+      expect(detectChatOptions(text)).toEqual({ options: ["Red", "Blue"], question: "Colour?", messagePrefix: sample });
+    }
+  });
+
+  it("keeps adjacent prose and ignores choices inside a sample", () => {
+    const sample = "~~~\nWhich one?\n- Red\n- Blue\n~~~";
+    expect(detectChatOptions(`${sample}\nWhich one?\n- Red\n- Blue\nYou can change it later.`)).toEqual({
+      options: ["Red", "Blue"],
+      question: "Which one?",
+      messagePrefix: `${sample}\nYou can change it later.`,
+    });
+  });
+
   it("exposes the trailing question and strips it from the bubble prefix", () => {
     const detected = detectChatOptions(
       "The cleanup already runs safely.\n\nHow should the app close?\n\nA) Finish the current task, then close\nB) Close immediately\nC) Ask me each time",

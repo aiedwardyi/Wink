@@ -28,7 +28,7 @@ import { noteTerminalFetching, noteTerminalShown, type TerminalStart } from "@/l
 
 type SessionInfo = { cwd: string; shell: string };
 type OutputEvent = LiveOutput;
-type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: TerminalStart };
+type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; sizes?: LiveOutput["sizes"]; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: TerminalStart };
 type BotPane = { id: string; script?: boolean; label: string | null; exited?: boolean; workerActivity?: WorkerActivity };
 const TERMINAL_FONT_MIN = 8;
 const TERMINAL_FONT_MAX = 128;
@@ -50,6 +50,22 @@ const chatFindKey = (event: KeyboardEvent, el: Element) => (event.ctrlKey || eve
 
 // Live output queues of mounted overlays (read by tests).
 export const terminalLiveQueues: { id: string; data: string; seq: number }[][] = [];
+
+// Where somebody stood in a terminal and what they had marked, until it is drawn again.
+type ReadingPlace = { row: number; rows: string; mark?: { x: number; down: number; length: number; cols: number; lines: string[]; text: string } };
+const leftAt = new Map<string, ReadingPlace>();
+const rowsAt = (terminal: Terminal, row: number) => [0, 1, 2].map((n) => terminal.buffer.active.getLine(row + n)?.translateToString(true)).join("\n");
+function markedRow(terminal: Terminal, { rows, mark }: ReadingPlace) {
+  if (!mark || mark.cols !== terminal.cols) return -1;
+  let found = -1;
+  for (let row = terminal.buffer.active.baseY; row >= 0; row--) {
+    if (!mark.lines.every((line, n) => line === terminal.buffer.active.getLine(row + mark.down + n)?.translateToString(true))) continue;
+    if (rowsAt(terminal, row) !== rows) continue;
+    if (found >= 0) return -1;
+    found = row;
+  }
+  return found;
+}
 
 export function pickInitialPane(panes: { id: string; exited?: boolean }[], lastViewedId?: string | null): string | null {
   if (lastViewedId !== undefined && panes.some((item) => item.id === lastViewedId)) return lastViewedId;
@@ -370,7 +386,8 @@ export function TerminalWorkspace({
       }
       lastSeq = event.seq;
       const done = unpainted && showsText(event.data) ? () => { event.done?.(); painted(); } : event.done;
-      if (done) terminal.write(event.data, done);
+      if (event.sizes) play(event.data, event.sizes, () => { replaying = false; done?.(); resize(); });
+      else if (done) terminal.write(event.data, done);
       else terminal.write(event.data);
     };
     const offData = bridge.onData((event) => {
@@ -546,6 +563,23 @@ export function TerminalWorkspace({
       repaintAt = snapshot.alternate === true && code === null
         ? { cols: snapshot.cols ?? terminal.cols, rows: snapshot.rows ?? terminal.rows }
         : null;
+      const left = leftAt.get(snapshot.id);
+      if (left && leftAt.delete(snapshot.id)) {
+        fit.fit();
+        // The oldest rows can be gone by now, so the place is found by its words.
+        const match = markedRow(terminal, left);
+        let row = match >= 0 && match <= left.row ? match : left.row;
+        while (row >= 0 && rowsAt(terminal, row) !== left.rows) row--;
+        // Right after a new size xterm scrolls from its old place; only the top is sure.
+        if (row >= 0) {
+          terminal.scrollToTop();
+          terminal.scrollToLine(row);
+          if (left.mark && row === match) {
+            terminal.select(left.mark.x, row + left.mark.down, left.mark.length);
+            if (terminal.getSelection() !== left.mark.text) terminal.clearSelection();
+          }
+        }
+      }
       if (visibleRef.current) {
         resize();
       }
@@ -564,11 +598,16 @@ export function TerminalWorkspace({
     };
     dropPendingReplayRef.current = () => { if (seen) dropPendingReplay(); };
     // ConPTY draws at absolute rows and never repaints on resize, so history only lines up at the PTY's size.
+    const play = (output: string, sizes: NonNullable<LiveOutput["sizes"]>, done: () => void) => {
+      replaying = true;
+      const take = ({ cols, rows }: (typeof sizes)[number]) => { if (alive && cols && rows) terminal.resize(cols, rows); };
+      take(sizes[0]!);
+      sizes.forEach(({ at }, n) => terminal.write(output.slice(at, sizes[n + 1]?.at), () => sizes[n + 1] ? take(sizes[n + 1]!) : done()));
+    };
     const replay = (snapshot: TerminalSnapshot, launchedProject: string | null) => {
       replaying = true;
       if (typeof IntersectionObserver === "undefined") {
-        if (snapshot.cols && snapshot.rows) terminal.resize(snapshot.cols, snapshot.rows);
-        terminal.write(snapshot.output, () => finishAttach(snapshot, launchedProject));
+        play(snapshot.output, snapshot.sizes ?? [{ at: 0, cols: snapshot.cols, rows: snapshot.rows }], () => finishAttach(snapshot, launchedProject));
         return;
       }
       if (!visibleRef.current) {
@@ -584,8 +623,7 @@ export function TerminalWorkspace({
         onScreen.disconnect();
         seen = null;
         if (!alive) return;
-        if (snapshot.cols && snapshot.rows) terminal.resize(snapshot.cols, snapshot.rows);
-        terminal.write(snapshot.output, () => finishAttach(snapshot, launchedProject));
+        play(snapshot.output, snapshot.sizes ?? [{ at: 0, cols: snapshot.cols, rows: snapshot.rows }], () => finishAttach(snapshot, launchedProject));
       });
       seen = onScreen;
       onScreen.observe(host);
@@ -757,6 +795,18 @@ export function TerminalWorkspace({
       inputBinary.dispose();
       links.dispose();
       host.removeAttribute("title");
+      const { viewportY: row, baseY } = terminal.buffer.active;
+      const mark = terminal.getSelectionPosition();
+      if (id && replayComplete && row < baseY) {
+        const place: ReadingPlace = { row, rows: rowsAt(terminal, row) };
+        if (mark) {
+          const { start, end } = mark;
+          const lines = Array.from({ length: end.y - start.y + 1 }, (_, n) => terminal.buffer.active.getLine(start.y + n)?.translateToString(true) ?? "");
+          place.mark = { x: start.x, down: start.y - row, length: (end.y - start.y) * terminal.cols + end.x - start.x, cols: terminal.cols, lines, text: terminal.getSelection() };
+          if (markedRow(terminal, place) !== row) delete place.mark;
+        }
+        leftAt.set(id, place);
+      }
       terminal.dispose();
       terminalRef.current = null;
       fitRef.current = null;

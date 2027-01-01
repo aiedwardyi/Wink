@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, asksOrAnswers, askStates, isAskUserCard, isOpenRequest, isSentByPerson, scanQuestion, selectedAskStates, shownAnswer, takenBack, waitingAsks, type AskState, type ReplayedAsks } from "../shared/open-question.ts";
 import { wasTyped } from "../shared/live-call.ts";
-import { pathPlaces, pathRows, pathRuns } from "../shared/path-rows.ts";
+import { pathPlaces, pathRows, pathRuns, placesBack, placesBefore, rowKind } from "../shared/path-rows.ts";
 import { rowCursor } from "./message-db.ts";
 import { optionLabel, tellsResult, validExpectation } from "./pick-results.ts";
 import { cardAnswer, QUOTED, spoken, typedWords } from "./pick-sources.ts";
@@ -18,6 +18,7 @@ import { addQuestionAsk, answerQuestionAsk, dropLeftovers, isOpenAsk, lastAskIdO
 import { turnLeftovers } from "./turn-leftovers.ts";
 
 const ASK_USER_TITLE = "Your bot has a question";
+const linkedReply = rowKind((row: Message) => Boolean(row.answersCard));
 export const ASK_USER_QUESTION_MAX = 2_000;
 const CHOICE_MAX = 200;
 const CLOSED_QUESTION_CHARS = 200;
@@ -99,7 +100,7 @@ export interface AskUserDeps<B extends Sender> {
   alertThread(bot: B, threadId: string): string;
   notifyQuestion(bot: B, target: string, question: string, cardId?: string): void;
   /** Runs `post` now, or once the asking turn has replied. */
-  whenSettled(botId: string, threadId: string, post: () => void, question: string, forum?: boolean): void;
+  whenSettled(botId: string, threadId: string, post: (askedAt?: number) => void, question: string, forum?: boolean): void;
   /** Forum posts that may answer a question the bot marked as a fact, sent to the bot while its card waits for the turn to settle; "" for none. */
   forum?(botId: string, threadId: string, question: string, choices: readonly string[]): string;
   /** The last text the bot's current turn in that thread wrote. */
@@ -109,6 +110,21 @@ export interface AskUserDeps<B extends Sender> {
 export interface AskUserResult {
   status: number;
   body: { error: string } | { messageId: string } | { held: true } | { closed: boolean; settled?: Exclude<AskState["state"], "waiting"> } | { notice: string };
+}
+
+// Between immediately answered cards no ordinary line can settle a question.
+function questionRows(path: readonly Message[]): Message[] {
+  const rows: Message[] = [];
+  for (const i of pathPlaces(path, isAskUserCard)) {
+    const next = path[i + 1];
+    if (!next || next.answersCard !== path[i]!.id || !answersQuestion(next)) {
+      const places = pathPlaces(path, asksOrAnswers);
+      for (let j = placesBefore(places, i); j < places.length; j++) rows.push(path[places[j]!]!);
+      break;
+    }
+    rows.push(path[i]!, next);
+  }
+  return rows;
 }
 
 export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: AskUserRequest): AskUserResult {
@@ -124,15 +140,20 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     const path = deps.activePath(request.fromThreadId);
     const closing: [Message, Message, string][] = [];
     const asked = loose(question);
-    const states = [...askStates(path)];
-    const here = states.filter(([message]) => (owner.group ? message.from?.botId === from.id : !message.from)).map(([message, state]) => [message, state, request.fromThreadId] as const);
+    const rows = questionRows(path);
+    const byBot = (row: Message) => owner.group ? row.from?.botId === from.id : !row.from;
+    const matchesTitle = (row: Message) => byBot(row) && loose(row.card!.subtitle) === asked;
+    const first = rows.findIndex(row => isAskUserCard(row) && matchesTitle(row));
+    const mine = first < 0 ? [] : [...askStates(rows, rows.length, undefined, false, undefined, first)]
+      .filter(([row]) => matchesTitle(row)).map(([row, state]) => [row, state, request.fromThreadId] as const);
     const reported = (message: Message, by?: Message) => {
       const text = request.came;
       if (!text || !by || message.card!.subtitle.trim() !== question) return;
       // A repeated tap renews the time but keeps the original answer id in decisions.md.
       let answered = path.indexOf(by);
       let answer = by;
-      for (let i = answered + 1; i < path.length; i++) {
+      for (const i of pathPlaces(path, linkedReply)) {
+        if (i <= answered) continue;
         const row = path[i]!;
         if (row.answersCard !== message.id || !answersQuestion(row)) continue;
         if (shownAnswer(row) !== shownAnswer(answer)) answer = row;
@@ -146,10 +167,10 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
       const supports = (row: Message, index: number, words: string) => index > answered && row.kind === "text" && !row.comm && !row.queued && !row.takenBack
         && (row.role === "bot" ? row.from?.botId === message.from?.botId : answersQuestion(row))
         && (row.actedAt ?? row.at) > (last.actedAt ?? last.at) && tellsResult(row, words);
-      const told = path.filter((row, index) => supports(row, index, text));
-      const source = told.findLast((row) => row.role === "user") ?? told.at(-1);
+      const typed = pathPlaces(path, asksOrAnswers).findLast(i => i > answered && path[i]!.role === "user" && path[i]!.text?.includes(text) && supports(path[i]!, i, text));
+      const source = typed === undefined ? path.findLast((row, i) => row.role === "bot" && supports(row, i, text)) : path[typed];
       const came = message.card!.came;
-      const prior = came?.answerId === answer.id && path.find((row, index) => row.id === came.messageId && supports(row, index, came.text));
+      const prior = came?.answerId === answer.id && path.findLast((row, index) => row.id === came.messageId && supports(row, index, came.text));
       // the first report stands, but the person's own words beat a bot's
       if (source && (!prior || (prior.role === "bot" && source.role === "user"))) return {
         text, messageId: source.id, answerId: answer.id, at: Math.max(Date.now(), (came?.at ?? 0) + 1),
@@ -158,12 +179,12 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
       };
     };
     if (request.came) {
-      const matching = here.filter(([message, state]) => (state.state === "answered" || state.state === "waiting") && message.card!.subtitle.trim() === question);
+      const matching = mine.filter(([message, state]) => (state.state === "answered" || state.state === "waiting") && message.card!.subtitle.trim() === question);
       const [match] = matching;
       if (matching.length === 1 && match?.[1].state === "answered") {
         const [message, state] = match;
-        const by = state.by ?? path.find((row) => row.id === message.card!.answeredBy)
-          ?? path.find((row) => row.answersCard === message.id && answersQuestion(row) && row.text === state.reply);
+        const by = state.by ?? (message.card!.answeredBy ? path.findLast(row => row.id === message.card!.answeredBy) : undefined)
+          ?? pathRows(path, linkedReply).find(row => row.answersCard === message.id && answersQuestion(row) && row.text === state.reply);
         const came = reported(message, by);
         if (came) deps.patchMessage(request.fromThreadId, message.id, { card: { ...message.card!, came } });
         if (deps.cancelHeld(from.id, request.fromThreadId, question)) return { status: 200, body: { closed: true } };
@@ -172,26 +193,26 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     }
     const others = deps.otherChatCards ? deps.otherChatCards(from.id, request.fromThreadId) : [];
     const elsewhere = (others ?? []).map(({ card, threadId }) => [card, { state: "waiting" }, threadId] as const);
-    const mine = here.filter(([message]) => loose(message.card!.subtitle) === asked);
     const theirs = elsewhere.filter(([message]) => loose(message.card!.subtitle) === asked);
     // one close answers one question: this chat's own comes first
     const away = !mine.some(([, state]) => state.state === "waiting") && (!others || theirs.length > 0);
     if (away && deps.cancelHeld(from.id, request.fromThreadId, question)) return { status: 200, body: { closed: true } };
     if (!others && away) return { status: 409, body: { error: "your other chats are still being read after the update, so that question may be open in one of them: try again in a few minutes" } };
     const words = request.answer ?? "";
-    const answer = (rows: readonly Message[], card: Message, threadId: string) => chatAnswer(rows, card, words, threadId, request.fromThreadId, deps.otherWriter);
-    const answers = (rows: readonly Message[], cards: typeof here) => cards.some(([message, , threadId]) => "by" in answer(rows, message, threadId));
-    let lines = path;
+    type Allowed = (row: Message) => boolean;
+    const answer = (card: Message, threadId: string, allow?: Allowed) => chatAnswer(path, card, words, threadId, request.fromThreadId, deps.otherWriter, allow);
+    const answers = (cards: typeof mine, allow: Allowed) => cards.some(([message, , threadId]) => "by" in answer(message, threadId, allow));
+    let allowed: Allowed | undefined;
     if (away) {
       const typed = ([, state]: readonly [Message, AskState<Message>, ...unknown[]]) => (state.state === "answered" && state.by ? [state.by.id] : []);
       const used = (entry: Parameters<typeof typed>[0]) => [...typed(entry), entry[0].card!.answeredBy];
       const own = new Set(mine.flatMap(used));
-      const byBot = new Set(here.map(([message]) => message));
+      const states = [...askStates(rows)];
       // a line that answered a question here settles none elsewhere, unless this bot closed that one on other words of it
-      const spent = new Set([...own, ...states.flatMap((entry) => (byBot.has(entry[0]) ? typed : used)(entry))]);
-      const closed = new Set(here.map(([message]) => message.card!.answeredBy));
-      lines = path.filter((row) => !spent.has(row.id) && !(closed.has(row.id) && loose(typedWords(row)) === loose(spoken(words))));
-      if (mine.length && answers(path.filter((row) => own.has(row.id)), mine) && !answers(lines, theirs)) return { status: 200, body: { closed: false, settled: "answered" } };
+      const spent = new Set([...own, ...states.flatMap((entry) => (byBot(entry[0]) ? typed : used)(entry))]);
+      const closed = new Set(states.filter(([row]) => byBot(row)).map(([row]) => row.card!.answeredBy));
+      allowed = row => !spent.has(row.id) && !(closed.has(row.id) && loose(typedWords(row)) === loose(spoken(words)));
+      if (answers(mine, row => own.has(row.id)) && !answers(theirs, allowed)) return { status: 200, body: { closed: false, settled: "answered" } };
     }
     const matches = away ? theirs : mine;
     // an exact title picks its own card; a loose one that fits two different questions picks neither
@@ -214,7 +235,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
         continue;
       }
       // a card closed with no message to file loses its answer at the next restart
-      const source = answer(lines, message, threadId);
+      const source = answer(message, threadId, allowed);
       if ("error" in source) return { status: 400, body: { error: source.error } };
       closing.push([message, source.by, threadId]);
     }
@@ -253,7 +274,8 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
   // a Forum-held card asked again posts once
   if (!notice) deps.cancelHeld(from.id, threadId, question, true);
   let posted: Message | undefined;
-  deps.whenSettled(from.id, threadId, () => {
+  deps.whenSettled(from.id, threadId, (askedAt) => {
+    if (askedAt !== undefined) message.card!.askedAt = askedAt;
     // a bot deleted or removed from the room while its card waited has nobody to ask for
     if (!deps.conversation(from.id, threadId)) return;
     const replyId = deps.turnText?.(from.id, threadId);
@@ -282,19 +304,15 @@ const saysWhole = (words: string) => {
 };
 
 /** The one message from the person since `card` holding `words` as typed, or saying them outside a quotation when several hold them, else their newest: what a close:true answered. */
-function chatAnswer(path: readonly Message[], card: Message, words: string, cardThread: string, replyThread: string, otherWriter: AskUserDeps<Sender>["otherWriter"]): { by: Message } | { error: string } {
+function chatAnswer(path: readonly Message[], card: Message, words: string, cardThread: string, replyThread: string, otherWriter: AskUserDeps<Sender>["otherWriter"], allow = (_row: Message) => true): { by: Message } | { error: string } {
   const said = flat(spoken(words));
   const required = { error: "answer required: the person's exact words from the message that answered it" };
   if (!said) return required;
   const own = answerPrefix(card);
   const body = (text = "") => text.startsWith(own) ? text.slice(own.length) : text;
-  const at = path.indexOf(card);
+  const at = allow(card) ? pathPlaces(path, isAskUserCard).find(i => path[i] === card) ?? -1 : -1;
   const through = at < 0 && card.card?.directThrough;
-  const start = through ? path.findLastIndex(row => row.id === through) : at;
-  const replies = path.slice(start + 1).filter((row) => {
-    const text = row.text ?? "";
-    return answersQuestion(row) && (!row.answersCard || row.answersCard === card.id) && (!text.startsWith("Re: “") || text.startsWith(own));
-  });
+  const start = through ? path.findLastIndex(row => row.id === through && allow(row)) : at;
   const says = at < 0 ? saysWhole(said) : (text: string) => text.includes(said);
   const received = at < 0 ? rowCursor(cardThread, card.id) : undefined;
   const afterQuestion = (row: Message) => {
@@ -306,12 +324,21 @@ function chatAnswer(path: readonly Message[], card: Message, words: string, card
     // The asking PC knew the chat through start. Older cards and queued words have only the action time.
     return (start >= 0 && row.actedAt === undefined) || (row.actedAt ?? row.at) > card.at;
   };
-  const holding = replies.filter((row) => says(flat(at < 0 ? body(typedWords(row)) : spoken(cardAnswer(card, row).answer))) && afterQuestion(row));
-  const saying = holding.length > 1 ? holding.filter((row) => says(flat(body(row.text).split("\n").filter((line) => !QUOTED.test(line)).join("\n")))) : holding;
+  let newest: Message | undefined, holding: Message | undefined;
+  for (const i of placesBack(path, asksOrAnswers)) {
+    if (i <= start) break;
+    const row = path[i]!;
+    const text = row.text ?? "";
+    if (!answersQuestion(row) || (row.answersCard && row.answersCard !== card.id) || (text.startsWith("Re: “") && !text.startsWith(own)) || !allow(row)) continue;
+    newest ??= row;
+    if (!says(flat(at < 0 ? body(typedWords(row)) : spoken(cardAnswer(card, row).answer))) || !afterQuestion(row)) continue;
+    holding ??= row;
+    if (says(flat(body(text).split("\n").filter(line => !QUOTED.test(line)).join("\n")))) return { by: row };
+  }
   // here the newest line stands beside the card, but in another chat it may be about anything
-  if (at < 0 && !holding.length) return required;
+  if (at < 0 && !holding) return required;
   // a near-miss retype still closes on the person's own message
-  const by = (saying.length ? saying : holding.length ? holding : replies).at(-1);
+  const by = holding ?? newest;
   return by ? { by } : { error: "no message from the person since this question" };
 }
 
@@ -464,8 +491,9 @@ export function watchSkippedQuestions(
     if (store.importingSync) return;
     if (change.type === "message" && !change.imported && isAskUserCard(change.message)) {
       const open = store.openCards(change.threadId, change.message.parentId);
-      const path = open ? [] : store.activePath(change.threadId);
-      const card = (open ? open.at(-1) : skippedQuestion(path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path, change.message))?.card;
+      const path = open ? [] : questionRows(store.activePath(change.threadId));
+      if (path.at(-1)?.id === change.message.id) path.pop();
+      const card = (open ? open.at(-1) : skippedQuestion(path, change.message))?.card;
       if (card) update(change.threadId, (book) => addQuestionAsk(book, card.subtitle, card.options ?? [], now()));
     } else if (change.type === "message" && !change.imported && isSentByPerson(change.message)) {
       // a typed answer leaves no patch; only a thread with a filed question pays for the walk
@@ -477,8 +505,9 @@ export function watchSkippedQuestions(
           const closed = store.openCards(change.threadId, change.message.parentId)?.find((card) => !left.includes(card.id));
           return closed ? answered(book, answerQuestionAsk(asks, closed.card!.subtitle, closed.at, now())) : null;
         }
-        const path = store.activePath(change.threadId);
-        for (const [card, state] of askStates(path.at(-1)?.id === change.message.id ? path : [...path, change.message])) {
+        const path = questionRows(store.activePath(change.threadId));
+        if (path.at(-1)?.id !== change.message.id) path.push(change.message);
+        for (const [card, state] of askStates(path)) {
           if (state.state === "answered" && state.by?.id === change.message.id) return answered(book, answerQuestionAsk(asks, card.card!.subtitle, card.at, now()));
         }
         return null;

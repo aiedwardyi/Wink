@@ -2,9 +2,8 @@
 // by name; from two characters on it also asks the server for messages
 // across every bot task and room, and a click lands on the message — right
 // bot, right task, right branch — rather than just opening the chat.
-import { useEffect, useState } from "react";
 import { GitBranch, Wrench } from "lucide-react";
-import { api, useStoreDispatch, useStoreRead, useStoreSelect } from "@/state/store";
+import { useStoreDispatch, useStoreRead, useStoreSelect } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { dayOrTime } from "./DaySeparator";
 import { cn } from "@/lib/cn";
@@ -13,8 +12,7 @@ import { highlightParts } from "@/lib/chat-find";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { useI18n } from "@/lib/i18n";
 import { listedSearchHits } from "@/lib/sidebar-order";
-import { serverWords } from "@/lib/server-error-text";
-import { useAskAgainTurn } from "@/lib/use-when-back";
+import { useMessageSearch } from "@/lib/use-message-search";
 import { ErrorDetails } from "./ErrorDetails";
 
 export const MIN_QUERY = 2;
@@ -23,31 +21,12 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
   const { t, locale } = useI18n();
   const dispatch = useStoreDispatch();
   const readStore = useStoreRead();
-  const [found, setFound] = useState<{ query: string; hits: SearchHit[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const state = useStoreSelect((store) => (found ? store : null));
   const q = query.trim();
-  const [turn, asking] = useAskAgainTurn();
-
-  useEffect(() => {
-    setFound(null);
-    setError(null);
-    if (q.length < MIN_QUERY) return;
-    const settled = asking();
-    let alive = true;
-    const request = new AbortController();
-    api(`/api/search?q=${encodeURIComponent(q)}&limit=40`, { signal: request.signal })
-      .then((r: { hits: SearchHit[] }) => alive && setFound({ query: q, hits: r.hits }))
-      .catch((e: unknown) => { if (alive) { setError(serverWords(e)); settled(); } });
-    return () => {
-      alive = false;
-      request.abort();
-    };
-  }, [q, turn, asking]);
+  const state = useStoreSelect((store) => (q.length >= MIN_QUERY ? store : null));
+  const { hits, error } = useMessageSearch(q.length >= MIN_QUERY ? q : "", 40);
 
   if (q.length < MIN_QUERY) return null;
 
-  const hits = found?.query === q ? found.hits : null;
   const shown = hits && state && listedSearchHits(hits, state.groups);
 
   const land = async (hit: SearchHit) => {

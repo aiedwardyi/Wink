@@ -589,6 +589,50 @@
       "kind": "independent"
     },
     {
+      "model": "grok-5",
+      "effort": "low",
+      "value": 47.7188989529773,
+      "cost_per_task": 0.47171059107160873,
+      "cost_benchmark": "aa-intelligence-index",
+      "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "retrieved_at": "2026-12-31T22:25:45.332Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "medium",
+      "value": 56.7695362644906,
+      "cost_per_task": 1.7594493119819554,
+      "cost_benchmark": "aa-intelligence-index",
+      "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "retrieved_at": "2026-12-31T22:25:45.332Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "high",
+      "value": 59.7771491570772,
+      "cost_per_task": 2.979147184772377,
+      "cost_benchmark": "aa-intelligence-index",
+      "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "retrieved_at": "2026-12-31T22:25:45.332Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "max",
+      "value": 59.6375163284732,
+      "cost_per_task": 6.96549590062412,
+      "cost_benchmark": "aa-intelligence-index",
+      "cost_source": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "source_url": "https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index",
+      "retrieved_at": "2026-12-31T22:25:45.332Z",
+      "kind": "independent"
+    },
+    {
       "model": "muse-ember-1.1",
       "effort": "high",
       "value": 33.7883294287895,

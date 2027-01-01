@@ -4,6 +4,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { holdVideoKeys } from "@/lib/video-keys";
+import { MediaFailure } from "./MediaFailure";
 
 function canFullscreenWrapper(): boolean {
   return (
@@ -15,7 +16,12 @@ function canFullscreenWrapper(): boolean {
 
 const VIDEO = "max-h-96 max-w-full rounded-lg border border-hairline/30";
 
-export function PhoneVideo({ src }: { src: string }) {
+export function PhoneVideo({ src, name }: { src: string; name: string }) {
+  const [failed, setFailed] = useState<string>();
+  return failed === src ? <MediaFailure name={name} src={src} /> : <Player src={src} onError={() => setFailed(src)} />;
+}
+
+function Player({ src, onError }: { src: string; onError: () => void }) {
   const { t } = useI18n();
   const wrapper = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -52,6 +58,7 @@ export function PhoneVideo({ src }: { src: string }) {
     <video
       ref={video}
       src={src}
+      onError={onError}
       controls
       controlsList={available ? "nofullscreen" : undefined}
       preload="metadata"

@@ -265,8 +265,8 @@ describe("the rows a turn's start reads of a long chat", () => {
     const files = [server, join(server, "../shared")].flatMap((dir) => readdirSync(dir).filter((name) => /(?<!\.test)\.ts$/.test(name)).map((name) => join(dir, name)));
     const kinds = files.flatMap((file) => [...readFileSync(file, "utf8").matchAll(/(?:const (\w+) = |^)rowKind\((\w*)/gm)].map(([, name, of]) => name ?? of));
     expect(kinds.sort(), "a new kind of row: when a turn's start looks for it above the newest summary, savePromptRows keeps it and made-up-chats.ts makes it").toEqual([
-      "asksOrAnswers", "hasSendId", "isAskUserCard", "isCompactionRow", "isContextNote", "isNoteRow", "isOptionsRow", "isQuestionCard", "isQuickRow", "isReacted", "isRoomEcho", "isRoutineRow", "isSettledTool",
-      "isSummaryRow", "isTaskReply", "isTurnRow", "isTypedRow", "mayKeep", "namesCard", "namesFiles", "namesRow", "outside", "repoNote", "strays", "workerEvent", "wroteFiles",
+      "asksOrAnswers", "delegated", "hasSendId", "isAskUserCard", "isCompactionRow", "isContextNote", "isNoteRow", "isOptionsRow", "isQuestionCard", "isQuickRow", "isReacted", "isRoomEcho", "isRoutineRow", "isSettledTool",
+      "isSummaryRow", "isTaskReply", "isTurnRow", "isTypedRow", "linkedReply", "mayKeep", "namesCard", "namesFiles", "namesRow", "outside", "passesAlarm", "repoNote", "strays", "workerEvent", "wroteFiles",
     ]);
   });
 });

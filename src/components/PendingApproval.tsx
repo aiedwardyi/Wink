@@ -1,23 +1,11 @@
-// Pending approval, ported from the upstream pattern: an approval does
-// not sit in the transcript waiting to be noticed — it takes over the
-// composer. The prompt is disabled, a strip above it says exactly what
-// is being asked, and the send row is replaced by the decisions.
-//
-// Faithful details worth keeping: one at a time with an "n of N" counter,
-// the detail printed raw in a monospace block that is NEVER truncated
-// (it scrolls instead), and the buttons ordered least-destructive-last so
-// the primary action sits under your thumb.
 import { memo } from "react";
 import { useStoreDispatch, type Bot, type Message } from "@/state/store";
 import { ApprovalDetail } from "./ApprovalDetail";
+import { visibleRequests, type OpenedChat } from "@/lib/open-question";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { t } from "@/lib/i18n";
-
-interface ApprovalLabels {
-  [tool: string]: string;
-}
 
 export interface Pending {
   message: Message;
@@ -35,18 +23,13 @@ export function isRoutineApproval(pending: Pending): boolean {
   return Boolean(pending.message.card?.routineRequest);
 }
 
-/** Open approvals on a thread, oldest first — answered/dismissed drop out. */
-export function pendingApprovals(messages: Message[]): Pending[] {
-  return messages
-    .filter((m) => m.kind === "options" && m.card?.requestId && m.card.tool && !m.card.answered && !m.card.dismissed)
-    .map((m) => ({
-      message: m,
-      requestId: m.card!.requestId!,
-      tool: m.card!.tool!,
-      allowKey: m.card!.allowKey,
-      detail: m.card!.subtitle,
-      held: m.card!.held,
-    }));
+export function pendingApprovals(messages: Message[], chat: OpenedChat = { messages }): Pending[] {
+  return visibleRequests(chat, messages).filter(row => row.card?.tool).map(pendingApproval);
+}
+
+export function pendingApproval(message: Message): Pending {
+  const { requestId, tool, allowKey, subtitle, held } = message.card!;
+  return { message, requestId: requestId!, tool: tool!, allowKey, detail: subtitle, held };
 }
 
 /** Routine cards can carry every instruction the user asked for (up to
@@ -72,7 +55,7 @@ function label(pending: Pending): string {
       ? t("approval.confirmRoutine")
       : t("approval.confirmRoutineChange");
   }
-  const nice: ApprovalLabels = {
+  const nice: Record<string, string> = {
     Bash: t("approval.commandRequested"),
     shell: t("approval.commandRequested"),
     Read: t("approval.fileReadRequested"),

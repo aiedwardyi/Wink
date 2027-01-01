@@ -20,6 +20,7 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 import { newEventId, newId } from "../contracts.ts";
+import { koreanTurn } from "../turn-context.ts";
 import { appendNative, finishNative } from "./native.ts";
 
 const DRIVER_KIND = "boxAgent";
@@ -199,7 +200,7 @@ export const BoxAgentDriver: ProviderDriver<BoxAgentConfig> = {
                 if (typeof result === "string" && result.trim() && result !== lastText) {
                   ingest(result);
                 }
-                if (!pendingText.trim() && !lastText.trim()) pendingText = "(finished)";
+                if (!pendingText.trim() && !lastText.trim() && !koreanTurn(turn.text)) pendingText = "(finished)";
                 flushAssistantText();
                 active.delete(threadId);
                 emit({ ...base(threadId, turnId), type: "turn.completed", ok: true, stopReason: null, cost: null });

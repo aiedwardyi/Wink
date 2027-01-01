@@ -2,7 +2,7 @@ import { MessagesSquare } from "lucide-react";
 
 import { FORUM_SELECTION, isForumSelection } from "@/lib/board";
 import { useI18n } from "@/lib/i18n";
-import { useStore, useStoreDispatch, useStoreRead } from "@/state/store";
+import { hasChat, useStore, useStoreDispatch, useStoreRead } from "@/state/store";
 
 /** The chat the Forum was opened from; the button pressed again goes back to it. */
 let openedFrom = "";
@@ -16,7 +16,8 @@ export function useToggleForum() {
     const open = isForumSelection(state.selectedId);
     // a press during the slide-out would flip the Forum back open
     if (!open && document.querySelector("[data-board-view][data-closing]")) return;
-    const id = open ? openedFrom || (state.bots.find((b) => !b.hidden)?.id ?? state.bots[0]?.id ?? "") : FORUM_SELECTION;
+    const id = !open ? FORUM_SELECTION : openedFrom && hasChat(state, openedFrom) ? openedFrom :
+      state.bots.find((b) => !b.hidden)?.id ?? state.groups[0]?.id ?? state.bots[0]?.id ?? "";
     openedFrom = open ? "" : state.selectedId;
     dispatch({ type: "select", id, reveal: true });
   };

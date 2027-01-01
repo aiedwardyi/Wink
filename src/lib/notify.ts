@@ -1,7 +1,7 @@
 // Desktop notifications, driven by the harness's {kind:"notify"} frames.
 // The server decides *whether* something is worth an interruption (it owns
 // the per-bot toggle); this only decides how to show it here.
-import { activeLocale, t } from "./i18n";
+import { activeLocale, t, translate } from "./i18n";
 import type { Notification } from "../../server/notify.ts";
 import { botNotifyIconPath, type BotAvatarProfileInput } from "../../shared/bot-avatar.ts";
 import { allNotificationsOn, roomAlertsOn } from "./room-alerts";
@@ -10,7 +10,7 @@ export type NotifyFrame = Notification & { openTerminal?: boolean; terminalSessi
 
 function notificationBody(frame: NotifyFrame) {
   if (frame.safetyRefusal) return t("chatNotice.safetyLine", { engine: frame.safetyRefusal });
-  if (frame.kind === "room" && activeLocale() === "ko" && frame.bodyKo) return frame.bodyKo;
+  if (activeLocale() === "ko" && frame.bodyKo) return frame.bodyKo;
   return frame.kind === "routine-failed" ? t("errors.unfinished", { bot: frame.botName }) : frame.body;
 }
 
@@ -61,21 +61,16 @@ export function buildTerminalNotification(
 ): NotifyFrame | null {
   if (bot.notifications === false) return null;
   const finished = reason === "exit";
-  const activity = reason === "activity";
+  const key = finished ? "notify.terminalDone" : reason === "activity" ? "notify.terminalActivity" : "notify.terminalAttention";
   const frame: NotifyFrame = {
     kind: finished ? "done" : "takeover",
     botId: bot.id,
     botName: bot.name,
     threadId: bot.threadId,
-    title: finished ? `${bot.name} terminal finished` : activity ? `${bot.name} terminal activity` : `${bot.name} terminal needs attention`,
-    body:
-      reason === "bell"
-        ? "The terminal is waiting for you."
-        : activity
-          ? "New terminal activity."
-        : reason === "error"
-          ? "The terminal reported an error."
-          : "The terminal process finished.",
+    title: translate("en", key, { name: bot.name }),
+    titleKo: translate("ko", key, { name: bot.name }),
+    body: reason === "bell" ? "The terminal is waiting for you." : terminalAttentionCopy(reason).tooltip,
+    bodyKo: terminalAttentionCopy(reason, "ko").tooltip,
     icon: botNotifyIconPath(bot),
     openTerminal: true,
   };
@@ -135,10 +130,11 @@ export function showNotification(
   const chat = frame.kind === "room" ? frame.botId : frame.threadId.startsWith("joined:") ? frame.threadId : group;
   const enabled = () => allNotificationsOn() && (!chat || roomAlertsOn().includes(chat)) && stillCurrent?.() !== false;
   if (!enabled()) return;
+  const title = activeLocale() === "ko" && frame.titleKo || frame.title;
   const native = typeof window !== "undefined" ? window.ogb?.showNotification : undefined;
   if (typeof native === "function") {
     const payload: Parameters<typeof native>[0] = {
-      title: frame.title,
+      title,
       body: notificationBody(frame),
       botId: frame.botId,
       threadId: frame.threadId,
@@ -176,7 +172,7 @@ export function showNotification(
       ...buildNotificationOptions({ id: frame.botId, icon: frame.icon }),
     };
     try {
-      new Notification(frame.title, options).onclick = open;
+      new Notification(title, options).onclick = open;
     } catch {
       // Android browsers only allow worker notifications; Web Push covers the phone.
     }

@@ -5,8 +5,8 @@ import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 
-/** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording; `shared` names the bots anyone who joins can use. A `link` stands alone. */
-export function RoomCode({ code, short, label, hint, link, shared = [] }: { code: string; short?: string; label?: string; hint?: string; link?: boolean; shared?: readonly string[] }) {
+/** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording; `shared` names the bots anyone who joins can use. A `link` stands alone. `onCopy` also hears a copy made by hand. */
+export function RoomCode({ code, short, label, hint, link, onCopy, shared = [] }: { code: string; short?: string; label?: string; hint?: string; link?: boolean; onCopy?: () => void; shared?: readonly string[] }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -15,6 +15,7 @@ export function RoomCode({ code, short, label, hint, link, shared = [] }: { code
     if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
   }, []);
   const copy = async () => {
+    onCopy?.();
     try {
       await navigator.clipboard.writeText(short ?? code);
       setCopyFailed(false);
@@ -27,7 +28,7 @@ export function RoomCode({ code, short, label, hint, link, shared = [] }: { code
   };
   return (
     <div className="flex flex-col gap-2">
-      <div data-team-room-code className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-inset px-3 py-2">
+      <div data-team-room-code onCopy={onCopy} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-inset px-3 py-2">
         {!link && <span className="shrink-0 text-[13px] font-medium text-ink">{label ?? t("teamRoom.inviteCode")}</span>}
         {short
           ? <span data-room-code-text className="flex-1 select-all text-right font-mono text-[15px] tracking-[0.2em] text-ink">{short}</span>

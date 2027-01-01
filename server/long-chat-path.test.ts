@@ -44,6 +44,20 @@ it("keeps a long chat's walked path when one of its lines is written over", () =
   expect(store.activePath(threadId).at(-1)).toBe(next);
 });
 
+it("switches between two last answers without reading every parent", () => {
+  const { threadId } = fresh().createBot({}, { seedMessages: false });
+  const rows = Array.from({ length: 1_000 }, (_, i): Message => ({ id: `m${i}`, at: i, role: "bot", kind: "text", text: "line", parentId: i ? `m${i - 1}` : null }));
+  applySyncedRows(threadId, [...rows, { ...rows[999]!, id: "other" }], "other");
+  const store = fresh();
+  store.activePath(threadId);
+  const count = countLinks(store.messagesFor(threadId));
+  for (const id of ["m999", "other"]) {
+    expect(store.setActiveLeaf(threadId, id)).toBe(id);
+    expect(store.activePath(threadId).at(-1)?.id).toBe(id);
+  }
+  expect(count.reads).toBeLessThan(20);
+});
+
 it("walks a chat merged from two PCs without an index of every line", () => {
   const { threadId } = fresh().createBot({}, { seedMessages: false });
   // each block's parents are stored after it

@@ -67,6 +67,8 @@ import { antigravityFileStore, antigravityHelperHome, antigravityIdentity, asser
 import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigravity-prompt.ts";
 import { removeWorkspaceDir } from "../workspace.ts";
 import { QUIET_TOOL } from "../quiet-turn.ts";
+import { koreanTurn } from "../turn-context.ts";
+import { ko } from "../../src/lib/i18n-catalog.ts";
 import { unrestated } from "../turn-reply.ts";
 import { voiceTurn } from "../voice-answer.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiFreeTierQuota, geminiKeyRuns, geminiModelsMatch } from "../gemini-key-mode.ts";
@@ -1695,7 +1697,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               if (busyReason && busyResumes > 0) emit({ ...base(threadId, turnId), type: "runtime.error", message: AGY_STILL_BUSY });
             }
             if (kind !== "safety" && !realResponse && !agyResultError && !cleanQuiet) {
-              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: AGY_STOPPED_NOTE });
+              const text = koreanTurn(turn.text) ? ko["errors.engine"] : AGY_STOPPED_NOTE;
+              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
             }
             settle(
               kind !== "safety" && ((payload.status === "SUCCESS" && realResponse) || recoveredTransient || cleanQuiet),

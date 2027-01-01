@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 
+import { cn } from "@/lib/cn";
 import { isImeKey } from "@/lib/composer-enter";
 import { findHitIndex, findStops, setFindCurrent, stepFind, watchChatFindHighlight, type FindStop } from "@/lib/chat-find";
 import { landOnSearchHit, restoreChatChrome } from "@/lib/focus-message";
@@ -42,7 +43,7 @@ export function ChatFindBar({
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [more, setMore] = useState(false);
   const [index, setIndex] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState<"searching" | "failed" | null>(null);
   const [turn, asking] = useAskAgainTurn();
   const stops = useMemo(() => findStops(hits), [hits]);
 
@@ -67,13 +68,13 @@ export function ChatFindBar({
     setFindCurrent(null);
     setHits([]);
     setMore(false);
+    setIndex(0);
     if (!trimmed) {
       hitsQueryRef.current = "";
-      setIndex(0);
-      setLoading(false);
+      setStatus(null);
       return;
     }
-    setLoading(true);
+    setStatus("searching");
     const timer = window.setTimeout(() => {
       const settled = asking();
       void api(searchPath(trimmed, undefined, FIRST))
@@ -101,17 +102,15 @@ export function ChatFindBar({
           setHits(found);
           trackFeatureOnce("find.use");
           setMore(more);
+          setStatus(null);
         })
         .catch((error) => {
           if (request !== requestRef.current) return;
+          setMore(pagingRef.current);
           pagingRef.current = false;
-          setHits([]);
-          setMore(false);
+          setStatus("failed");
           dispatch({ type: "error", message: error instanceof Error ? error.message : "Search failed" });
           settled();
-        })
-        .finally(() => {
-          if (request === requestRef.current) setLoading(false);
         });
     }, 180);
     return () => {
@@ -185,7 +184,7 @@ export function ChatFindBar({
   const total = more ? `${stops.length}+` : stops.length;
   return (
     <div data-chat-find className="w-full px-5 pb-2">
-      <div className="flex items-center gap-1.5 rounded-xl border border-hairline/50 bg-panel px-2 py-1.5 shadow-sm">
+      <div className="flex items-center gap-1.5 rounded-xl border border-hairline/50 bg-panel px-2 py-1.5 shadow-sm max-[330px]:flex-wrap">
         <Search size={15} className="shrink-0 text-ink-secondary" />
         <input
           ref={inputRef}
@@ -202,10 +201,11 @@ export function ChatFindBar({
           }}
           placeholder={t("find.placeholder")}
           aria-label={t("find.placeholder")}
-          className="min-w-0 flex-1 bg-transparent px-1 text-[13px] text-ink outline-none placeholder:text-ink-secondary/70"
+          className="min-w-0 flex-1 bg-transparent px-1 text-[13px] text-ink outline-none placeholder:text-ink-secondary max-[330px]:basis-[calc(100%-21px)]"
         />
-        <span className="min-w-[58px] text-right text-[11.5px] tabular-nums text-ink-secondary">
-          {loading ? t("find.searching") : query.trim() ? (stops.length ? t("find.of", { current: index + 1, total }) : t("find.noResults")) : ""}
+        <span className={cn("ml-auto text-right text-[11.5px] tabular-nums text-ink-secondary", query && "min-w-[58px]")}>
+          {status === "searching" ? t("find.searching") : stops.length ? t("find.of", { current: index + 1, total })
+            : status === "failed" ? t("search.error") : query.trim() ? t("find.noResults") : ""}
         </span>
         <button
           type="button"

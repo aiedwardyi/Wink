@@ -15,7 +15,7 @@ export type Verdict = {
 const MARKED = /^\*\*([^*\r\n]{1,100})\*\*[ \t]*\r?\n\s*([^\r\n]+)/;
 // Engines sometimes forget the marks, or put the reason on the same line.
 const PLAIN = /^(?:\*\*)?([^*\r\n]{1,100}?)(?:\*\*[\s:,–—-]+|[ \t]*\r?\n\s*)([^\r\n]+)/;
-const NO_PICK = /^(?:no clear pick|뚜렷한 선택 없음)$/;
+const NO_PICK = /^(?:no clear pick|abstain|(?:뚜렷한 )?선택이? 없음|없음|기권|모르겠어요)$/;
 const YES_NO = new Map([["네", "yes"], ["예", "yes"], ["아니오", "no"], ["아니요", "no"], ["yes", "yes"], ["no", "no"]]);
 
 // "a few" is not "few", and an A inside a line is a name
@@ -107,10 +107,13 @@ export function readVote(texts: string[], question: string): CouncilVote {
   const unmarked = choice(texts, PLAIN);
   const plain = unmarked && (YES_NO.has(plainCase(unmarked.decision)) || inQuestion(asked, unmarked.pick)) ? unmarked : undefined;
   const marked = choice(texts, MARKED);
-  const opening = marked && !(plain && plain.at > marked.at) ? marked : plain;
+  const label = /^(\*\*)?([^*\r\n]{1,100})\1$/.exec(texts.at(-1)?.trim() ?? "")?.[2]?.trim() ?? "";
+  const key = answerKey(label);
+  const short = key && inQuestion(asked, key) ? { at: texts.length - 1, pick: key, decision: label, reason: "", more: "" } : undefined;
+  const opening = marked && !(plain && plain.at > marked.at) ? marked : plain ?? short;
   const parts = texts.slice(opening?.at ?? 0).join("\n").split(FINAL);
   const found = parts.length > 1 ? finalChoice(parts.at(-1)!) : opening;
-  if (!found || NO_PICK.test(found.pick) || redactSecretsInText(found.decision) !== found.decision) return {};
+  if (!found || (NO_PICK.test(found.pick) && !inQuestion(asked, found.pick)) || redactSecretsInText(found.decision) !== found.decision) return {};
   const { pick, decision } = found;
   const reason = summarize(found.reason, 200);
   const hangs = hangsOn(pick) ? undefined : condition(found);

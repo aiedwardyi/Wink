@@ -125,23 +125,15 @@ export function useSidebarRooms() {
   return { state: { ...state, ...merged }, rooms: groups, dispatch: patch, moveToSection, flushBotPatches };
 }
 
-function useReselect(onReselect?: () => void) {
-  const latest = useRef(onReselect);
-  useLayoutEffect(() => { latest.current = onReselect; }, [onReselect]);
-  return useCallback(() => latest.current?.(), []);
-}
-
 export const SidebarBotListItem = memo(function SidebarBotListItem({ id, ...props }: { id: string } & Omit<ComponentProps<typeof BotListItem>, "bot">) {
-  const reselect = useReselect(props.onReselect);
   const bot = useStoreSelect((state) => state.bots.find((each) => each.id === id));
-  return bot ? <BotListItem {...props} onReselect={reselect} bot={bot} /> : null;
+  return bot ? <BotListItem {...props} bot={bot} /> : null;
 });
 
 export const SidebarGroupListItem = memo(function SidebarGroupListItem({ id, joinedGroup, ...props }: { id: string; joinedGroup?: Group } & Omit<ComponentProps<typeof GroupListItem>, "group">) {
-  const reselect = useReselect(props.onReselect);
   const roomId = joinedRoomIdOf(id);
   const room = useLoadedJoinedRooms().find((each) => each.roomId === roomId);
   const group = useStoreSelect((state) => state.groups.find((each) => each.id === id));
-  if (roomId === null) return group ? <GroupListItem {...props} onReselect={reselect} group={group} /> : null;
-  return joinedGroup ? <GroupListItem {...props} onReselect={reselect} group={joinedGroup} joined picture={roomPictureUrl(joinedRoomBase(roomId), room?.state?.picture)} preview={joinedGroup.bulletin} unread={room?.unread ?? 0} at={room?.lastEntry?.at} /> : null;
+  if (roomId === null) return group ? <GroupListItem {...props} group={group} /> : null;
+  return joinedGroup ? <GroupListItem {...props} group={joinedGroup} joined picture={roomPictureUrl(joinedRoomBase(roomId), room?.state?.picture)} preview={joinedGroup.bulletin} unread={room?.unread ?? 0} at={room?.lastEntry?.at} /> : null;
 });

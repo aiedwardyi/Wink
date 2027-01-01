@@ -137,11 +137,21 @@ export async function verifiedRemoval(git, operation, norm, absent) {
     await directRef(git, repo, savedBy) === tip;
 }
 
-const PRIVATE = /^(?:\.git|\.env(?:\..*)?|\.npmrc|\.pypirc|\.ssh|\.aws|credentials.*|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:db|sqlite3?|db3|mdb)(?:-.*)?|.*\.(?:pem|key|pfx|p12|kdbx|sql|local)(?:\..*)?)$/i;
+const PRIVATE = /^(?:\.git|\.env(?:\..*)?|\.npmrc|\.pypirc|\.ssh|\.aws|(?:credentials|secrets?)\.json|.*\.(?:db|sqlite3?|db3|mdb)(?:-(?:wal|shm|journal))?)$/i;
+// Packages ship files with these names too; one that came in later is somebody's.
+const SHIPPED = /^(?:credentials.*|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:pem|key|pfx|p12|kdbx|sql|local)(?:\..*)?)$/i;
 // Compilers and bundlers write these from source.
 const COMPILED = /\.(?:[cm]?js|css|map|wasm|pyc|tsbuildinfo|d\.ts)$/i;
-// What a package manager writes in node_modules beside the packages.
-const INSTALLED = /^(?:\.bin\/[^/]+|\.package-lock\.json|\.modules\.yaml|\.yarn-integrity|\.yarn-state\.yml|\.pnpm\/lock\.yaml|\.pnpm-workspace-state(?:-v\d+)?\.json)$/;
+// What package managers, bundlers and test runs write beside those, each under its own name: any other name may be somebody's.
+const WRITTEN = new RegExp(`(?:^|/)(?:${[
+  String.raw`node_modules/(?:\.bin/[^/]+|\.package-lock\.json|\.modules\.yaml|\.yarn-integrity|\.yarn-state\.yml|\.pnpm/lock\.yaml|\.pnpm-workspace-state(?:-v\d+)?\.json)`,
+  String.raw`\.vite/(?:deps[\w-]*/(?:_metadata|package)|vitest/(?:[0-9a-f]{40}/)?results)\.json|(?:dist(?:-[\w-]+)?|build)/(?:[\w-]+/)?(?:\.vite/)?(?:asset-|ssr-)?manifest\.json`,
+  String.raw`\.next/(?:BUILD_ID|trace(?:-build)?|turbopack|(?:package|[\w-]+-manifest|export-marker|required-server-files|next(?:-minimal)?-server\.js\.nft|diagnostics/[\w-]+)\.json|types/.+\.ts)`,
+  String.raw`\.next/(?:cache/(?:\.\w+info|fetch-cache/[0-9a-f]{64}|webpack/.+\.pack(?:\.gz)?(?:\.old)?)|static/media/[^/]+\.[\w~-]{12,}\.\w+)`,
+  String.raw`\.next/server/(?:(?:app|pages)/.+\.(?:html|json|rsc|meta|body)|(?:[\w-]+-manifest|prefetch-hints|.+\.nft)\.json)`,
+  String.raw`coverage/(?:lcov\.info|clover\.xml|coverage-(?:final|summary)\.json|(?:.+/)?(?:(?:index|[^/]+\.[cm]?[jt]sx?)\.html|(?:favicon|sort-arrow-sprite)\.png))`,
+  String.raw`\.pytest_cache/(?:CACHEDIR\.TAG|README\.md|\.gitignore|v/cache/(?:lastfailed|nodeids|stepwise))`,
+].join("|")})$`);
 
 // A copy into build output keeps its bytes, so only a file git holds byte for byte is one.
 async function blob(file, size, algorithm) {
@@ -160,8 +170,14 @@ const withoutLinks = async (page) => (await fsp.readFile(page, "latin1")).split(
   return left === line || left.trim() ? [left] : [];
 }).join("\n");
 
+// Ignored output a build makes again; any other ignored file may be the only copy of user data.
+const REBUILT_RE = /^(?:node_modules|dist(?:-[\w-]+)?|build|coverage|\.next|\.nuxt|\.vite|\.turbo|\.cache|\.parcel-cache|test-results|playwright-report|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|next-env\.d\.ts|.*\.tsbuildinfo)$/;
+
 /** Tells whether an ignored file may be the only copy: no folder name says what is in it, so every file answers for itself. */
-export function ignoredFile(git, target, index, absent) {
+export function ignoredFile(git, target, index, absent, canonical) {
+  const sources = new Set();
+  for (const file of index.listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(canonical(file.slice(0, at)));
+  const rebuilt = (file) => REBUILT_RE.test(path.posix.basename(file)) && !sources.has(canonical(file.replace(/\/$/, "")));
   const built = async (file, name) => {
     const pages = /\.html$/i.test(name) ? index.listed.filter((page) => path.posix.basename(page) === name) : [];
     if (!pages.length) return false;
@@ -182,23 +198,26 @@ export function ignoredFile(git, target, index, absent) {
   };
   const installed = async (file, parts) => {
     const at = parts.lastIndexOf("node_modules");
-    if (at < 0) return false;
-    if (INSTALLED.test(parts.slice(at + 1).join("/"))) return true;
-    const depth = at + (parts[at + 1].startsWith("@") ? 3 : 2);
-    if (parts[at + 1].startsWith(".") || parts.length <= depth) return false;
+    if (at < 0) return NaN;
+    const depth = at + (parts[at + 1]?.startsWith("@") ? 3 : 2);
+    if (parts.length <= depth || parts[at + 1].startsWith(".")) return NaN;
     const root = path.join(file, ...parts.slice(depth).map(() => ".."));
-    if (!packages.has(root)) packages.set(root, !await absent(path.join(root, "package.json")));
+    const manifest = path.join(root, "package.json");
+    if (!packages.has(root)) packages.set(root, await absent(manifest) ? NaN : (await fsp.lstat(manifest)).birthtimeMs);
     return packages.get(root);
   };
-  return async (file, relative, stat) => {
+  const onlyCopy = async (file, relative, stat) => {
     const name = path.basename(relative);
-    if (PRIVATE.test(name)) return true;
+    const parts = relative.split(path.sep);
+    const came = await installed(file, parts);
+    if (PRIVATE.test(name) || SHIPPED.test(name) && !(stat.birthtimeMs - came < 600_000)) return true;
     if (stat.isDirectory() || stat.isSymbolicLink()) return false;
     if (!stat.isFile()) return true;
-    if (COMPILED.test(name) || await built(file, name) || await installed(file, relative.split(path.sep))) return false;
+    if (came >= 0 || COMPILED.test(name) || WRITTEN.test(parts.join("/")) || await built(file, name)) return false;
     const same = (await (sizes ??= tracked())).get(stat.size);
     return !same || !same.has(await blob(file, stat.size, [...same][0].length === 64 ? "sha256" : "sha1"));
   };
+  return { sources, rebuilt, onlyCopy };
 }
 
 export const ignoredFiles = (git, target) => git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"]);

@@ -1,8 +1,9 @@
 import { isAskUserCard } from "@/lib/open-question";
 import type { LocaleId } from "@/lib/i18n";
-import { rowsSince, type StartFlow, type StartSign } from "@/lib/start-flow";
+import { phoneOrdered, rowsSince, type StartFlow, type StartSign } from "@/lib/start-flow";
 import type { Bot, Message } from "@/state/store";
-import { asksNames, isAppMakerSend, isFetchLine } from "../../shared/app-maker";
+import { asksNames, isAppMakerSend, isFetchLine, madePages } from "../../shared/app-maker";
+import { chatOptionChoices } from "../../shared/chat-options";
 import { wasTyped } from "../../shared/live-call";
 import { isOpenRequest } from "../../shared/open-question";
 import { duoPlayer } from "../../shared/start-cards";
@@ -44,7 +45,7 @@ export type Sign = keyof typeof SIGNS;
 
 /** 이 or 은 after a last consonant, 가 or 는 after a vowel; Latin names go by how they are read. */
 export function withParticle(name: string, closed: "이" | "은", open: "가" | "는") {
-  const last = name.trim().at(-1) ?? "";
+  const last = name.trim().normalize("NFC").at(-1) ?? "";
   const code = last.charCodeAt(0) - 0xac00;
   return name + ((code >= 0 && code < 11172 ? code % 28 > 0 : /[lmn136780]/i.test(last)) ? closed : open);
 }
@@ -72,6 +73,7 @@ export type StartScene = {
 
 export const modelOf = ({ modelSelection, modelTaken: { instanceId, model } = modelSelection }: Pick<Bot, "modelSelection" | "modelTaken">) => `${instanceId} ${model}`;
 
+export const IDEAS_ONLY = "app-maker-ideas-";
 const isStart = (row: Message) => isAppMakerSend(row) || isFetchLine(row);
 /** Lines the person wrote themselves since the last start: no tap on an answer, not the start's own words. */
 export function ownLines(rows: readonly Message[], flow: StartFlow) {
@@ -99,10 +101,20 @@ export function saidMore(since: readonly Message[]) {
 const SIGN_IN: Partial<Record<StartSign, Sign>> = { ai: "y_dial", allow: "y_allow", browser: "y_browser", atPc: "y_pc", install: "y_install", installing: "n_install" };
 const TOLD: Partial<Record<StartSign, Sign>> = { scan: "y_scan", expired: "y_new", phoneIn: "n_phone", send: "y_send", stopped: "y_again" };
 
+/** The line that is told: what the phone orders takes over from the code that brought it. */
+export const toldLine = (flow: StartFlow, rows: readonly Message[], handheld: boolean) => !handheld && phoneOrdered(flow, rows) ? "build" : flow.line;
+
+function asksForAnswer(text: string) {
+  const question = text.trimEnd().replace(/(?:\([^()\n]+\)|(?:just|please) (?:say|reply|answer)\b[^?!.\n]+[.!]?)$/i, "");
+  return /(?:[?？]|까요)[\s*_"'”’」』\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]*$/u.test(question) ||
+    Boolean(chatOptionChoices(text.replaceAll("？", "?")));
+}
+
 /** What really happens now, or what the person can do now. */
 export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, linked, turned }: StartScene): Sign {
-  const { line, sign } = flow;
+  const { sign } = flow;
   const since = rowsSince(rows, flow.after);
+  const line = toldLine(flow, rows, handheld);
   const answers = since.filter((row) => row.role === "user" && row.answersCard);
   const last = lastWord(since);
   const fetches = handheld && line === "phone";
@@ -117,7 +129,7 @@ export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, lin
   const asked = requests.at(-1) ?? last;
   if (asked && asked.kind !== "text" && !failed(asked) && !asked.card?.answered && !asked.card?.dismissed && !answers.some((row) => row.answersCard === asked.id)) {
     if (fetches) return "y_one";
-    return line === "build" && (requests.length ? asked.card?.options.length : isAskUserCard(asked) && !asksNames(asked.card)) ? "y_idea" : "y_ans";
+    return line === "build" && asked.card?.options?.length && (requests.length || isAskUserCard(asked) && !asksNames(asked.card)) ? "y_idea" : "y_ans";
   }
   if (busy) {
     if (line === "duo") return scoutBusy ? "n_play" : "n_fix";
@@ -128,15 +140,15 @@ export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, lin
     const given = answers.at(-1);
     const names = since.find((row) => row.id === given?.answersCard)?.card;
     if (given && !asksNames(names)) return "n_build";
-    return !given || given.text === names?.options[0] ? "n_names" : "n_think";
+    if (!given) return since.some((row) => row.sendId?.startsWith(IDEAS_ONLY)) ? "n_think" : "n_names";
+    return given.text === names?.options[0] ? "n_names" : "n_think";
   }
   if (last && failed(last)) return "y_again";
   if (last?.stopped || last && last.kind !== "text") return "y_say";
   if (friendIn) return "n_friend";
   if (last && !waits && !unseen) {
     if (line === "duo") return "y_play";
-    // Words alone have built nothing.
-    if (line === "build" && since.every((row) => row.kind === "text")) return "y_ans";
+    if (line === "build" && !madePages(since, "/").length) return asksForAnswer(last.text ?? "") ? "y_ans" : "y_say";
     return looks ? "y_more" : "y_next";
   }
   const told = sign && TOLD[sign];

@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { act, createElement, Fragment, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FolderEntry } from "../../shared/folders-pane";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import type { FolderEntry, FolderNews } from "../../shared/folders-pane";
 import { useFileDrop } from "@/lib/use-file-drop";
 import { folderRowDrop } from "@/lib/folder-row-drop";
 import * as i18n from "@/lib/i18n";
@@ -30,7 +31,19 @@ let root: Root;
 let pin: string | null;
 let posts: { route: string; body: unknown }[];
 
+class News {
+  static open: News[] = [];
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  constructor(readonly url: string) { News.open.push(this); }
+  close() { News.open = News.open.filter((stream) => stream !== this); }
+  static start = () => act(async () => { for (const stream of News.open) stream.onopen?.(); });
+  static tell = (news: FolderNews | null) => act(async () => { for (const stream of News.open) stream.onmessage?.({ data: JSON.stringify(news) }); });
+}
+
 beforeEach(() => {
+  News.open = [];
+  vi.stubGlobal("EventSource", News);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   pin = "5_작업공간/받은 자료";
   posts = [];
@@ -420,6 +433,101 @@ describe("Folders tab", () => {
     expect(paths()).toEqual(["Newest.txt"]);
   });
 
+  it.each(["mouse", "touch"])("opens the adjacent file on a quick second %s press", async (pointerType) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: pointerType === "touch" && query === PHONE_QUERY }));
+    vi.stubGlobal("fetch", async () => Response.json({ entries: [entry("a.txt", false), entry("b.txt", false)], more: false, pin, bin: 0 }));
+    await show();
+    const press = async (path: string, clientY: number, at: number, detail = 1) => {
+      const event = new PointerEvent("click", { bubbles: true, pointerType, isPrimary: true, detail, clientX: 90, clientY });
+      Object.defineProperty(event, "timeStamp", { value: at });
+      await act(async () => { part(row(path), ".folders-name").dispatchEvent(event); });
+      expect(part(host, ".folders-details .folders-clip").textContent).toBe(path);
+    };
+    await press("a.txt", 191, 1000);
+    await press("b.txt", 209, 1430);
+    await press("a.txt", 199, 1500, 2);
+  });
+
+  it("takes a second quick press close to the first as its double click, and one elsewhere as a step", async () => {
+    INSIDE["1_원본 자료"] = [entry("old", true), entry("other", true)];
+    INSIDE["1_원본 자료/old"] = [entry("deep", true)];
+    onTestFinished(() => { delete INSIDE["1_원본 자료"]; delete INSIDE["1_원본 자료/old"]; });
+    await show();
+    let at = 0;
+    const press = async (path: string, wait: number, clientX: number, clientY: number, detail = 1) => {
+      const event = new MouseEvent("click", { bubbles: true, detail, clientX, clientY });
+      Object.defineProperty(event, "timeStamp", { value: at += wait });
+      await act(async () => { part(row(path), ".folders-name").dispatchEvent(event); });
+      await flush();
+    };
+    const inside = ["1_원본 자료/old", "1_원본 자료/other"];
+    for (const [path, x, y, detail, shown] of [
+      ["1_원본 자료/old", 20, 118, 2, inside],
+      ["1_원본 자료/old", 28, 121, 1, inside],
+      ["1_원본 자료/other", 23, 126, 1, inside],
+      ["1_원본 자료/old", 120, 118, 1, ["1_원본 자료/old/deep"]],
+      ["1_원본 자료/old", 120, 118, 2, ["1_원본 자료/old/deep"]],
+      ["1_원본 자료/other", 20, 154, 1, []],
+    ] as const) {
+      await press("1_원본 자료", 1000, 20, 118);
+      await press(path, 200, x, y, detail);
+      expect(paths(), `${x} ${y} ${detail}`).toEqual(shown);
+      if (shown !== inside) await click(part(host, '[aria-label="Back"]'));
+      await click(part(host, '[aria-label="Back"]'));
+    }
+    await press("1_원본 자료", 1000, 20, 118);
+    await press("1_원본 자료/old", 600, 20, 118);
+    expect(paths()).toEqual(["1_원본 자료/old/deep"]);
+  });
+
+  describe("in a folder of 200 files", () => {
+    beforeEach(() => { INSIDE[""] = Array.from({ length: 200 }, (_, n) => entry(`f${String(n).padStart(3, "0")}.txt`, false, 1000 - n)); });
+    afterEach(() => { INSIDE[""] = TOP; });
+    const answered = async <T,>(press: () => void, read: () => T) => {
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+      press();
+      for (let step = 0; step < 5; step++) await Promise.resolve();
+      const first = read();
+      vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+      await frame();
+      await flush();
+      return first;
+    };
+    const search = (value: string) => {
+      const input = part<HTMLInputElement>(host, ".folders-search input");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    it("reopens with the first rows, then draws the rest", async () => {
+      await show();
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      const first = await answered(() => flushSync(() => root.render(createElement(FoldersPane, { botId: "b1", botName: "도담", active: true, binSlot: slot }))), paths);
+      expect([first.length, first[0]]).toEqual([60, "f000.txt"]);
+      expect(paths()).toHaveLength(200);
+    });
+
+    it("answers a sort before it moves a row", async () => {
+      await show();
+      const size = part<HTMLElement>(host, '[data-order="size"]');
+      const seen = () => [size.getAttribute("aria-pressed"), paths()[0]];
+      expect(await answered(() => size.click(), seen)).toEqual(["true", "f000.txt"]);
+      expect(seen()).toEqual(["true", "f199.txt"]);
+    });
+
+    it("clears a search with the first rows, then draws the rest, all at once where the list is scrolled", async () => {
+      await show();
+      for (const [top, drawn] of [[0, 60], [900, 200]]) {
+        await act(async () => search("f"));
+        await frame();
+        part<HTMLElement>(host, ".folders-tree").scrollTop = top;
+        expect(await answered(() => search(""), () => paths().length)).toBe(drawn);
+        expect(paths()).toHaveLength(200);
+      }
+    });
+  });
+
   it("skips what is inside a row's buttons out of view, never the buttons or their names", async () => {
     const css = readFileSync("src/components/FoldersPane.css", "utf8");
     expect(css).toMatch(/^\.folders-entry \{[^}]*contain: strict;/m);
@@ -578,5 +686,141 @@ describe("Folders tab", () => {
     await flush();
     expect(posts.at(-1)).toEqual({ route: "delete", body: { path: "요약.xlsx" } });
     expect(part(host, ".folders-status").textContent).toContain("Moved to Recycle Bin");
+  });
+
+  describe("a change by the bot or another program", () => {
+    const lists = () => vi.mocked(fetch).mock.calls.map(([url]) => decodeURIComponent(String(url))).filter((url) => url.includes("/list?")).map((url) => url.split("path=")[1]);
+    const names = [...TOP];
+    afterEach(() => { INSIDE[""] = TOP; });
+
+    it("keeps the rename draft and marked row when returning to a changed folder", async () => {
+      await show();
+      const name = part<HTMLElement>(row("Brief.pdf"), ".folders-name");
+      await click(name);
+      await key(name, "F2");
+      await type(part<HTMLInputElement>(document, ".folders-newbox input"), "Part");
+      INSIDE[""] = [...names.filter((item) => item.name !== "요약.xlsx"), entry("added.txt", false)];
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await flush();
+      expect(paths()).toContain("added.txt");
+      expect(paths()).not.toContain("요약.xlsx");
+      expect(row("Brief.pdf").dataset.chosen).toBe("true");
+      expect(part<HTMLInputElement>(document, ".folders-newbox input").value).toBe("Part");
+    });
+
+    it("shows a file that came, got another name or went, with the picked file still picked and every row usable", async () => {
+      await show();
+      await click(part(row("Brief.pdf"), ".folders-name"));
+      INSIDE[""] = [...names, entry("new.txt", false)];
+      await News.tell({ folders: [""], rows: [] });
+      expect(paths()).toContain("new.txt");
+      expect(row("Brief.pdf").dataset.chosen).toBe("true");
+      INSIDE[""] = [...names, entry("newer.txt", false)];
+      await News.tell({ folders: [""], rows: [] });
+      expect(paths()).toContain("newer.txt");
+      expect(paths()).not.toContain("new.txt");
+      INSIDE[""] = names;
+      await News.tell({ folders: ["", "elsewhere"], rows: [] });
+      expect(paths()).not.toContain("newer.txt");
+      expect(lists()).toEqual(["", "", "", ""]);
+    });
+
+    it("shows it among the hits of a search too, with one question out at a time and the hits kept when one fails", async () => {
+      const answer = vi.mocked(fetch).getMockImplementation()!;
+      let hits = ["old.txt", "gone.txt"], down = false, gate = Promise.resolve(), asks = 0;
+      vi.mocked(fetch).mockImplementation(async (...ask) => {
+        if (!String(ask[0]).includes("/search?")) return answer(...ask);
+        asks++;
+        const results = hits.map((name) => ({ ...entry(name, false), path: `deep/${name}` }));
+        await gate;
+        return down ? Response.json({ error: "down" }, { status: 503 }) : Response.json({ results, more: false });
+      });
+      await show();
+      await type(part<HTMLInputElement>(host, ".folders-search input"), "txt");
+      await flush();
+      expect(paths()).toEqual(["deep/gone.txt", "deep/old.txt"]);
+      hits = ["old.txt", "new.txt"];
+      await News.tell({ folders: ["deep"], rows: [] });
+      await flush();
+      expect(paths()).toEqual(["deep/new.txt", "deep/old.txt"]);
+      await News.tell({ folders: [], rows: [{ folder: "deep", entry: entry("old.txt", false, 9) }] });
+      expect(asks).toBe(2);
+
+      let release = () => {};
+      gate = new Promise<void>((done) => { release = done; });
+      await News.tell({ folders: ["deep"], rows: [] });
+      hits = ["late.txt"];
+      for (let n = 0; n < 5; n++) await News.tell({ folders: ["deep"], rows: [] });
+      expect(asks).toBe(3);
+      await click(part(row("deep/new.txt"), ".folders-more"));
+      expect(document.querySelector(".folders-menu")).not.toBeNull();
+      release();
+      await flush();
+      expect(paths()).toEqual(["deep/late.txt"]);
+      expect(asks).toBe(4);
+
+      down = true;
+      await News.tell({ folders: ["deep"], rows: [] });
+      await flush();
+      expect(paths()).toEqual(["deep/late.txt"]);
+      expect(asks).toBe(5);
+    });
+
+    it("draws a file that only grew without reading its folder again", async () => {
+      await show();
+      await News.tell({ folders: [], rows: [{ folder: "", entry: entry("Brief.pdf", false, 5_000_000) }] });
+      expect(row("Brief.pdf").querySelector(".folders-size")!.textContent).toBe("4.8 MB");
+      expect(lists()).toEqual([""]);
+    });
+
+    it("reads a folder once more for all that changed while it was being read", async () => {
+      await show();
+      const answer = vi.mocked(fetch).getMockImplementation()!;
+      let release = () => {};
+      const gate = new Promise<void>((done) => { release = done; });
+      vi.mocked(fetch).mockImplementation(async (...ask) => { const got = await answer(...ask); await gate; return got; });
+      await News.tell({ folders: [""], rows: [] });
+      INSIDE[""] = [...names, entry("late.txt", false)];
+      for (let n = 0; n < 5; n++) await News.tell({ folders: [""], rows: [] });
+      expect(lists()).toHaveLength(2);
+      // The menu opens on a row that is confirmed, also while its folder is read again.
+      await click(part(row("Brief.pdf"), ".folders-more"));
+      expect(document.querySelector(".folders-menu")).not.toBeNull();
+      release();
+      await flush();
+      expect(paths()).toContain("late.txt");
+      expect(lists()).toHaveLength(3);
+    });
+
+    it("keeps the first row in view where it was, also when that row goes", async () => {
+      INSIDE[""] = Array.from({ length: 200 }, (_, n) => entry(`f${String(n).padStart(3, "0")}.txt`, false));
+      const many = INSIDE[""];
+      await show();
+      const tree = part<HTMLElement>(host, ".folders-tree");
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
+      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) { return paths().indexOf(this.dataset.path) * 36; });
+      onTestFinished(() => void vi.restoreAllMocks());
+      tree.scrollTop = 3610;
+      INSIDE[""] = [entry("0.txt", false), ...many];
+      await News.tell({ folders: [""], rows: [] });
+      expect(tree.scrollTop).toBe(3646);
+      INSIDE[""] = [entry("0.txt", false), ...many.filter(({ name }) => name !== "f100.txt")];
+      await News.tell({ folders: [""], rows: [] });
+      expect(tree.scrollTop).toBe(3610);
+      tree.scrollTop = 0;
+      INSIDE[""] = [entry("00.txt", false), ...many];
+      await News.tell({ folders: [""], rows: [] });
+      expect(tree.scrollTop).toBe(0);
+    });
+
+    it("watches only while it is in front, and reads what it missed", async () => {
+      await show();
+      expect(News.open.map(({ url }) => url)).toEqual(["/api/bots/b1/folders/live"]);
+      INSIDE[""] = [...names, entry("missed.txt", false)];
+      await News.start();
+      expect(paths()).toContain("missed.txt");
+      await act(async () => root.render(createElement(FoldersPane, { botId: "b1", botName: "도담", active: false, binSlot: slot })));
+      expect(News.open).toEqual([]);
+    });
   });
 });

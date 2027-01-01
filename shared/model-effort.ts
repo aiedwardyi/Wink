@@ -3,6 +3,9 @@ import { CODEX_ASTRA } from "./replaced-models.ts";
 
 export const CODEX_ASTRA_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const satisfies readonly EffortLevel[];
 
+export const isGrok5 = (id: string) => id === "grok-5" || id === "grok-5-beta";
+export const GROK_5_EFFORTS = ["low", "medium", "high", "max"] as const;
+
 export function currentModelEffort<T extends string | undefined>(driverKind: string | undefined, effort: T): T | "max" {
   return driverKind === "codex" && (effort === "ultra" || effort === "persistent") ? "max" : effort;
 }
@@ -25,7 +28,7 @@ const DEFAULTS = new Map<string, EffortLevel>([
 ]);
 
 export function defaultModelEffort(driverKind: string, model: string, levels: readonly string[] = []): EffortLevel | undefined {
-  const effort = DEFAULTS.get(`${driverKind}:${model}`);
+  const effort = driverKind === "grokAgent" && isGrok5(model) ? "medium" : DEFAULTS.get(`${driverKind}:${model}`);
   return effort && levels.includes(effort) ? effort : undefined;
 }
 
@@ -45,6 +48,9 @@ export function isEffortOffered(
   effort: EffortLevel,
   levels: readonly EffortLevel[] = [],
 ): boolean {
+  if (driverKind === "grokAgent" && isGrok5(model)) {
+    return GROK_5_EFFORTS.some(level => level === effort) && (levels.includes(effort) || (effort === "max" && levels.includes("xhigh")));
+  }
   if (!levels.includes(effort)) return false;
   if (currentModelEffort(driverKind, effort) !== effort) return false;
   if (effort === "xhigh" && driverKind === "grokAgent" && !grokModelTakesXhigh(model)) return false;
@@ -57,5 +63,6 @@ export function offeredEffortLevels(
   model: string,
   levels: readonly EffortLevel[] = [],
 ): EffortLevel[] {
-  return levels.filter((effort) => isEffortOffered(driverKind, model, effort, levels));
+  const choices = driverKind === "grokAgent" && isGrok5(model) ? GROK_5_EFFORTS : levels;
+  return choices.filter((effort) => isEffortOffered(driverKind, model, effort, levels));
 }

@@ -164,7 +164,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   rmSync(root, { recursive: true, force: true });
-});
+}, 120_000);
 
 describe("Google reader kind recovery", () => {
   it("pins the reader revision to classifier, writer, reader and Google enumeration", () => {

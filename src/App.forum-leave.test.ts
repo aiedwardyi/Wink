@@ -5,12 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { useStore } from "@/state/store";
 
-const store = vi.hoisted(() => ({ state: null as ReturnType<typeof useStore>["state"] | null }));
+const store = vi.hoisted(() => ({ state: null as ReturnType<typeof useStore>["state"] | null, dispatch: null as ReturnType<typeof useStore>["dispatch"] | null }));
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   return { ...actual, useStore: () => {
     const value = actual.useStore();
     store.state = value.state;
+    store.dispatch = value.dispatch;
     return value;
   } };
 });
@@ -79,6 +80,19 @@ afterEach(async () => {
 });
 
 describe("leaving the Forum on desktop", () => {
+  it.each(["button", "Escape"])("returns to a remaining chat on the first %s after deletion", async (way) => {
+    await openForum();
+    await act(async () => store.dispatch!({
+      type: "hydrate", bots: store.state!.bots.filter((bot) => bot.id !== "b2"), groups: [],
+      computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    }));
+    expect(selected()).toBe(FORUM_SELECTION);
+    if (way === "button") await forumButton();
+    else await esc();
+    expect(selected()).toBe("b1");
+    await vi.waitFor(() => expect(document.querySelector("[data-board-view]")).toBeNull());
+  });
+
   it("shows the same chat again, not a new one", async () => {
     const box = await until(() => document.querySelector<HTMLElement>("[data-orbit-composer]"));
     expect(box).toBeTruthy();
@@ -88,6 +102,19 @@ describe("leaving the Forum on desktop", () => {
     expect(selected()).toBe("b2");
     expect(document.querySelector("[data-orbit-composer]")).toBe(box);
     expect(box!.closest('[style*="display: none"]')).toBeNull();
+  });
+
+  it("answers the way out first, then wakes the chat below", async () => {
+    const box = await until(() => document.querySelector<HTMLElement>("[data-orbit-composer]"));
+    await openForum();
+    const forumNow = () => [document.querySelector("[data-board-view]")!.hasAttribute("data-closing"), Boolean(box!.closest('[style*="display: none"]'))];
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    document.querySelector<HTMLButtonElement>("[data-board-button]")!.click();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(forumNow()).toEqual([true, true]);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    await act(async () => {});
+    expect(forumNow()).toEqual([true, false]);
   });
 
   it("comes in beside nothing: the list and the chat keep the same neighbours", async () => {

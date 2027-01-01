@@ -10,6 +10,7 @@ import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { chatListPage, coldLoad, coldMessagePage, coldRoomPage, noteOlderRows } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { createGroupRoutes } from "./group-routes.ts";
+import { createInternalRoutes } from "./internal-routes.ts";
 import { applySyncedRows, ASK_BATCH, messageDatabase } from "./message-db.ts";
 import { stopReplyWakes } from "./mail.ts";
 import { cancelQuickAsks } from "./quick-ask.ts";
@@ -289,8 +290,40 @@ it.each<[string, (store: Store, threadId: string, botId: string) => unknown, str
   expect(fromDisk.loaded(threadId)).toBe(false);
 });
 
-const question = (subtitle: string): Omit<Message, "id" | "at"> => ({ role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle, options: [], askUser: true, staysOpen: true } });
+const question = (subtitle: string, options: string[] = []): Omit<Message, "id" | "at"> => ({ role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle, options, askUser: true, staysOpen: true } });
 const filed: TaskAsk = { id: "A1", ask: "Which day?", status: "open", kind: "question", at: 9_000, changedAt: 9_000 };
+
+it("closes a question while its chat loads without reading the chat twice", async () => {
+  const { store: writer, botId, threadId } = longChat(3_000);
+  const card = writer.appendMessage(threadId, question("Which day?", ["Monday", "Tuesday"]));
+  const by = writer.appendMessage(threadId, { role: "user", kind: "text", text: "Friday" });
+  const store = fresh();
+  const routes = createInternalRoutes({ store, connectorThread: store.conversationForBot.bind(store), askHold: { cancel: () => false } } as unknown as Parameters<typeof createInternalRoutes>[0]);
+  const { answer, res } = response();
+  const loading = coldLoad(store, threadId);
+  const count = countRows();
+  await routes.askUser(post({ fromBotId: botId, fromThreadId: threadId, question: "Which day?", close: true, answer: "Friday" }), res);
+  await loading;
+  expect(answer).toEqual({ status: 200, body: JSON.stringify({ closed: true }) });
+  expect(store.row(threadId, card.id)?.card?.answeredBy).toBe(by.id);
+  expect(count.rows).toBeLessThan(100);
+});
+
+it("files a skipped question in a loaded chat without reading unrelated lines", async () => {
+  const { store, threadId } = longChat(3_000);
+  await coldLoad(store, threadId);
+  let reads = 0;
+  for (const row of store.messagesFor(threadId)) {
+    const { kind } = row;
+    Object.defineProperty(row, "kind", { configurable: true, enumerable: true, get: () => (reads++, kind) });
+  }
+  let asks: TaskAsk[] = [];
+  watchSkippedQuestions(store, (_, change) => { asks = change({ asks })?.asks ?? asks; });
+  store.appendMessage(threadId, question("Which day?"));
+  store.appendMessage(threadId, question("Which city?"));
+  expect(asks.map(ask => ask.ask)).toEqual(["Which day?"]);
+  expect(reads).toBeLessThan(100);
+});
 
 it.each<[string, string[], TaskAsk[], (store: Store, threadId: string) => unknown, object[]]>([
   ["a typed answer", ["Which day?", "Which city?"], [filed], (store, threadId) => store.appendMessage(threadId, { role: "user", kind: "text", text: "Re: “Which day?”\nFriday" }), [{ ask: "Which day?", status: "done" }]],

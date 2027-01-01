@@ -38,6 +38,7 @@ type FetchResult = {
 
 function fillInput(input: HTMLInputElement, value: string) {
   input.focus();
+  const before = input.value;
   const proto = Object.getPrototypeOf(input) as HTMLInputElement;
   const setter =
     Object.getOwnPropertyDescriptor(proto, "value")?.set ??
@@ -45,7 +46,7 @@ function fillInput(input: HTMLInputElement, value: string) {
   if (!setter) throw new Error("HTMLInputElement value setter is missing");
   setter.call(input, value);
   const tracker = (input as unknown as { _valueTracker?: { setValue: (v: string) => void } })._valueTracker;
-  tracker?.setValue("");
+  tracker?.setValue(before);
   input.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType: "insertText" }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
@@ -128,6 +129,26 @@ describe("ProfileFields Save", () => {
     });
   });
 
+  it("keeps an unsaved name across visits until the person clears it", async ({ onTestFinished }) => {
+    const loaded = mock.config;
+    onTestFinished(() => { mock.config = loaded; });
+    mock.config = { profile: { name: "Pat", email: "pat@example.test" } };
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    const first = await renderProfile();
+    await act(async () => fillInput(first.name, "Riley"));
+    await act(async () => first.root.unmount());
+    const second = await renderProfile();
+    expect(second.name.value).toBe("Riley");
+    await act(async () => fillInput(second.name, ""));
+    expect(second.name.value).toBe("");
+    await act(async () => second.root.unmount());
+    const third = await renderProfile();
+    expect(third.name.value).toBe("Pat");
+    expect(request).not.toHaveBeenCalled();
+    await act(async () => third.root.unmount());
+  });
+
   it("skips a blank Save when no name is stored", async () => {
     const request = vi.fn<(input: string, init?: RequestInit) => Promise<FetchResult>>();
     vi.stubGlobal("fetch", request);
@@ -187,6 +208,9 @@ describe("ProfileFields Save", () => {
     await arrives("Home");
     expect(name.value).toBe("Home");
     await act(async () => root.unmount());
+    const reopened = await renderProfile();
+    expect(reopened.name.value).toBe("Home");
+    await act(async () => reopened.root.unmount());
     mock.config = loaded;
   });
 });

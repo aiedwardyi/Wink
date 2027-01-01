@@ -21,6 +21,8 @@ import { createCliText, type CliTextRun } from "../cli-text.ts";
 import { engineFailure } from "../engine-errors.ts";
 import { originalCatalogCall } from "../tool-catalog.ts";
 import { currentModel } from "../../../shared/replaced-models.ts";
+import { GROK_5_EFFORTS, isGrok5 } from "../../../shared/model-effort.ts";
+import { execCli } from "../../procs.ts";
 
 export const STATIC_GROK_MODELS: ModelCatalog = {
   default: "grok-4.7",
@@ -78,8 +80,46 @@ function unquote(raw: string): string {
   return value;
 }
 
-/** Local slugs from ~/.grok/config.toml, plus the two cloud defaults.
- *  `grok -m <slug>` already accepts these; the picker just didn't list them. */
+const effortOptions = z.array(z.object({ value: z.string() }));
+const grokSession = z.object({
+  configOptions: z.array(z.object({ id: z.string(), options: z.unknown().optional() })),
+  models: z.unknown().optional(),
+});
+const grokState = z.object({
+  availableModels: z.array(z.object({
+    modelId: z.string(),
+    _meta: z.object({
+      totalContextTokens: z.number().int().positive().optional(),
+      reasoningEfforts: effortOptions.optional(),
+      supportsReasoningEffort: z.boolean().optional(),
+    }).optional(),
+  })),
+});
+
+function grokCatalog(catalog: ModelCatalog, listed: z.infer<typeof grokState>["availableModels"]): ModelCatalog {
+  const options = catalog.options.filter(option => !isGrok5(option.id));
+  const model = listed.find(entry => entry.modelId === "grok-5") ?? listed.find(entry => isGrok5(entry.modelId));
+  if (model) {
+    const levels = model._meta?.supportsReasoningEffort === false ? [] : model._meta?.reasoningEfforts?.map(({ value }) => value === "xhigh" ? "max" : value);
+    const effortLevels = levels && GROK_5_EFFORTS.filter(level => levels.includes(level));
+    options.push({ id: model.modelId, label: "Grok 5", contextWindow: model._meta?.totalContextTokens ?? 576_000,
+      ...(effortLevels && { effortLevels }) });
+  }
+  return { ...catalog, options };
+}
+
+function discoverGrokModels(env: NodeJS.ProcessEnv, cli: string, catalog: ModelCatalog): Promise<ModelCatalog | undefined> {
+  if (!grokIsAuthenticated(env)) return Promise.resolve(catalog);
+  return new Promise(resolve => {
+    execCli(cli, ["models"], { env, timeout: 4000 }, (error, stdout) => {
+      if (error || /not logged in|signed out|not signed in/i.test(stdout)) return resolve(undefined);
+      const list = stdout.split(/^Available models:\s*$/im)[1] ?? "";
+      const listed = [...list.matchAll(/^[ \t]*[*-][ \t]+(\S+)(?:[ \t]+\(default\))?[ \t]*$/gm)].map(match => ({ modelId: match[1] }));
+      resolve(listed.length ? grokCatalog(catalog, listed) : undefined);
+    });
+  });
+}
+
 export function readGrokModelCatalog(env: Record<string, string | undefined> = process.env): ModelCatalog {
   const path = join(grokHome(env), "config.toml");
   let text = "";
@@ -96,7 +136,7 @@ export function readGrokModelCatalog(env: Record<string, string | undefined> = p
   let inModels = false;
 
   const flush = () => {
-    if (!current || !SLUG.test(current.slug) || seen.has(current.slug) || currentModel("grokAgent", current.slug) !== current.slug) {
+    if (!current || !SLUG.test(current.slug) || seen.has(current.slug) || isGrok5(current.slug) || currentModel("grokAgent", current.slug) !== current.slug) {
       current = null;
       return;
     }
@@ -520,7 +560,7 @@ function grokAuthDigest(buf: Buffer): string {
     if (parsed.success) {
       accounts = Object.entries(parsed.data)
         .filter(([, entry]) => entry.key?.trim() || entry.refresh_token?.trim())
-        .map(([name, entry]) => JSON.stringify([name, entry.user_id ?? null,
+        .map(([name, entry]) => JSON.stringify([name, entry.user_id ?? (entry.email ? null : entry.key || entry.refresh_token),
           typeof entry.email === "string" ? entry.email.toLowerCase() : null]))
         .sort();
     }
@@ -624,11 +664,13 @@ export const grokSupport: AcpSupport = {
   images: false,
   models: STATIC_GROK_MODELS,
   resolveModels: (env) => mergeLocalInject(readGrokModelCatalog(env), env),
-  // Grok's accepted levels vary by model (LIVE-verified CLI 1.0.41): 4.6/4.7
-  // take low–xhigh, 4.5 takes low–high and rejects xhigh/max. The declared
-  // list is the union; the per-model gate in shared/model-effort.ts
-  // (isEffortOffered/offeredEffortLevels) enforces eligibility at every
-  // offer and validation site, so 4.5 is never offered xhigh.
+  discoverModels: discoverGrokModels,
+  restoreModels: (local, saved) => ({ ...local, options: [...local.options, ...saved.options.filter(option => !option.custom && isGrok5(option.id))] }),
+  sessionModels: (catalog, state) => {
+    const parsed = grokState.safeParse(state);
+    return parsed.success && parsed.data.availableModels.length ? grokCatalog(catalog, parsed.data.availableModels) : catalog;
+  },
+  // The shared effort gate maps the top level to Max for Grok 5.
   effortLevels: ["low", "medium", "high", "xhigh"],
   defaultCli: "grok",
   nativeSource: "grok.acp",
@@ -670,7 +712,7 @@ export const grokSupport: AcpSupport = {
     ...(turn.model ? ["-m", turn.model] : []),
     // long form on purpose: `--effort` is documented as an alias, and an
     // alias is the part a CLI is free to rename
-    ...(turn.effort ? ["--reasoning-effort", turn.effort] : []),
+    ...(turn.effort && !(isGrok5(turn.model ?? "") && turn.effort === "max") ? ["--reasoning-effort", turn.effort] : []),
     "stdio",
   ],
 
@@ -682,7 +724,7 @@ export const grokSupport: AcpSupport = {
   },
 
   // argv -m pins the model on current grok; set_model is the fallback when session/new reports something else.
-  async configureSession({ request, sessionId, turn, sessionResult }) {
+  async configureSession({ request, sessionId, turn, sessionResult, modelState }) {
     if (turn.model && configOptionValue(sessionResult, "model") !== turn.model) {
       try {
         await request("session/set_model", { sessionId, modelId: turn.model });
@@ -702,9 +744,22 @@ export const grokSupport: AcpSupport = {
           `Check that grok is current (1.0.30+ supports it).`,
       );
     }
+    // Wait for the session's spelling of the top level before sending it.
+    let effort = turn.effort;
+    if (isGrok5(turn.model ?? "") && effort === "max") {
+      const session = grokSession.safeParse(sessionResult).data;
+      const options = session?.configOptions.find(option => option.id === configId)?.options;
+      const state = grokState.safeParse(session?.models ?? modelState).data;
+      const levels = state?.availableModels.find(entry => entry.modelId === turn.model)?._meta?.reasoningEfforts
+        ?? effortOptions.safeParse(options).data;
+      if (levels && !levels.some(level => level.value === "max")) {
+        if (!levels.some(level => level.value === "xhigh")) throw new Error("Grok does not offer maximum reasoning effort for this model.");
+        effort = "xhigh";
+      }
+    }
     let applied: unknown;
     try {
-      applied = await request("session/set_config_option", { sessionId, configId, value: turn.effort });
+      applied = await request("session/set_config_option", { sessionId, configId, value: effort });
     } catch (e) {
       throw new Error(
         `Grok rejected reasoning effort "${turn.effort}" via session/set_config_option: ${(e as Error).message}. ` +
@@ -714,7 +769,7 @@ export const grokSupport: AcpSupport = {
     // An agent that answers OK but keeps its old effort burns a paid turn on
     // the wrong setting — worse than erroring. Verify it stuck.
     const current = configOptionValue(applied, configId);
-    if (current !== turn.effort) {
+    if (current !== effort) {
       throw new Error(
         `Grok did not switch reasoning effort to "${turn.effort}" (still ${current ?? "unknown"}). ` +
           `Check that grok is current (1.0.30+ supports it).`,

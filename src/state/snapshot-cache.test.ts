@@ -83,6 +83,20 @@ describe("snapshot cache", () => {
 });
 
 describe("snapshot cache on a full store", () => {
+  it("keeps both chats offline when a running reply alone exceeds the quota", () => {
+    const full = storage();
+    const setItem = full.setItem.bind(full);
+    full.setItem = (key, value) => {
+      if (value.length > 15_000) throw new DOMException("Full", "QuotaExceededError");
+      setItem(key, value);
+    };
+    const bots = [bot([{ id: "q", at: 1, role: "user", kind: "text", text: "Hello" }]), { ...bot([]), id: "b2", threadId: "t2", name: "Ada" }];
+    writeSnapshotCache({ bots, groups: [], selectedId: "b1", live: { t1: "word ".repeat(4_000) } }, full);
+    const saved = readSnapshotCache(full);
+    expect(saved?.bots).toEqual(bots);
+    expect(saved?.live).toBeUndefined();
+  });
+
   it("still saves the bot list and profile when the whole snapshot is over quota", () => {
     const full = storage();
     const setItem = full.setItem.bind(full);

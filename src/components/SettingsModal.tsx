@@ -195,7 +195,7 @@ function ToolCallsRow() {
         body: JSON.stringify({ features: { showToolCalls: !enabled } }),
       });
       trackSetting("toolCalls", enabled ? "on" : "off", enabled ? "off" : "on");
-      dispatch({ type: "configStatus", config });
+      dispatch({ type: "configStatus", config, feature: "showToolCalls" });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("settings.toolCalls.saveError"));
     } finally {
@@ -260,7 +260,7 @@ function DetailedRepliesRow() {
         body: JSON.stringify({ features: { detailedReplies: !enabled } }),
       });
       trackSetting("longerReplies", enabled ? "on" : "off", enabled ? "off" : "on");
-      dispatch({ type: "configStatus", config });
+      dispatch({ type: "configStatus", config, feature: "detailedReplies" });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("settings.detailedReplies.saveError"));
     } finally {

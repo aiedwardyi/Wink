@@ -207,6 +207,16 @@ describe("big-file uploads", () => {
     expect((await create({ name: "a.mp4", size: 100, lastModified: 8 })).body.id).not.toBe(first.body.id);
   });
 
+  it("keeps the other sender's part when one sender cancels", async () => {
+    const { base, create, chunk, status } = await serve();
+    const file = { name: "a.mp4", size: 100 };
+    const { body } = await create(file);
+    const other = await create(file);
+    await chunk(body.id, 0, Buffer.alloc(40));
+    await fetch(`${base}/${other.body.id}`, { method: "DELETE" });
+    expect(await status(body.id)).toMatchObject({ offset: 40 });
+  });
+
   it("never resumes a file without lastModified", async () => {
     const { create } = await serve();
     const first = await create({ name: "a.mp4", size: 100, lastModified: 0 });

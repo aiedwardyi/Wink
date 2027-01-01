@@ -17,7 +17,7 @@ import type { BotCalls } from "./bot-call.ts";
 import { checkPicture } from "./bot-hooks.ts";
 import { parseBotProfilePatch } from "./bot-profile.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { coldLoading } from "./cold-thread.ts";
+import { coldLoad, coldLoading } from "./cold-thread.ts";
 import type { CommsSource } from "./webhook-sessions.ts";
 import { callerSnapshot, type CallerSnapshot } from "./comms-root.ts";
 import { getOrCreateChannel, mirrorExchange, type CommsBus } from "./comms-visibility.ts";
@@ -614,7 +614,10 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       return json(res, 200, result);
     },
     askUser: async (req: IncomingMessage, res: ServerResponse) => {
-      const body = await readBody(req);
+      const body = askUserRequestSchema.parse(await readBody(req));
+      if (body.close && body.question.trim() && body.fromThreadId && connectorThread(body.fromBotId, body.fromThreadId) && !store.loaded(body.fromThreadId)) {
+        await coldLoad(store, body.fromThreadId);
+      }
       const result = postAskUser(
         {
           bot: (id) => store.bot(id),
@@ -640,7 +643,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           forum: (botId, threadId, question, choices) => deps.boardCalls?.ask(botId, threadId, question, choices) ?? "",
           turnText: (botId, threadId) => deps.turnText?.(botId, threadId),
         },
-        askUserRequestSchema.parse(body),
+        body,
       );
       return json(res, result.status, result.body);
     },
@@ -1120,11 +1123,11 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       if (method === "POST") {
         const body = await readBody(req);
-        const { snapshot, requestId } = computerControl.requestHelpLease(botId, body.reason);
+        const { snapshot, requestId, defaultReason } = computerControl.requestHelpLease(botId, body.reason);
         // worth a buzz: the bot is blocked on the person's hands, which
         // is exactly the "blocked on you" rule notify.ts encodes
         notify(
-          buildNotification("takeover", bot, bot.threadId, snapshot.helpReason ?? "asked you to take over"),
+          buildNotification("takeover", bot, bot.threadId, snapshot.helpReason ?? "asked you to take over", { defaultReason }),
         );
         return json(res, 200, { held: snapshot.held, helpOpen: snapshot.helpReason !== null, requestId });
       }

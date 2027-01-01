@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import { linking } from "@/lib/guest-link";
 import { joinedSelection } from "@/lib/team-rooms";
 import type { Group } from "@/state/store";
 import type { VisitorLinkView, VisitorsHere } from "../../shared/visitors";
@@ -153,6 +154,17 @@ describe("the guest link in Members", () => {
     expect(host.textContent).toBe(`Guest link${bare(URL)}CopyGuests see all new messages.End link`);
     await tap(button("Copy"));
     expect(copied).toEqual([URL]);
+  });
+
+  it.each(["Create link", "Copy", "by hand"])("takes the link from the start page once it is used here: %s", async (how) => {
+    answers["GET /api/rooms/r1/guest-link"] = () => json(how === "Create link" ? OFF : on());
+    answers["POST /api/rooms/r1/guest-link"] = () => json(on());
+    linking.set(shared.id, () => true);
+    await show(shared, how === "Create link" ? undefined : { since: 1, here: 0 });
+    expect(linking.has(shared.id)).toBe(true);
+    if (how === "by hand") await act(async () => void host.querySelector("[data-room-code-text]")!.dispatchEvent(new Event("copy", { bubbles: true })));
+    else await tap(button(how));
+    expect(linking.has(shared.id)).toBe(false);
   });
 
   it("asks before it lets other devices reach this PC, then makes the link", async () => {

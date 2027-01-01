@@ -75,9 +75,9 @@ const PATH_IN_TEXT =
   /(?:^|[\s"'`])((?:~(?:\/[^\s"'`]*)?|\/[^\s"'`]+|[a-zA-Z]:[\\/][^\s"'`]+|file:\/\/[^\s)"']+))/gi;
 const QUOTED = /"([^"\n]{1,200})"|'([^'\n]{1,200})'/g;
 const EN_NEGATION =
-  /\b(?:[Nn]ot(?:\s+[Uu]sing)?|[Dd]on['’]t\s+(?:[Uu]se|[Uu]sing)|[Dd]o\s+[Nn]ot\s+(?:[Uu]se|[Uu]sing)|[Dd]on['’]t\s+(?:look\s+at|[Oo]pen|[Pp]ick|[Cc]hoose))\s+(?:(?:[Tt]he|[Aa])\s+)?(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^\s"'`,.;:!?]+(?:\s+[A-Z][^\s"'`,.;:!?]+)*))/g;
+  /\b(?:[Nn]ot(?:\s+[Uu]sing)?|[Dd]o(?:n['’]t|\s+[Nn]ot)\s+(?:[Uu]se|[Uu]sing|look\s+at|[Oo]pen|[Pp]ick|[Cc]hoose|[Tt]ouch))\s+(?:(?:[Tt]he|[Aa])\s+)?(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^\s"'`,.;:!?]+(?:[ \t]+[A-Z가-힣][^\s"'`,.;:!?]*)*))/g;
 const KO_NEGATION =
-  /(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^\s"'`]+?))(?:은|는|을|를)?\s*(?:말고|아니(?:야|에요|예요)?|쓰지\s*마|사용하지\s*마)/gu;
+  /(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^\s"'`]+?))(?:\s+(?:폴더|프로젝트|워크스페이스))?(?:에서|은|는|을|를)?\s*(?:말고|아니|안\s*돼|싫어요|빼\s*(?:주|줘)|(?:쓰|사용하|열|보|작업하)지\s*(?:마|말))/gu;
 const TRAILING_KIND = /\s+(folder|project|directory|dir|workspace|폴더|프로젝트|워크스페이스)$/iu;
 const SEARCH_ROOT_NAMES = [
   "Desktop",
@@ -324,13 +324,14 @@ export function projectSearchRoots(home = homedir()): string[] {
 }
 
 const KO_NAME_PARTICLES = "에서|으로|로|을|를";
+const EN_REFUSAL = "\\b(?:not(?:\\s+using)?|(?:don['’]t|do\\s+not)\\s+(?:use|using|look\\s+at|open|pick|choose|touch))\\s+(?:(?:the|a)\\s+)?";
 
 function mentionPattern(name: string): RegExp {
   const cached = mentionPatterns?.get(name);
   if (cached) return cached;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}._-])${escaped}(?:${KO_NAME_PARTICLES})?(?![\\p{L}\\p{N}._-])`,
+    `(?<![\\p{L}\\p{N}._-])${escaped}(?<!${EN_REFUSAL}${escaped})(?:${KO_NAME_PARTICLES})?(?!\\.?[\\p{L}\\p{N}_-])`,
     "iu",
   );
   mentionPatterns?.set(name, pattern);
@@ -359,13 +360,25 @@ function normalizeNegatedName(value: string): string {
     .trim();
 }
 
-function negatedProjectNames(text: string): string[] {
+function negatedProjectNames(text: string, known: (name: string) => boolean): string[] {
   const found: string[] = [];
+  const said = text.normalize("NFC");
   for (const pattern of [EN_NEGATION, KO_NEGATION]) {
     pattern.lastIndex = 0;
-    for (const match of text.matchAll(pattern)) {
+    for (const match of said.matchAll(pattern)) {
       const name = normalizeNegatedName(match[1] ?? match[2] ?? match[3] ?? "");
-      if (name && !nameExcluded(name, found)) found.push(name);
+      if (!name) continue;
+      found.push(name);
+      if (!match[3]) continue;
+      if (pattern === EN_NEGATION) {
+        for (const gap of [...name.slice(0, 200).matchAll(/\s+/g)].reverse()) {
+          if (known(found.at(-1)!)) break;
+          found.push(name.slice(0, gap.index));
+        }
+      } else {
+        const before = said.slice(Math.max(0, match.index - 200), match.index).split(/[\n"'`,;!?]/).at(-1)!;
+        for (const word of before.matchAll(/\S+/g)) found.push(before.slice(word.index) + name);
+      }
     }
   }
   return found;
@@ -409,6 +422,14 @@ function pathsInText(text: string): string[] {
       }
     }
     found.push(raw);
+    if (/^[a-z]:[\\/]/i.test(raw)) {
+      const rest = text.slice(match.index + match[0].length);
+      let path = match[1]!;
+      for (const part of rest.matchAll(/(?:[ \t]+[^\s"'\x60:<>|?*\\/]+)+[\\/][^\s"'\x60:<>|?*]+/gy)) {
+        path += part[0];
+        found.push(stripTrailingPunctuation(path));
+      }
+    }
   }
   return found;
 }
@@ -458,6 +479,7 @@ function namedMatchesInText(
   candidates: string[],
   scoutName: (cwd: string) => string | null,
   excluded: string[],
+  refused: string[],
   homeWalk: boolean,
 ): string[] {
   const quoted = extractQuotedNames(text);
@@ -472,12 +494,14 @@ function namedMatchesInText(
 
   // Finder keeps Korean and accents in a disk name as separate letters; mentionsName reads both in one form.
   const said = text.normalize("NFC");
+  // "Atlas" inside a refused "Atlas Archive" names nothing.
+  const heard = (name: string) => isSignificantMention(name, quoted, homeWalk) &&
+    mentionsName(refused.reduce((rest, longer) => longer.length > name.normalize("NFC").length ? rest.replaceAll(longer, " ") : rest, said), name);
   const mentioned = candidates.filter((cwd) => {
     if (folderExcluded(cwd, excluded, scoutName)) return false;
-    const base = basename(cwd);
-    if (mentionsName(said, base) && isSignificantMention(base, quoted, homeWalk)) return true;
+    if (heard(basename(cwd))) return true;
     const scouted = scoutName(cwd);
-    return Boolean(scouted && mentionsName(said, scouted) && isSignificantMention(scouted, quoted, homeWalk));
+    return Boolean(scouted && heard(scouted));
   });
   return [...new Set(mentioned)];
 }
@@ -498,9 +522,10 @@ function namedFolderInText(
   candidates: string[],
   scoutName: (cwd: string) => string | null,
   excluded: string[],
+  refused: string[],
   homeWalk: boolean,
 ): string | null {
-  const matches = namedMatchesInText(text, candidates, scoutName, excluded, homeWalk);
+  const matches = namedMatchesInText(text, candidates, scoutName, excluded, refused, homeWalk);
   return matches.length === 1 ? matches[0]! : null;
 }
 
@@ -542,11 +567,11 @@ function searchProjectDirs(
   return { all: usable(found.flatMap(({ all }) => all)), opened: usable(found.flatMap(({ opened }) => opened)) };
 }
 
-function* excludedNamesFromTexts(texts: string[]): Generator<void, string[]> {
+function* excludedNamesFromTexts(texts: string[], paths: string[] = []): Generator<void, string[]> {
   const excluded: string[] = [];
   for (let i = texts.length - 1; i >= 0; i--) {
     if (i % 256 === 0) yield;
-    for (const name of negatedProjectNames(texts[i]!)) {
+    for (const name of negatedProjectNames(texts[i]!, (name) => paths.some((path) => nameEquals(basename(path), name)))) {
       if (!nameExcluded(name, excluded)) excluded.push(name);
     }
   }
@@ -561,7 +586,7 @@ function rememberedRuledOut(
 ): boolean {
   const remembered = usableFolder(input.remembered, isPrivateWorkspace);
   if (!remembered) return false;
-  return folderExcluded(remembered, excluded ?? finish(excludedNamesFromTexts(cueTexts(input))), scoutName);
+  return folderExcluded(remembered, excluded ?? finish(excludedNamesFromTexts(cueTexts(input), input.recentPaths)), scoutName);
 }
 
 // A continuation re-sends the same thread, so its history still holds the
@@ -673,7 +698,7 @@ export function projectNotesPrompt(path: string | undefined): string {
 export async function checkProjectFolders(input: ProjectFolderInput): Promise<FolderChecks> {
   const texts = cueTexts(input);
   if (input.pin?.trim()) {
-    const excluded = input.remembered ? await inPieces(excludedNamesFromTexts(texts)) : [];
+    const excluded = input.remembered ? await inPieces(excludedNamesFromTexts(texts, input.recentPaths)) : [];
     const resolved: FolderChoice = { cwd: input.pin, source: "pin", excluded };
     return { folders: new Map(), names: new Set(), children: new Set(), choice: { texts, pin: input.pin, remembered: input.remembered, resolved } };
   }
@@ -746,6 +771,7 @@ function* resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => s
   ];
 
   let excluded: string[] = [];
+  const refused: string[] = [];
   let searchCache = null as SearchFolders | null;
   const searchDirs = () => {
     searchCache ??= searchProjectDirs(input.searchRoots ?? defaultSearchRoots(), isPrivateWorkspace, input.checked?.children);
@@ -756,8 +782,14 @@ function* resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => s
     scan.probes.every(([path, folder]) => existingFolder(path) === folder) && (!scan.walked || sameList(scan.walked, searchDirs().all));
 
   const lineFolder = (text: string): string | null => {
-    for (const name of negatedProjectNames(text)) {
-      if (!nameExcluded(name, excluded)) excluded.push(name);
+    const knownName = (name: string) => candidates.some((cwd) => folderHasName(cwd, name, scoutName))
+      || Boolean(input.remembered && nameEquals(basename(input.remembered), name))
+      || searchDirs().all.some((cwd) => nameEquals(basename(cwd), name))
+      || shouldScoutWalk(text) && searchDirs().opened.some((cwd) => folderHasName(cwd, name, scoutName));
+    for (const name of negatedProjectNames(text, knownName)) {
+      if (nameExcluded(name, excluded)) continue;
+      excluded.push(name);
+      if (knownName(name)) refused.push(name);
     }
 
     const paths = extractPaths(text);
@@ -766,18 +798,18 @@ function* resolveFolder(input: ProjectFolderInput, scoutName: (cwd: string) => s
       return lastPath;
     }
 
-    const recentMatches = namedMatchesInText(text, candidates, scoutName, excluded, false);
+    const recentMatches = namedMatchesInText(text, candidates, scoutName, excluded, refused, false);
     if (recentMatches.length === 1) return recentMatches[0]!;
     if (recentMatches.length > 1) return null;
     if (!shouldWalk(text)) return null;
 
     const { all, opened } = searchDirs();
-    const byBasename = namedMatchesInText(text, all, () => null, excluded, true);
+    const byBasename = namedMatchesInText(text, all, () => null, excluded, refused, true);
     if (byBasename.length === 1) return byBasename[0]!;
     if (byBasename.length > 1) return null;
     if (!shouldScoutWalk(text)) return null;
 
-    return namedFolderInText(text, opened, scoutName, excluded, true);
+    return namedFolderInText(text, opened, scoutName, excluded, refused, true);
   };
 
   let named: string | null = null;

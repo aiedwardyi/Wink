@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, type Stats } from "node:fs";
-import { copyFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, utimes } from "node:fs/promises";
+import { constants, createReadStream, type BigIntStats, type Stats } from "node:fs";
+import { copyFile, link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, utimes } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { sameName, validName as validFolderName, type BinItem, type FolderEntry, type FolderFound } from "../shared/folders-pane.ts";
+import { sameName, validName as validFolderName, type BinItem, type FolderEntry, type FolderFound, type FolderNews } from "../shared/folders-pane.ts";
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { openStream, watchTree } from "./file-watch.ts";
 import { json, readBody } from "./http-helpers.ts";
 
 /** Every route the Folders tab calls under /api/bots/:id/folders/. */
-export const FOLDERS_ROUTES = ["list", "search", "tree", "bin", "copy", "move", "rename", "delete", "restore"] as const;
+export const FOLDERS_ROUTES = ["list", "search", "tree", "bin", "copy", "move", "rename", "delete", "restore", "live"] as const;
 
 const STAGE = ".~wink-copy-";
 const LIST_CAP = 3000;
@@ -19,6 +20,7 @@ const TREE_CAP = 2000;
 const WALK_CAP = 50_000;
 const WALK_MS = 3000;
 const COPY_CAP = 20_000;
+const NEWS_CAP = 64;
 
 class FolderError extends Error {
   status: number;
@@ -118,6 +120,47 @@ async function list(folder: Folder, path: string) {
   const names = (await readdir(at.abs).catch((e: unknown) => fail(fsCode(e) === "ENOTDIR" ? 400 : 404, "not a folder"))).filter((name) => listed(folder, at.abs, name));
   const entries = await inBatches(names.slice(0, LIST_CAP), (name) => entryOf(folder, join(at.abs, name), name));
   return { entries: entries.filter((entry): entry is FolderEntry => entry !== undefined), more: names.length > LIST_CAP };
+}
+
+/** Tells what changes in the bot folder while the tab is open; null when it is too much to name. */
+function live(res: ServerResponse, folder: Folder) {
+  if (res.destroyed) return;
+  openStream(res);
+  res.flushHeaders();
+  const names = new Map<string, boolean>();
+  let all = false;
+  let busy = false;
+  const over = () => res.destroyed || res.writableEnded;
+  const news = async (): Promise<FolderNews | null> => {
+    const batch = [...names];
+    names.clear();
+    const folders = new Set(batch.flatMap(([name, moved]) => (moved || batch.length > NEWS_CAP ? parentOf(name) : [])));
+    const rows = await Promise.all(batch.filter(([name]) => !folders.has(parentOf(name))).map(async ([name]) => {
+      const entry = await entryOf(folder, join(folder.root, name), name.split("/").at(-1)!);
+      if (!entry) folders.add(parentOf(name));
+      return entry ? [{ folder: parentOf(name), entry }] : [];
+    }));
+    return folders.size > NEWS_CAP ? null : { folders: [...folders], rows: rows.flat() };
+  };
+  const tell = async () => {
+    if (busy) return;
+    busy = true;
+    while (!over() && (all || names.size)) {
+      const said = all ? null : await news();
+      if (said === null) {
+        all = false;
+        names.clear();
+      }
+      if (!over() && !res.write(`data: ${JSON.stringify(said)}\n\n`)) return void res.once("drain", () => { busy = false; void tell(); });
+    }
+    busy = false;
+  };
+  res.once("close", watchTree(folder.root, (name, moved) => {
+    if (name === null) all = true;
+    else if (name.split("/").some(hidden) || (folder.data && within(folder.data, join(folder.root, name)))) return;
+    else names.set(name, moved || names.get(name) === true);
+    void tell();
+  }, () => res.end()));
 }
 
 /** Every name under the bot folder a level at a time, never through a link, git, node_modules or Wink's own data. */
@@ -280,6 +323,44 @@ async function copy(folder: Folder, req: IncomingMessage, url: URL) {
   }
 }
 
+const look = (path: string) => lstat(path, { bigint: true });
+const one = (a: BigIntStats, b?: BigIntStats) => a.dev === b?.dev && a.ino === b.ino;
+
+/** Takes a name away if the same file stands at `other`. It goes aside first, so a save that lands on it meanwhile comes back. */
+async function drop(path: string, other: string) {
+  const aside = join(dirname(path), `${STAGE}${randomUUID()}`);
+  await rename(path, aside);
+  try {
+    const twin = one(await look(aside), await look(other));
+    if (twin) await unlink(aside);
+    return twin;
+  } finally {
+    await link(aside, path).then(() => unlink(aside)).catch(() => {});
+  }
+}
+
+/** Gives a file, folder or link its new place, never over what another program saves there. Where no hard link can hold the name, an empty file does. */
+async function settle(from: string, to: string) {
+  const source = await look(from);
+  // Only Windows puts a folder over a file.
+  if (source.isDirectory() && process.platform !== "win32") return rename(from, to);
+  const linked = source.isFile() && (await link(from, to).then(() => true, (e: unknown) => {
+    if (fsCode(e) === "EXDEV") throw e;
+    return fsCode(e) === "EEXIST" && fail(409, "exists");
+  }));
+  const held = linked ? source : await open(to, "wx").then((handle) => handle.stat({ bigint: true }).finally(() => handle.close()));
+  const ours = () => look(to).then((now) => one(held, now) && (linked || now.size === 0n), () => false);
+  try {
+    if (!(linked && (await drop(from, to))) && !(await ours())) fail(409, "exists");
+    if (!linked) await rename(from, to);
+  } catch (e) {
+    if (await ours()) await (linked ? drop(to, from) : unlink(to)).catch(() => {});
+    // A drive that puts no folder over a file loses none to it either.
+    if (!source.isFile() && fsCode(e)) return rename(from, to);
+    throw e;
+  }
+}
+
 async function move(folder: Folder, from: string, to: string) {
   const source = await place(folder, from);
   const target = await place(folder, to);
@@ -290,7 +371,7 @@ async function move(folder: Folder, from: string, to: string) {
   if (same(parentReal, targetReal)) fail(409, "same");
   if (within(source.abs, target.abs) || within(sourceReal, targetReal)) fail(409, "inside");
   if ((await taken(target.real)).has(sameName(name))) fail(409, "exists");
-  await rename(source.abs, join(target.real, name));
+  await settle(source.abs, join(target.real, name));
   return { from: source.rel, path: [...target.names, name].join("/") };
 }
 
@@ -300,16 +381,19 @@ async function renameTo(folder: Folder, path: string, name: string) {
   if (old === undefined) fail(400, "root");
   if (!validName(name)) fail(400, "invalid");
   const parent = dirname(at.abs);
-  // a case-only change is the same name to Windows, and allowed
-  if (sameName(name) !== sameName(old) && (await taken(parent)).has(sameName(name))) fail(409, "exists");
-  // some drives hold both spellings as two files, and a rename there would replace the other one
-  if (name !== old && (await readdir(parent)).includes(name)) fail(409, "exists");
-  if (name !== old) await rename(at.abs, join(parent, name));
+  if (name !== old) {
+    const target = join(parent, name);
+    const spelling = sameName(name) === sameName(old);
+    if ((await readdir(parent)).some((other) => other === name || (!spelling && sameName(other) === sameName(name)))) fail(409, "exists");
+    // On most drives another spelling is the same file, so the name is not free.
+    const alias = spelling && one(await look(at.abs), await look(target).catch(() => undefined));
+    await (alias ? rename : settle)(at.abs, target);
+  }
   return { from: at.rel, path: [...at.names.slice(0, -1), name].join("/") };
 }
 
 const keep = (botId: string) => join(DATA_DIR, "folders", botId);
-const binRecord = z.object({ id: z.uuid(), path: z.string(), size: z.number(), modified: z.number(), deleted: z.number() });
+const binRecord = z.object({ id: z.uuid(), root: z.string().optional(), path: z.string(), size: z.number(), modified: z.number(), deleted: z.number() });
 type BinRecord = z.infer<typeof binRecord>;
 
 async function loadBin(botId: string): Promise<BinRecord[]> {
@@ -330,7 +414,7 @@ async function saveBin(botId: string, items: BinRecord[]) {
 /** One rename on the same drive; across drives a copy that is checked before the original goes. */
 async function moveFile(from: string, to: string) {
   try {
-    return await rename(from, to);
+    return await settle(from, to);
   } catch (e) {
     if (fsCode(e) !== "EXDEV") throw e;
   }
@@ -356,7 +440,7 @@ async function toBin(folder: Folder, botId: string, path: string) {
   const at = await place(folder, path);
   const info = await lstat(at.abs);
   if (!at.names.length || !info.isFile()) fail(400, "not a file");
-  const record: BinRecord = { id: randomUUID(), path: at.rel, size: info.size, modified: Math.floor(info.mtimeMs), deleted: Date.now() };
+  const record: BinRecord = { id: randomUUID(), root: folder.root, path: at.rel, size: info.size, modified: Math.floor(info.mtimeMs), deleted: Date.now() };
   await mkdir(join(keep(botId), "bin"), { recursive: true });
   await saveBin(botId, [...(await loadBin(botId)), record]);
   try {
@@ -368,11 +452,15 @@ async function toBin(folder: Folder, botId: string, path: string) {
   return { id: record.id };
 }
 
+const canRestore = (folder: Folder | null, { root, path }: BinRecord) =>
+  folder && (root === undefined || root === folder.root) && isFolder(folder, parentOf(path));
+
 async function binList(folder: Folder | null, botId: string): Promise<BinItem[]> {
   const items: BinItem[] = [];
   for (const record of await loadBin(botId)) {
     if (!(await stat(join(keep(botId), "bin", record.id)).catch(() => undefined))) continue;
-    items.push({ ...record, gone: !folder || !(await isFolder(folder, parentOf(record.path))) });
+    const { root, ...item } = record;
+    items.push({ ...item, gone: !(await canRestore(folder, record)) });
   }
   return items.sort((a, b) => b.deleted - a.deleted);
 }
@@ -382,7 +470,7 @@ async function restore(folder: Folder, botId: string, id: string) {
   if (!record) fail(404, "missing");
   const name = pathNames(record.path).at(-1);
   if (name === undefined) fail(400, "bad path");
-  if (!(await isFolder(folder, parentOf(record.path)))) fail(409, "gone");
+  if (!(await canRestore(folder, record))) fail(409, "gone");
   const parent = await place(folder, parentOf(record.path));
   if ((await taken(parent.real)).has(sameName(name))) fail(409, "exists");
   await moveFile(join(keep(botId), "bin", record.id), join(parent.real, name));
@@ -444,6 +532,7 @@ export function createFoldersPane(folderOf: (botId: string) => string | null | u
           if (route === "list") return json(res, 200, { platform: process.platform, ...(await list(folder, query("path"))), pin: await pinned(folder, botId), bin: (await loadBin(botId)).length });
           if (route === "search") return json(res, 200, { platform: process.platform, ...(await search(folder, query("q"), () => res.destroyed)) });
           if (route === "tree") return json(res, 200, await tree(folder));
+          if (route === "live") return live(res, folder);
         } else if (req.method === "POST") {
           if (route === "copy") return json(res, 201, await queued(botId, () => copy(folder, req, url)));
           const body = z.record(z.string(), z.unknown()).catch({}).parse(await readBody(req, 64_000));

@@ -3,12 +3,13 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import type { MapSnapshot } from "../shared/map-pane.ts";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { MapRepo, MapSnapshot } from "../shared/map-pane.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
 import { mapCommitDiff, mapFileDiff, mapFiles as mapChanges, mapFork, mapGit, mapHead, mapDiffLines, mapRepoFiles, mapWalkFiles, MAP_LINE_LIMIT } from "./map-git.ts";
 import { createMapPane, type MapPaneRecord } from "./map-pane.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { openSse } from "./testing/sse.ts";
 import { watchMapPanes } from "./map-events.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 
@@ -37,6 +38,21 @@ function repo() {
   git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial");
   return { root, git, base: git("rev-parse", "HEAD") };
 }
+
+it("updates the helper's file list when an untracked name changes", async () => {
+  const { root, base } = repo();
+  const map = await open([{ sessionId: "pane-a", cwd: root, baseHead: base }]);
+  const paths = () => fetch(`${map.url}/repo?worker=pane-a`).then(res => res.json()).then(data => (data as MapRepo).paths.sort());
+  writeFileSync(join(root, "old.ts"), "draft");
+  const first = await map.until(data => data.workers[0].files.some(file => file.path === "old.ts"));
+  expect(await paths()).toEqual(["file.ts", "old.ts"]);
+  rmSync(join(root, "old.ts"));
+  writeFileSync(join(root, "new.ts"), "draft");
+  const next = await map.until(data => data.workers[0].files.some(file => file.path === "new.ts"));
+  expect(next.workers[0].repoRevision).not.toBe(first.workers[0].repoRevision);
+  expect(await paths()).toEqual(["file.ts", "new.ts"]);
+  map.close();
+});
 
 it("keeps committed, staged, unstaged and untracked edits against launch HEAD", async () => {
   const { root, git, base } = repo();
@@ -750,6 +766,20 @@ it("names the bot's project folder while it has no helpers", async () => {
   map.close();
 });
 
+it.each([true, false])("keeps files readable without git with a known launch commit: %s", async (known) => {
+  const { root, base } = repo();
+  vi.stubEnv(Object.keys(process.env).find(key => key.toUpperCase() === "PATH") ?? "PATH", root);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const map = await open([{ sessionId: "pane-a", cwd: root, baseHead: known ? base : null }]);
+  expect((await map.until(() => true)).workers[0]).toMatchObject({ git: false, error: true, gitMissing: true });
+  expect(await fetch(`${map.url}/repo?worker=pane-a`).then(res => res.json())).toMatchObject({ paths: ["file.ts"] });
+  expect(await fetch(`${map.url}/raw?worker=pane-a&path=file.ts`).then(res => res.text())).toBe("const before = 1;\n");
+  writeFileSync(join(root, "added.ts"), "new");
+  await map.until(data => !!data.workers[0].repoRevision);
+  expect(await fetch(`${map.url}/repo?worker=pane-a`).then(res => res.json())).toMatchObject({ paths: ["added.ts", "file.ts"] });
+  map.close();
+});
+
 it("recognizes non-git folders", async () => {
   const folder = mkdtempSync(join(tmpdir(), "wink-map-plain-"));
   roots.push(folder);
@@ -770,6 +800,7 @@ it("shows a worker's new files in a folder without git as they land", async () =
   writeFileSync(join(root, "01_notes.md"), "one\n");
   const after = await map.until(data => data.workers[0].editedAt > 0);
   expect(after.workers[0]).toMatchObject({ git: false, files: [] });
+  expect(after.workers[0].repoRevision).toBeTruthy();
   expect(await fetch(`${map.url}/repo?worker=pane-p`).then(res => res.json())).toMatchObject({ paths: ["01_notes.md"] });
   writeFileSync(join(root, "02_notes.md"), "two\n");
   await map.until(data => data.workers[0].editedAt > after.workers[0].editedAt);
@@ -907,6 +938,26 @@ it("lists every file of a repo whose file list runs past the usual git output ca
   expect(paths.join("").length).toBeGreaterThan(512 * 1024);
 }, 60_000);
 
+it("shows the lines settled in a merge against its first parent", async () => {
+  const { root, git, base } = repo();
+  const commit = (text: string) => {
+    writeFileSync(join(root, "file.ts"), text + "\n");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", text);
+  };
+  git("switch", "-qc", "other");
+  commit("other");
+  git("switch", "-qc", "ours", base);
+  commit("ours");
+  expect(() => git("-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "other")).toThrow();
+  commit("settled");
+  const sha = git("rev-parse", "HEAD");
+  const map = await open([{ sessionId: "pane-a", cwd: root, baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  expect(await fetch(`${map.url}/commit?worker=pane-a&sha=${sha}`).then(res => res.json())).toMatchObject({ files: [{ path: "file.ts", added: 1, removed: 1 }] });
+  expect((await mapCommitDiff(root, sha, "file.ts")).lines).toMatchObject([{ kind: "remove", text: "ours" }, { kind: "add", text: "settled" }]);
+  map.close();
+});
+
 it("reads one commit's files and diff, and serves a worker's own file to a file tab after the stream closes", async () => {
   const { root, git, base } = repo();
   writeFileSync(join(root, "file.ts"), "const after = 2;\n");
@@ -930,6 +981,23 @@ it("reads one commit's files and diff, and serves a worker's own file to a file 
   expect([raw.status, raw.headers.get("content-type"), raw.headers.get("content-security-policy"), await raw.text()]).toEqual([200, "text/plain; charset=utf-8", "sandbox", "const after = 2;\n"]);
   for (const path of ["../outside.ts", ".git/config", "missing.ts"]) expect((await fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}`)).status).toBe(404);
   expect((await fetch(`${map.url}/raw?worker=pane-z&path=file.ts`)).status).toBe(404);
+});
+
+it("tells a file tab each change of its file, and that it is gone", async () => {
+  const { root, base } = repo();
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  map.close();
+  const url = `${map.url}/raw?worker=pane-a&path=file.ts`;
+  const stream = await openSse(url);
+  onTestFinished(stream.close);
+  const mark = (await fetch(url)).headers.get("x-file-mark");
+  await stream.until(state => state === mark);
+  writeFileSync(join(root, "file.ts"), "const live = 3;\n");
+  await stream.until(state => /-16$/.test(state));
+  rmSync(join(root, "file.ts"));
+  await stream.until(state => state === null);
+  expect((await fetch(url)).headers.get("x-file-gone")).toBe("1");
 });
 
 it("leaves no file open for a file tab that closed before it loaded", async () => {

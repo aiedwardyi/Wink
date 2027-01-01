@@ -842,6 +842,50 @@
       "kind": "independent"
     },
     {
+      "model": "grok-5",
+      "effort": "low",
+      "value": 40.8807323232323,
+      "cost_per_task": 0.25290033700075754,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-31T22:25:49.363Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "medium",
+      "value": 45.1633080808081,
+      "cost_per_task": 0.7820932745636362,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-31T22:25:49.363Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "high",
+      "value": 47.8293939393939,
+      "cost_per_task": 1.4118300207666665,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-31T22:25:49.363Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "max",
+      "value": 44.7480050505051,
+      "cost_per_task": 3.348415079559088,
+      "cost_benchmark": "aa-frontiercode",
+      "cost_source": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "source_url": "https://artificialanalysis.ai/evaluations/frontiercode-2-0",
+      "retrieved_at": "2026-12-31T22:25:49.363Z",
+      "kind": "independent"
+    },
+    {
       "model": "muse-ember-1.1",
       "effort": "high",
       "value": 25.9322474747475,

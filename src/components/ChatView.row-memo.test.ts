@@ -98,6 +98,53 @@ afterEach(() => {
 });
 
 describe("ChatView settled rows", () => {
+  it("leaves 40 answered replies alone when a new choice lands and changes", async () => {
+    const view = await mount();
+    try {
+      const rows: Message[] = [];
+      const old = Array.from({ length: 40 }, (_, i) => {
+        const id = `reply-${i}`;
+        rows.push({ id, parentId: rows.at(-1)?.id, at: rows.length + 1, role: "bot", kind: "text", text: i % 4 ? "Done." : "Background?\n- Red\n- Blue" });
+        rows.push({ id: `answer-${i}`, parentId: id, at: rows.length + 1, role: "user", kind: "text", text: "Red" });
+        return id;
+      });
+      rows.push({ id: "border", parentId: rows.at(-1)?.id, at: 81, role: "bot", kind: "text", text: "Border?\n- Red\n- Blue" });
+      const current = { ...bot, messages: rows, activeLeafId: "border" };
+      await act(async () => harness.dispatch!({ type: "hydrate", bots: [current], groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } }));
+      const before = bubbleHooks(view.host);
+      expect(old.filter((id) => before.has(id))).toHaveLength(40);
+      expect(view.host.querySelectorAll("section[data-answered]")).toHaveLength(10);
+      const picked = () => view.host.querySelector('[data-mid="border"] section[data-answered]')?.textContent;
+      const message: Message = { id: "choice", parentId: "border", at: 82, role: "user", kind: "text", text: "Red" };
+      await act(async () => harness.dispatch!({ type: "messageAdded", threadId: bot.threadId, message }));
+      const added = bubbleHooks(view.host);
+      expect(picked()).toContain("Red✓");
+      await act(async () => harness.dispatch!({ type: "messagePatched", threadId: bot.threadId, message: { ...message, text: "Blue" } }));
+      const patched = bubbleHooks(view.host);
+      expect(picked()).toContain("Blue✓");
+      expect({
+        added: old.filter((id) => before.get(id) !== added.get(id)).length,
+        patched: old.filter((id) => added.get(id) !== patched.get(id)).length,
+      }).toEqual({ added: 0, patched: 0 });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("does not give an ordinary reply a changing answer", async () => {
+    const view = await mount();
+    try {
+      const before = bubbleHooks(view.host);
+      const message = { ...messages[2], replyToId: "b1", text: "Different question" };
+      await act(async () => harness.dispatch!({ type: "messagePatched", threadId: bot.threadId, message }));
+      const after = bubbleHooks(view.host);
+      expect(after.get("u2")).not.toBe(before.get("u2"));
+      expect(after.get("b1")).toBe(before.get("b1"));
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("keeps settled bubbles from re-rendering when another row lands", async () => {
     const view = await mount();
     try {

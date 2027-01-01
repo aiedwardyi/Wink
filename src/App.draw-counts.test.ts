@@ -140,6 +140,8 @@ it("opens the phone list and closes it on the current bot without redrawing ever
   again = new Map();
   await click("[data-phone-menu]");
   expect($("[data-phone-menu]")!.getAttribute("aria-expanded")).toBe("true");
+  expect.soft(again.get("SidebarBotListItem") ?? 0).toBeLessThanOrEqual(1);
+  expect.soft(again.get("SidebarGroupListItem") ?? 0).toBe(0);
   await click('[data-sidebar-row-id="b0"] [role=button]');
   expect($("[data-phone-menu]")!.getAttribute("aria-expanded")).toBe("false");
   expect.soft(again.get("BotListItem") ?? 0).toBeLessThanOrEqual(2);
@@ -193,11 +195,14 @@ it("draws only what an action changes, with 40 bots and a chat of 300 lines", as
   }, ["Bubble", "Sidebar"]);
 }, 60_000);
 
-it("answers a switch with the newest rows, then mounts the rest above them", async () => {
-  const rows = () => document.querySelectorAll('[data-mid^="m1-"]').length;
+it.each([["bot", "m1", '[data-sidebar-row-id="b1"] [role=button]'], ["group", "room", '[data-sidebar-row-id="g"] [data-list-press]']])("answers a switch to a %s with the newest rows, then mounts the rest above them", async (kind, lines, row) => {
+  if (kind === "group") await emit({ kind, group: {
+    id: "g", threadId: "room", name: "Room", memberIds: ["b1"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: chain("room", LINES),
+  } });
+  const rows = () => document.querySelectorAll(`[data-mid^="${lines}-"]`).length;
   const press = async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
-    $('[data-sidebar-row-id="b1"] [role=button]')!.click();
+    $(row)!.click();
     // a click's own draw lands in microtasks, the rest of the tail in a later task
     for (let i = 0; i < 5; i++) await Promise.resolve();
     const first = rows();
@@ -205,7 +210,7 @@ it("answers a switch with the newest rows, then mounts the rest above them", asy
     return first;
   };
   expect(await press()).toBe(10);
-  expect($('[data-mid="m1-299"]')).toBeTruthy();
+  expect($(`[data-mid="${lines}-299"]`)).toBeTruthy();
   await shown(() => rows() === 40);
 
   await click('[data-sidebar-row-id="b0"] [role=button]');

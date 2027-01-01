@@ -1,5 +1,5 @@
 import { MESSAGE_PAGE, type Group, type Message } from "@/state/store";
-import { needsYou, openRequests } from "./open-question";
+import { openQuestions, visibleRequests } from "./open-question";
 import { request } from "./api-request";
 import { hostJobLines, joinedJobLines, type GroupJobsInput, type JobPage } from "./group-jobs";
 import { fetchOlderPage } from "./message-pages";
@@ -30,8 +30,7 @@ export function withOwnAsks(working: GroupJobsInput["working"], lines: JobPage["
 
 export function localActivity(group: Group, room: Omit<GroupJobsInput, "lines">, label: string): GroupJobsInput {
   const page = hostActivity(group.threadId, group.messages, room.host, group.hasMore, group.hosted?.roomId);
-  const open = needsYou(group);
-  const questions = [...open.questions, ...(open.request ? openRequests(group.messages) : [])];
+  const questions = [...openQuestions(group), ...visibleRequests(group)];
   const pending = questions.flatMap(row => row.from ? [{ id: row.id, botId: row.from.botId, at: row.at, card: row.card, askId: row.turnLineId }] : []);
   const { taskState } = group;
   const mainId = mainSpeakerId(group);

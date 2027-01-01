@@ -9,6 +9,7 @@ import { GOOGLE_BINDING_FILE } from "./google-sync.ts";
 import { readSyncOperations } from "./profile-sync.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
+import { freePortBlock } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -23,9 +24,6 @@ let root: string;
 let folder: string;
 let pcs: PC[];
 const homes = new Map<string, string>();
-// the server also listens beside its own port
-const firstPort = 30_000 + Math.floor(Math.random() * 200) * 100;
-let boots = 0;
 
 async function boot(name: string): Promise<PC> {
   let home = homes.get(name);
@@ -37,7 +35,7 @@ async function boot(name: string): Promise<PC> {
   mkdirSync(dataDir, { recursive: true });
   // one unknown driver: no CLI probes, no network
   if (!existsSync(join(dataDir, "config.json"))) writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: { ghost: { driver: "not-a-real-driver", displayName: "Ghost" } } }));
-  const port = firstPort + 20 * boots++;
+  const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
   const child = spawnHarness(process.execPath, [join(ROOT, "server", "index.ts")], {
     cwd: ROOT,

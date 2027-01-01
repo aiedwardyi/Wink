@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 
 import { DATA_DIR } from "../../server/config.ts";
+import { buildMediaIndex } from "../../server/media-index.ts";
 import { withMessageTransaction } from "../../server/message-db.ts";
 import { Store } from "../../server/store.ts";
 import { createThreadRoutes } from "../../server/thread-routes.ts";
@@ -23,6 +24,26 @@ const AT = 1_790_000_000;
 const file = (key: string, at = 0): MediaFile => ({ key, name: key, at, src: key, image: true });
 
 describe("media index", () => {
+  it.each([true, false])("opens a large picture whole in live and indexed Media with inline preview %s", async (inline) => {
+    const path = "/photos/lake.png";
+    const text = (inline ? '<attached-image path="/att/small.webp" />\n' : "") + `<attached-file path="${path}" size="13000000" preview="/att/small.webp" />`;
+    const message = { id: "m1", role: "user" as const, kind: "text" as const, at: AT * 1000, text };
+    const wire = await buildMediaIndex("t1", [message]);
+    const live = chatMedia("t1", [message]);
+    expect(live.map((file) => file.src)).toEqual([linkedFileSrc("t1", path)]);
+    expect(decodeMedia("t1", { v: "1", ...wire })).toEqual(live);
+  });
+
+  it("opens the hosted group's PDF copies in attachment order, even with equal names", () => {
+    const text = ["one", "two"].map((dir) => `<attached-file path="/${dir}/map.pdf" name="map.pdf" />`).join("\n");
+    const roomCopies = ["a", "b"].map((id) => ({ id, name: "map.pdf", type: "application/pdf", bytes: 9 }));
+    const message: Message = { id: "m1", at: 1, role: "user", kind: "text", text, roomCopies };
+    const urls = (line: Message) => chatMedia("t1", [line], "room").map((file) => file.tap?.src);
+    expect(urls(message)).toEqual(["/api/rooms/room/files/a", "/api/rooms/room/files/b"]);
+    expect(urls({ ...message, roomCopies: roomCopies.slice(1) })).toEqual([undefined, undefined]);
+    expect(urls({ ...message, roomCopies: [{ ...roomCopies[0]!, deleted: true }, roomCopies[1]!] })).toEqual(["/api/rooms/room/files/b"]);
+  });
+
   it("draws a hosted group's room files the way its room's own Media list draws them", () => {
     const at = AT * 1000;
     const roomFiles = [

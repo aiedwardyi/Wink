@@ -79,6 +79,21 @@ describe("plain user links", () => {
   });
 });
 
+describe("a line sent while the bot works", () => {
+  it("claims a read only with a receipt", async () => {
+    const line = { at: 1, role: "user", kind: "text", steered: true, text: "Use the blue route." } as const;
+    const read = { ...line, id: "read", steerRead: true };
+    const current = bot([{ ...line, id: "pending" }, { ...line, id: "stopped", stopped: true }, read]);
+    const host = await mount([current], [], createElement(ChatView, { bot: current }));
+    const content = (id: string) => host.querySelector(`[data-mid="${id}"] [data-orbit-message-content]`)!;
+    for (const id of ["pending", "stopped"]) {
+      expect(content(id).textContent).toContain("sent mid-turn");
+      expect(content(id).querySelector('[title*="The bot read it"]')).toBeNull();
+    }
+    expect(content("read").querySelector('[title*="The bot read it"]')).not.toBeNull();
+  });
+});
+
 describe("a row sent from a call", () => {
   it.each([["user", "order"], ["user", "ask"], ["bot", "ask"]] as const)("leads a %s %s row's text with a phone and keeps the footer of any other row", async (role, tag) => {
     const id = "c-0123456789ab";
@@ -98,7 +113,98 @@ describe("a row sent from a call", () => {
   });
 });
 
+it.each([false, true])("keeps a typed title with the visible question on the returning screen (phone: %s)", async (phone) => {
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: phone && query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+  const ask = (id: string, subtitle: string, options: string[], at: number): Message => ({
+    id, role: "bot", kind: "options", at, card: { title: "Your bot has a question", subtitle, options, askUser: true, staysOpen: true },
+  });
+  const current = bot([
+    { id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: "app-maker-12345678" },
+    ask("ideas", "What shall I make?", ["A universe", "Checklist", "Colors"], 2),
+    { id: "poem", role: "user", kind: "text", at: 3, text: "Write a poem about space instead." },
+    ask("title", "What title should the poem have?", [], 4),
+  ]);
+  const host = await mount([current], [], createElement(ChatView, { bot: current }));
+  await vi.waitFor(() => expect(host.querySelector("[data-pending-question]")?.textContent).toContain("What title"));
+  const sent: { text: string; cardId?: string }[] = [];
+  const before = fetch;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/messages") || init?.method !== "POST") return before(url, init);
+    sent.push(JSON.parse(String(init.body)));
+    return Promise.resolve(Response.json({ ok: true, threadId: current.threadId }, { status: 202 }));
+  });
+  const box = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "A universe");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    if (phone) host.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click();
+    else box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await vi.waitFor(() => expect(sent.map(line => line.text)).toEqual(["A universe"]));
+  expect(sent[0]!.cardId).not.toBe("ideas");
+});
+
 describe("a question that is only choices", () => {
+  it.each(["chat", "group"])("keeps a nested code sample in the %s transcript", async where => {
+    const sample = "Example prompt\n\n1. ```text\n   Publish now?\n   - Yes\n   - No\n   ```";
+    const current = bot([question("sample", sample)]);
+    const group = { id: "team", name: "Team", threadId: "t", memberIds: [current.id], messages: current.messages, setupCompletedAt: 1, defaultResponder: { kind: "mentions" } } as Group;
+    const host = await mount([current], where === "group" ? [group] : [], where === "chat"
+      ? createElement(ChatView, { bot: current }) : createElement(GroupView, { group }));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const row = host.querySelector('[data-mid="sample"]')!;
+    expect(row.textContent).toContain("Example prompt");
+    expect([Boolean(row.querySelector("section button")), row.querySelector("pre")?.textContent?.includes("Publish now?")]).toEqual([false, true]);
+  });
+
+  it("keeps the nearest list through a note that also asks a question", async () => {
+    const current = bot([
+      question("edge", "Border?\n- Red\n- Blue"),
+      question("note", "Need help?\nYou can change this later."),
+      { id: "pick", role: "user", kind: "text", at: 3, text: "Red" },
+    ]);
+    const host = await mount([current], [], createElement(ChatView, { bot: current }));
+    expect(host.querySelector('[data-mid="edge"] section[data-answered] button')?.textContent).toContain("Red✓");
+  });
+
+  it.each([
+    [undefined, "Border?"],
+    ["bg", "Background?"],
+  ])("checks only the list answered by Red with reply target %s", async (replyToId, heading) => {
+    const current = bot([
+      question("bg", "Background?\n- Red\n- Blue"),
+      question("edge", "Border?\n- Red\n- Blue"),
+      { id: "pick", role: "user", kind: "text", at: 3, text: "Red", replyToId },
+    ]);
+    const host = await mount([current], [], createElement(ChatView, { bot: current }));
+    const answered = [...host.querySelectorAll("section[data-answered]")];
+    expect(answered.map((card) => card.querySelector("h2")?.textContent)).toEqual([heading]);
+    expect(answered[0].querySelector("button")?.textContent).toContain("Red✓");
+  });
+
+  it("keeps a custom answer after a choice list", async () => {
+    const current = bot([
+      question("bg", "Background?\n- Red\n- Blue"),
+      { id: "pick", role: "user", kind: "text", at: 3, text: "Green" },
+    ]);
+    const host = await mount([current], [], createElement(ChatView, { bot: current }));
+    expect(host.querySelector("section[data-answered] h2")?.textContent).toBe("Background?");
+    for (const button of host.querySelectorAll("section button")) expect(button.textContent).not.toContain("✓");
+  });
+
+  it.each(["before", "after"])("keeps code and prose %s a usable list", async (where) => {
+    const choices = "Which one?\n- Red\n- Blue";
+    const code = "~~~js\nripple()\n~~~";
+    const current = bot([question("q1", "Try this:\n" + (where === "before" ? code + "\n" + choices : choices + "\n" + code))]);
+    const host = await mount([current], [], createElement(ChatView, { bot: current }));
+    const row = host.querySelector('[data-mid="q1"]')!;
+    const count = (word: string) => row.textContent!.split(word).length - 1;
+    for (const word of ["ripple()", "Try this:", "Which one?", "Red", "Blue"]) expect(count(word)).toBe(1);
+    expect([...row.querySelectorAll<HTMLButtonElement>("section button")].map((button) => button.disabled)).toEqual([false, false]);
+  });
+
   it("draws no empty bubble above the chips in a chat", async () => {
     const current = bot([question("q1", "Which one?\n- Red\n- Blue")]);
     const host = await mount([current], [], createElement(ChatView, { bot: current }));

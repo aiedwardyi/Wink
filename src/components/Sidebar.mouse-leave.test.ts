@@ -190,3 +190,20 @@ it("keeps the rows still while the mouse crosses the chat on its way to them", a
   await go(document.body, ui.chat);
   expect(first(ui.host)).toBe("b0");
 });
+
+it("keeps the end of the list under a folded heading until the mouse is gone", async () => {
+  const ui = await mount(true);
+  await act(async () => ui.dispatch({ type: "botPatched", bot: { ...bot(3), section: "Kitchen" } }));
+  const list = ui.host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  Object.defineProperty(list, "clientHeight", { value: 500 });
+  list.scrollTop = 300;
+  const heading = ui.host.querySelector<HTMLElement>('[data-section="Kitchen"] button')!;
+  const height = () => (list.firstElementChild as HTMLElement).style.minHeight;
+  await go(null, heading);
+  for (const open of ["false", "true", "false"]) {
+    await act(async () => heading.click());
+    expect([heading.getAttribute("aria-expanded"), height()]).toEqual([open, "800px"]);
+  }
+  await go(heading, ui.chat);
+  expect(height()).toBe("");
+});

@@ -252,7 +252,7 @@ describe("sourced data", () => {
 
   it("charts Legal Research Bench v2 for picker models at each run's own cost", () => {
     const legal = MODEL_INDEX_ENTRIES.filter((e) => e.index === "legal");
-    expect([...new Set(indexView("legal", withJennova()).points.map((e) => e.model))].sort()).toEqual(PICKER_MODEL_IDS.filter((id) => id !== "claude-fable-5-1").sort());
+    expect([...new Set(indexView("legal", withJennova()).points.map((e) => e.model))].sort()).toEqual(PICKER_MODEL_IDS.filter((id) => id !== "claude-fable-5-1" && id !== "grok-5").sort());
     for (const e of legal.filter((e) => e.model !== "glimmer-1.5")) {
       expect([e.benchmark, e.costBenchmark, e.costSource], e.model).toEqual(["vals-legal-research", "vals-legal-research", "https://www.vals.ai/benchmarks/legal_research"]);
       expect(e.cost, e.model).toBeGreaterThan(0);
@@ -270,7 +270,7 @@ describe("sourced data", () => {
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
     expect(new Set(points.map((e) => e.model)).size).toBe(11);
-    expect(missing.map((e) => e.model).sort()).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "gemini-helium", "glimmer-1.5", "muse-ember-1.1"]);
+    expect(missing.map((e) => e.model).sort()).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "gemini-helium", "glimmer-1.5", "grok-5", "muse-ember-1.1"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
       expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.4.json");

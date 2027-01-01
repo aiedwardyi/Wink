@@ -46,7 +46,9 @@ describe("pingForMailbox", () => {
   it("pings FAIL and BLOCKED reports in plain words with the first sentence", () => {
     expect(pingForMailbox("Scout", "FAIL PHONE-PING branch=x sha=abc dirty=no\nThe build broke on Windows. Logs are in out.txt.", icon)).toEqual({
       title: "Scout: worker failed",
+      titleKo: "Scout: 작업자의 작업이 실패했어요",
       message: "PHONE-PING failed: The build broke on Windows.",
+      messageKo: "PHONE-PING의 작업이 실패했어요: The build broke on Windows.",
       icon,
       tags: ["warning"],
     });

@@ -39,6 +39,7 @@ const COPY = {
   pageLines: "who it is and its chat",
   activeLeafId: "who it is and its chat",
   pinnedMessageId: "who it is and its chat",
+  earlierRequests: "who it is and its chat",
   workerPermissions: "who it is and its chat",
   workerStatusLater: "who it is and its chat",
 

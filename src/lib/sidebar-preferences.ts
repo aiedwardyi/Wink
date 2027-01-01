@@ -50,10 +50,11 @@ export function dockedDetailsWidth(settingsOpen: boolean, selectedIsGroup: boole
   return settingsOpen && !selectedIsGroup && botCount > 0 ? DETAILS_PANEL_WIDTH : 0;
 }
 
-/** The saved width, given up only as far as the chat column needs.
+/** The saved width, given up only as far as the chat column needs, or as the drawer's screen is wide.
  * A docked aside takes it from the same viewport, so it belongs in the budget. */
 export function fitSidebarWidth(width: number, viewportWidth: number, asideWidth = 0): number {
-  if (!Number.isFinite(viewportWidth) || viewportWidth < SIDEBAR_INLINE_BREAKPOINT) return width;
+  if (!Number.isFinite(viewportWidth)) return width;
+  if (viewportWidth < SIDEBAR_INLINE_BREAKPOINT) return Math.min(width, viewportWidth);
   const aside = Number.isFinite(asideWidth) ? Math.max(0, asideWidth) : 0;
   return Math.min(width, Math.max(SIDEBAR_MIN_WIDTH, viewportWidth - CHAT_MIN_WIDTH - aside));
 }
@@ -262,7 +263,7 @@ function parseSidebarOrder(raw: string | null): SidebarOrder | null {
       for (const [sectionId, rawItems] of Object.entries(record.itemOrder)) {
         if (sectionId.length === 0 || !Array.isArray(rawItems)) continue;
         const items = rawItems.filter((id): id is string => typeof id === "string" && id.length > 0);
-        itemOrder[sectionId] = [...new Set(items)].slice(0, 100);
+        itemOrder[sectionId] = [...new Set(items)];
       }
     }
     const pinned = z.array(z.string().min(1)).safeParse(record.pinnedOrder);
@@ -294,7 +295,7 @@ export function saveSidebarOrder(
     const itemOrder: Record<string, string[]> = {};
     for (const [sectionId, ids] of Object.entries(order.itemOrder)) {
       if (!sectionId) continue;
-      itemOrder[sectionId] = [...new Set(ids.filter((id) => id.length > 0))].slice(0, 100);
+      itemOrder[sectionId] = [...new Set(ids.filter((id) => id.length > 0))];
     }
     const pinnedOrder = order.pinnedOrder && [...new Set(order.pinnedOrder.filter((id) => id.length > 0))].slice(0, 100);
     target?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ sectionOrder, itemOrder, pinnedOrder }));

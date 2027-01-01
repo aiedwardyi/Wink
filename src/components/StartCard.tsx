@@ -8,7 +8,7 @@ import { useCopyText } from "@/lib/clipboard";
 import { TAPPED } from "@/lib/composer-attachments";
 import { onThisPc } from "@/lib/devices-setup";
 import { groupCreatePayload } from "@/lib/group-wizard";
-import { endGuestLink, makeGuestLink } from "@/lib/guest-link";
+import { endGuestLink, linking, makeGuestLink } from "@/lib/guest-link";
 import { useI18n } from "@/lib/i18n";
 import { noAiYet } from "@/lib/no-ai-yet";
 import { openQuestions, pinnedQuestion } from "@/lib/open-question";
@@ -17,14 +17,15 @@ import { openFile } from "@/lib/open-file";
 import { openGroupPeople, showPane } from "@/lib/show-pane";
 import { LazyFallback, lazyView } from "@/lib/stale-build";
 import { useThreadTurn } from "@/lib/thread-stream";
+import { turnRequest } from "@/lib/turn-request";
 import { withAcceptedMessages } from "@/lib/send-accept";
-import { beginStartFlow, endStartFlows, patchStartFlow, roomStartFlow, rowsSince, setStartLight, START_LINES, startFlow, startQuestion, startRoom, useStartFlow, type StartFlow, type StartLine, type Typed } from "@/lib/start-flow";
+import { beginStartFlow, endStartFlows, patchStartFlow, roomStartFlow, rowsSince, landStart, setStartLight, START_LINES, startFlow, startLanding, startQuestion, startRoom, useLanded, useStartFlow, type StartFlow, type StartLine, type Typed } from "@/lib/start-flow";
 import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { api, useStoreDispatch, useStoreRead, useStoreSelect, visibleMessages, type Bot, type Group } from "@/state/store";
 import { ImportMemoryCard } from "./ImportMemoryCard";
 import { StartPage } from "./StartPage";
 import { startEngine, StartSignIn } from "./StartSignIn";
-import { brokeOff, modelOf, saidMore, showsPicture, signWords } from "./start-signs";
+import { brokeOff, IDEAS_ONLY, modelOf, saidMore, showsPicture, signWords, toldLine } from "./start-signs";
 import { StartButton, StartPicks, StartStep } from "./StartStep";
 import { startWords } from "./start-words";
 import { useStartGlass } from "./use-start-glass";
@@ -32,8 +33,6 @@ import { useWaveCovered } from "./use-wave-ready";
 
 const StartAccess = lazyView(() => import("./StartAccess"));
 
-/** Whose press makes a group's link now: an earlier one, left behind, must not end it. Nobody's once somebody is back in the group. */
-const linking = new Map<string, () => boolean>();
 type Made = { group: Group; scout?: string; lead?: string; game?: string; sendId?: string };
 /** Rooms on their way, by bot and line: whoever comes back meanwhile gets the same one. */
 const making = new Map<string, Promise<Made>>();
@@ -104,7 +103,11 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   // The new player is on the list before their room is.
   if (!busy) called.current = player;
   const words = startWords(locale, called.current);
-  const page = leaving || Boolean(flow?.open) || fresh && !step;
+  const landed = useLanded(bot.threadId) && phone && fresh && !flow && !step;
+  useEffect(() => {
+    if (landed) landStart(bot.threadId, "asked");
+  }, [bot.threadId, landed]);
+  const page = !landed && (leaving || Boolean(flow?.open) || fresh && !step);
   const rows = useMemo(() => visibleMessages(bot), [bot.messages, bot.activeLeafId, bot.hasMore]);
   const since = flow ? rowsSince(rows, flow.after) : [];
   const turn = useThreadTurn(bot.threadId, rows.at(-1)?.id);
@@ -123,9 +126,10 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   }, [glass, page, step, hidden, covered]);
 
   const question = startQuestion(flow, pinnedQuestion(bot, rows) ? openQuestions(bot) : [], rows);
-  const asks = step === "ai" ? "sign-in" : undefined;
+  const paired = useStoreSelect((state) => step === "phone" && flow?.sign === "phoneIn" && noAiYet(state.instances));
+  const asks = step === "ai" || paired;
   useLayoutEffect(() => {
-    patchStartFlow(bot.threadId, { asks });
+    patchStartFlow(bot.threadId, { asks: asks ? "sign-in" : undefined });
     return () => patchStartFlow(bot.threadId, { asks: undefined });
   }, [bot.threadId, asks]);
   const answer = (messageId: string, choice: string) => {
@@ -201,7 +205,6 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   };
   /** Back in, with what stood beside the room. */
   const enter = (room: Group) => {
-    linking.delete(room.id);
     dispatch({ type: "select", id: room.id });
     const inside = startFlow(room.threadId);
     if (startFlow(bot.threadId)?.line === "friend") openGroupPeople(room.threadId);
@@ -242,7 +245,8 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
         dispatch({ type: "groupPatched", group: shared });
       }, undefined, left);
       if (left()) {
-        const ended = "link" in answer && hosted && linking.get(group.id) === own && read().selectedId !== group.id && await endGuestLink(hosted.roomId, false);
+        const guests = "link" in answer && answer.link.guests.length || read().groups.find(({ id }) => id === group.id)?.visitors?.here;
+        const ended = "link" in answer && hosted && linking.get(group.id) === own && !guests && read().selectedId !== group.id && await endGuestLink(hosted.roomId, false);
         if (ended && "problem" in ended) dispatch({ type: "error", message: t(ended.problem) });
         return end();
       }
@@ -291,6 +295,11 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     const now = withAcceptedMessages([...since], read().acceptedSends[bot.threadId]);
     const sends = line === "build" || line === "phone" && handheld.has(line);
     const again = !(sends && saidMore(now)) && (startFlow(bot.threadId)?.sign === "stopped" || !access && !question && (!bot.busy || !turn.signal && rows.at(-1)?.role === "bot") && brokeOff(now));
+    const retry = again && line === "build" ? turnRequest(now, now.at(-1)?.id) : undefined;
+    if (retry?.answersCard && retry.text && !asksNames(now.find((row) => row.id === retry.answersCard)?.card)) {
+      void goIn();
+      return dispatch({ type: "editMessage", botId: bot.id, messageId: retry.id, text: retry.text });
+    }
     const asksGoogle = (line === "friend" || line === "phone" && !handheld.has(line)) && !question && !working.current && (!access || startFlow(bot.threadId)?.sign === "browser");
     if (!asksGoogle && (line !== "duo" || working.current) && !again && (step || now.length)) void goIn();
     else if (line) start(line);
@@ -320,6 +329,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     if (question) dispatch({ type: "dismissCard", botId: bot.id, messageId: question.id });
     presses.current++;
     setBusy(false);
+    if (landed && id) landStart(bot.threadId, "yes");
     beginStartFlow(bot.threadId, id, { after: rows.at(-1)?.id, ...more });
   };
   const start = (id: StartLine, checked = false) => {
@@ -352,8 +362,13 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     const inside = goIn(id, asksInCard ? () => act(id) : undefined);
     const failed = () => fail(id);
     if (id === "build" || fetches) {
-      const [text, sendId] = fetches ? [fetchLine[locale], fetchFileId()] : [makeLine[locale], appMakerId()];
-      return dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, pasted: TAPPED, sendId, onAccepted: () => finish(), onError: failed, onRejected: failed });
+      const names = startLanding(bot.threadId);
+      const makeId = names === "no" ? IDEAS_ONLY + crypto.randomUUID() : appMakerId(names === "yes" ? "scan-" : phone ? "phone-" : "");
+      const [text, sendId] = fetches ? [fetchLine[locale], fetchFileId()] : [makeLine[locale], makeId];
+      return dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, pasted: TAPPED, sendId, onAccepted: () => {
+        if (sendId === makeId && names === "yes") landStart(bot.threadId, null);
+        finish();
+      }, onError: failed, onRejected: failed });
     }
     working.current = false;
     // The photo picker opens only right under the tap; the dial and the pointer wait for their card.
@@ -407,7 +422,10 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
 
   const panel = access && (
     <LazyFallback.Provider value={null}>
-      <StartAccess key={tries} bot={bot} kind={access} close={finish} left={away} onNoRelay={() => setDevices(true)} tell={(sign) => patchStartFlow(bot.threadId, { sign })} ready={() => {
+      <StartAccess key={tries} bot={bot} kind={access} close={finish} left={away} onNoRelay={() => setDevices(true)} tell={(sign) => {
+        if (sign === "phoneIn" && noAiYet(read().instances)) finish();
+        patchStartFlow(bot.threadId, { sign });
+      }} ready={() => {
         if (away()) return finish();
         if (access === "phone") setAccess("pair");
         else {
@@ -419,19 +437,30 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
       }} />
     </LazyFallback.Provider>
   );
-  const at = question ? flow?.line : step === "ai" ? undefined : step;
+  const line = flow && toldLine(flow, rows, phone);
+  const at = question ? line : asks ? undefined : step;
   const fetching = at === "phone" && handheld.has("phone");
-  const looking = at === "build" && step === "build" && flow?.sign !== "stopped" && !question && !since.some((row) => row.role === "bot");
+  const starting = at === "build" && step === "build" && flow?.sign !== "stopped" && !question && !since.some((row) => row.role === "bot");
+  const looking = starting && startLanding(bot.threadId) !== "no";
   const later = question && (question !== since[1] || at === "build" && !asksNames(question.card));
   const told = at && words.steps[fetching || at === "build" ? "fetch" : at === "point" && handheld.has("point") ? "photo" : at];
-  const code = access && flow?.sign === "browser" ? t("settings.sync.waitingGoogle") : at === "phone" && !fetching && (flow?.sign === "scan" || flow?.sign === "expired" || flow?.sign === "phoneIn") ? words.code[flow.sign] : undefined;
+  const code = access && flow?.sign === "browser" ? t("settings.sync.waitingGoogle") : at === "phone" && !fetching && (flow?.sign === "scan" || flow?.sign === "expired" || flow?.sign === "phoneIn") ? flow.sign === "phoneIn" && fresh ? words.landed.pc : words.code[flow.sign] : undefined;
   const [title, ...more] = (question?.card?.subtitle ?? "").split("\n");
   /** Another AI is picked, the file came, the picture is sent: their card has nothing more to ask. */
-  const over = at === "model" ? flow?.done.includes(at) : since.some((row) => fetching ? row.role === "bot" : at === "point" && showsPicture(row));
-  const standing = at && (question || looking || at !== "build" && !over);
+  const over = at === "model" ? flow?.done.includes(at) : at === "phone" && line === "build" || since.some((row) => fetching ? row.role === "bot" : at === "point" && showsPicture(row));
+  const standing = at && (question || starting || at !== "build" && !over);
+  const { note, options: [yes] } = startQuestions[locale].names;
   return (
     <>
-      {step === "ai" && flow && <StartSignIn bot={bot} words={words} glass={glass} on={!page} room={startRoom(flow)} focus={byKey.current} tell={(sign) => patchStartFlow(bot.threadId, { sign })} onReady={moveTo} onCancel={(no) => { cancelled.current = no ? pending.current : null; }} />}
+      {landed && (
+        <StartStep on room={0} title={words.landed.title} note={note}>
+          <div className="start-btns">
+            <StartButton busy={busy} onClick={() => start("build")}>{yes}</StartButton>
+            <StartButton quiet onClick={() => landStart(bot.threadId, "no")}>{words.menu}</StartButton>
+          </div>
+        </StartStep>
+      )}
+      {asks && flow && <StartSignIn bot={bot} words={words} glass={glass} on={!page} room={startRoom(flow)} focus={byKey.current} tell={(sign) => { if (!paired) patchStartFlow(bot.threadId, { sign }); }} onReady={moveTo} onCancel={(no) => { cancelled.current = no ? pending.current : null; }} />}
       {standing && told && (
         <StartStep
           key={later ? question.id : at}
@@ -439,13 +468,13 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
           on={!page}
           look={at === "phone" && !fetching ? "code" : undefined}
           room={START_LINES.indexOf(at)}
-          title={question ? title : code ?? (looking ? signWords("n_names", locale, bot.name) : told.title)}
+          title={question ? title : code ?? (starting ? signWords(looking ? "n_names" : "n_think", locale, bot.name) : told.title)}
           note={question ? more.join("\n") : code ? undefined : looking ? startQuestions[locale].names.note : told.note}
           focus={byKey.current}
         >
           {question ? <StartPicks options={question.card?.options ?? []} details={question.card?.details} onPick={(choice) => answer(question.id, choice)} />
             : told.go && !access && !(at === "phone" && flow?.sign === "phoneIn") && <div className="start-btns"><StartButton busy={busy} onClick={() => act(at)}>{roomStands && told.open || told.go}</StartButton></div>}
-          {panel}
+          {line === flow?.line && panel}
         </StartStep>
       )}
       {page && <StartPage

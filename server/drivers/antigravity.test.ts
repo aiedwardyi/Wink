@@ -547,6 +547,20 @@ describe("Antigravity turns (fake CLI)", () => {
     }
   });
 
+  it.each([["FAKE_AGY_NO_FINAL", "no_final_text"], ["FAKE_AGY_CANCELLED_TOOL", "cancelled_tool"]])("reports %s in Korean and keeps its reason", async (flag, stopReason) => {
+    vi.stubEnv(flag, "1");
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "ko", text: "오늘 할 일을 알려 주세요." });
+      expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: false, stopReason });
+      expect(recorder.events.find(event => event.type === "item.completed" && event.itemType === "assistant_text")).toMatchObject({
+        text: "답장이 중간에 멈췄어요. 다시 해 볼 수 있어요.",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("does not render internal system notices from streamed or final text", async () => {
     const previous = process.env.FAKE_AGY_SYSTEM_NOTICE;
     process.env.FAKE_AGY_SYSTEM_NOTICE = "1";

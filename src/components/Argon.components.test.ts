@@ -10,6 +10,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
   useStore: () => ({ state: mock.state!, dispatch: mock.dispatch }),
   useStoreDispatch: () => mock.dispatch,
   useStoreRead: () => () => mock.state!,
+  useStoreSource: () => ({ get: () => mock.state!, subscribe: () => () => {} }),
   useStoreSelect: (select: (state: AppState) => unknown) => select(mock.state!),
 }));
 vi.mock("./DesktopCapabilities", async (importOriginal) => {

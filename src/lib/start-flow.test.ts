@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 
-import { beginStartFlow, endStartFlows, patchStartFlow, roomStartFlow, startFlow, tickStartFlow } from "./start-flow";
+import { beginStartFlow, endStartFlows, hasLanded, landStart, patchStartFlow, roomStartFlow, startFlow, startLanding, tickStartFlow } from "./start-flow";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -42,6 +42,32 @@ it.each([["blocked", ["getItem", "setItem", "removeItem"]], ["full", ["setItem"]
   expect(startFlow("nova")).toMatchObject({ done: ["build"] });
   endStartFlows();
   expect(startFlow("nova")).toBeUndefined();
+});
+
+it("knows the chat of the scanned code until a line starts there", async () => {
+  landStart("nova");
+  expect([hasLanded("nova"), hasLanded("mira"), startFlow("nova")]).toEqual([true, false, undefined]);
+  expect((await later()).hasLanded("nova")).toBe(true);
+  beginStartFlow("mira", "build");
+  expect(hasLanded("nova")).toBe(true);
+  beginStartFlow("nova", "build");
+  expect(hasLanded("nova")).toBe(false);
+  expect((await later()).hasLanded("nova")).toBe(false);
+});
+
+it("keeps a no in its chat after the page was closed for good, not where nobody saw the question", async () => {
+  for (const chat of ["nova", "mira"]) landStart(chat);
+  landStart("nova", "asked");
+  for (const chat of ["nova", "mira"]) beginStartFlow(chat, "build");
+  endStartFlows();
+  expect((await later()).startLanding("nova")).toBe("no");
+  expect(startLanding("mira")).toBeUndefined();
+});
+
+it("holds a no where storage takes nothing", () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+  landStart("nova", "no");
+  expect(startLanding("nova")).toBe("no");
 });
 
 it("begins a line with nothing of the one before but the other ticks", () => {

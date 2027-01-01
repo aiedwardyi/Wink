@@ -1,16 +1,18 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { appendFileSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { link, open, rename, unlink } from "node:fs/promises";
+import { createServer, IncomingMessage, ServerResponse, type Server } from "node:http";
+import { Socket, type AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 
 import { validName, type CopyManifest } from "../shared/folders-pane.ts";
 import { DATA_DIR } from "./config.ts";
 import { createFoldersPane, pathNames } from "./folders-pane.ts";
+import { openSse } from "./testing/sse.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
-const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[], listed: undefined as ((path: string) => Promise<void> | void) | undefined, made: undefined as ((path: string) => void) | undefined }));
+const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[], listed: undefined as ((path: string) => Promise<void> | void) | undefined, looked: undefined as ((path: string) => Promise<void> | void) | undefined, made: undefined as ((path: string) => void) | undefined, moving: undefined as ((to: string) => void) | undefined, taking: undefined as ((path: string) => void) | undefined, step: undefined as (() => void) | undefined }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   const bin = (path: unknown) => /[\\/]bin[\\/]/.test(String(path));
@@ -21,11 +23,26 @@ vi.mock("node:fs/promises", async (original) => {
       disk.made?.(String(args[0]));
       return made;
     },
-    rename: async (from: string, to: string) => {
+    link: vi.fn(async (from: string, to: string) => {
+      disk.step?.();
+      disk.moving?.(to);
+      disk.taking?.(to);
+      if (disk.otherDrive && (bin(from) || bin(to))) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      return fs.link(from, to);
+    }),
+    unlink: vi.fn(async (path: string) => {
+      disk.step?.();
+      return fs.unlink(path);
+    }),
+    rename: vi.fn(async (from: string, to: string) => {
+      disk.step?.();
+      disk.moving?.(to);
+      disk.taking?.(to);
       if (disk.otherDrive && (bin(from) || bin(to))) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
       return fs.rename(from, to);
-    },
+    }),
     copyFile: async (...args: Parameters<typeof fs.copyFile>) => {
+      disk.reads.push(String(args[0]));
       await fs.copyFile(...args);
       if (disk.badCopy) await fs.writeFile(args[1], "changed");
     },
@@ -35,11 +52,19 @@ vi.mock("node:fs/promises", async (original) => {
     },
     open: async (...args: Parameters<typeof fs.open>) => {
       if (args[1] === undefined || args[1] === "r") disk.reads.push(String(args[0]));
+      if (args[1] === "wx") disk.taking?.(String(args[0]));
+      if (args[1] === "wx") disk.step?.();
       return fs.open(...args);
     },
     readdir: async (...args: Parameters<typeof fs.readdir>) => {
       await disk.listed?.(String(args[0]));
       return fs.readdir(...args);
+    },
+    lstat: async (...args: Parameters<typeof fs.lstat>) => {
+      disk.step?.();
+      const info = await fs.lstat(...args);
+      await disk.looked?.(String(args[0]));
+      return info;
     },
     readFile: async (...args: Parameters<typeof fs.readFile>) => {
       disk.reads.push(String(args[0]));
@@ -91,7 +116,7 @@ type Reply = { error?: string; id: string; path: string; pin: string | null; bin
 beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    void pane.handle(req, res, "bot1", url.pathname.slice(1), url);
+    void pane.handle(req, res, "bot1", url.pathname.slice(1), url).catch((error: Error) => res.destroy(error));
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -344,6 +369,191 @@ describe("folders pane move", () => {
 });
 
 describe("folders pane rename", () => {
+  beforeEach(() => {
+    vi.mocked(link).mockReset();
+    vi.mocked(rename).mockReset();
+    vi.mocked(unlink).mockReset();
+  });
+
+  it.each(["EPERM", "EISDIR", "ENOTSUP", "ENOSYS", "UNKNOWN", "EACCES", "ENOTTY"])("renames a file on a drive that refuses hard links with %s", async (code) => {
+    put("draft.txt");
+    utimesSync(join(root, "draft.txt"), 1_700_000_000, 1_700_000_000);
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+    expect(await post("rename", { path: "draft.txt", name: "final.txt" })).toEqual({ status: 200, body: { path: "final.txt" } });
+    expect(read("final.txt")).toBe("draft.txt");
+    expect(statSync(join(root, "final.txt")).mtimeMs).toBe(1_700_000_000_000);
+    expect(names()).not.toContain("draft.txt");
+  });
+
+  it("renames without reading or copying the file on a drive without hard links", async () => {
+    put("film.mp4");
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("no links"), { code: "ENOTSUP" }));
+    expect(await post("rename", { path: "film.mp4", name: "final.mp4" })).toEqual({ status: 200, body: { path: "final.mp4" } });
+    expect(disk.reads).not.toContain(join(root, "film.mp4"));
+    expect(disk.reads).not.toContain(join(root, "final.mp4"));
+    expect(read("final.mp4")).toBe("film.mp4");
+  });
+
+  it("renames a file a program is writing to on a drive without hard links", async () => {
+    put("run.log");
+    vi.mocked(link).mockImplementationOnce(async (from) => {
+      appendFileSync(from, " and a line more");
+      throw Object.assign(new Error("no links"), { code: "ENOTSUP" });
+    });
+    expect(await post("rename", { path: "run.log", name: "old.log" })).toEqual({ status: 200, body: { path: "old.log" } });
+    expect(read("old.log")).toBe("run.log and a line more");
+    expect(names()).not.toContain("run.log");
+  });
+
+  it.each([["rename", true], ["rename", false], ["move", true], ["move", false]] as const)("loses no save that takes the old name at any step of a %s (hard links %s)", async (route, links) => {
+    mkdirSync(join(root, "sub"));
+    const [body, target] = route === "rename" ? [{ path: "draft.txt", name: "final.txt" }, "final.txt"] : [{ from: "draft.txt", to: "sub" }, "sub/draft.txt"];
+    onTestFinished(() => { disk.step = undefined; });
+    let landed = true;
+    for (let at = 0; landed; at++) {
+      put("draft.txt", "first");
+      put("save.tmp", "late save");
+      landed = false;
+      let left = at;
+      if (!links) vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("no links"), { code: "UNKNOWN" }));
+      disk.step = () => {
+        if (landed || left--) return;
+        landed = true;
+        renameSync(join(root, "save.tmp"), join(root, "draft.txt"));
+      };
+      expect(await post(route, body), `step ${at}`).toEqual({ status: 200, body: { path: target } });
+      disk.step = undefined;
+      const [old, now] = ["draft.txt", target].map((path) => existsSync(join(root, path)) ? read(path) : null);
+      expect(landed ? [[null, "late save"], ["late save", "first"]] : [[null, "first"]], `step ${at}`).toContainEqual([old, now]);
+      expect(names().filter((name) => name.startsWith(".~"))).toEqual([]);
+      unlinkSync(join(root, target));
+      if (old !== null) unlinkSync(join(root, "draft.txt"));
+      vi.mocked(link).mockReset();
+    }
+  });
+
+  it("keeps what another program saves under the new name at any step of a rename", async () => {
+    onTestFinished(() => { disk.step = undefined; });
+    let landed = true;
+    for (let at = 0; landed; at++) {
+      put("draft.txt", "first");
+      put("save.tmp", "late save");
+      landed = false;
+      let left = at;
+      disk.step = () => {
+        if (landed || left--) return;
+        landed = true;
+        renameSync(join(root, "save.tmp"), join(root, "final.txt"));
+      };
+      const { status } = await post("rename", { path: "draft.txt", name: "final.txt" });
+      disk.step = undefined;
+      expect(read("final.txt"), `step ${at}`).toBe(landed ? "late save" : "first");
+      expect([status, names().includes("draft.txt")], `step ${at}`).toEqual(status === 200 ? [200, false] : [409, true]);
+      expect(names().filter((name) => name.startsWith(".~"))).toEqual([]);
+      unlinkSync(join(root, "final.txt"));
+    }
+  });
+
+  it("renames a folder link and leaves the folder it leads to", async () => {
+    symlinkSync(join(root, "3_증빙서류"), join(root, "바로가기"), "junction");
+    expect(await post("rename", { path: "바로가기", name: "증빙" })).toEqual({ status: 200, body: { path: "증빙" } });
+    expect(lstatSync(join(root, "증빙")).isSymbolicLink()).toBe(true);
+    expect(names()).toContain("3_증빙서류");
+    expect(names()).not.toContain("바로가기");
+  });
+
+  it.each(["rename", "move"])("takes a folder and a folder link through a %s on a drive that puts neither over a file", async (route) => {
+    for (const name of ["sub", "led to"]) mkdirSync(join(root, name));
+    symlinkSync(join(root, "led to"), join(root, "바로가기"), "junction");
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (existsSync(to)) throw Object.assign(new Error("not over a file"), { code: "EPERM" });
+      renameSync(from, to);
+    });
+    for (const name of ["3_증빙서류", "바로가기"]) {
+      expect((await post(route, route === "rename" ? { path: name, name: `${name} 2` } : { from: name, to: "sub" })).status).toBe(200);
+      expect(names()).not.toContain(name);
+      expect(names(route === "rename" ? "" : "sub")).toContain(route === "rename" ? `${name} 2` : name);
+    }
+  });
+
+  it.each([["move", true], ["move", false], ["restore", true], ["restore", false]] as const)("keeps both files when another program saves the name during a %s (hard links %s)", async (route, links) => {
+    put("draft.txt");
+    mkdirSync(join(root, "sub"));
+    const id = route === "restore" ? (await post("delete", { path: "draft.txt" })).body.id : "";
+    const saved = route === "restore" ? "draft.txt" : "sub/draft.txt";
+    if (!links) vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("no links"), { code: "UNKNOWN" }));
+    disk.taking = (path) => { disk.taking = undefined; writeFileSync(path, "late save"); };
+    onTestFinished(() => { disk.taking = undefined; });
+    expect(await post(route, route === "restore" ? { id } : { from: "draft.txt", to: "sub" })).toMatchObject({ status: 409, ...errors("exists") });
+    expect(read(saved)).toBe("late save");
+    if (route === "restore") expect((await get("bin")).body.items).toMatchObject([{ id }]);
+    else expect(read("draft.txt")).toBe("draft.txt");
+  });
+
+  it.each(["rename", "move"])("keeps a file another program saves under a folder's new name during a %s", async (route) => {
+    mkdirSync(join(root, "sub"));
+    const [body, saved] = route === "rename" ? [{ path: "3_증빙서류", name: "증빙" }, "증빙"] : [{ from: "3_증빙서류", to: "sub" }, "sub/3_증빙서류"];
+    disk.taking = (path) => { if (basename(path) === basename(saved)) { disk.taking = undefined; writeFileSync(path, "late save"); } };
+    onTestFinished(() => { disk.taking = undefined; });
+    expect((await post(route, body)).status).not.toBe(200);
+    expect(read(saved)).toBe("late save");
+    expect(names()).toContain("3_증빙서류");
+  });
+
+  it("keeps a late save on a drive without hard links", async () => {
+    put("draft.txt");
+    vi.mocked(link).mockImplementationOnce(async (_, to) => {
+      writeFileSync(to, "late save", { flag: "wx" });
+      throw Object.assign(new Error("no links"), { code: "ENOTSUP" });
+    });
+    expect(await post("rename", { path: "draft.txt", name: "final.txt" })).toMatchObject({ status: 409, ...errors("exists") });
+    expect(read("draft.txt")).toBe("draft.txt");
+    expect(read("final.txt")).toBe("late save");
+  });
+
+  it.each([["EBUSY", true], ["EPERM", true], ["EBUSY", false]] as const)("removes the new name if removal of the old one fails with %s (hard links %s)", async (code, links) => {
+    put("draft.txt");
+    if (!links) vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("no links"), { code: "ENOTSUP" }));
+    vi.mocked(links ? unlink : rename).mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+    expect(await post("rename", { path: "draft.txt", name: "final.txt" })).toMatchObject({ status: 423, ...errors("busy") });
+    expect(read("draft.txt")).toBe("draft.txt");
+    expect(names()).not.toContain("final.txt");
+  });
+
+  it.runIf(process.platform === "win32")("leaves only the old name while Windows holds the file open", async () => {
+    put("draft.txt");
+    const held = await open(join(root, "draft.txt"), constants.O_RDONLY | 0x10000000); // Windows UV_FS_O_EXLOCK
+    try {
+      expect(await post("rename", { path: "draft.txt", name: "final.txt" })).toMatchObject({ status: 423, ...errors("busy") });
+      expect(names()).not.toContain("final.txt");
+    } finally {
+      await held.close();
+    }
+    expect(read("draft.txt")).toBe("draft.txt");
+  });
+
+  it.each([true, false])("keeps a replacement saved before the old name could be removed (hard links %s)", async (links) => {
+    put("draft.txt");
+    put("replacement.txt", "late save");
+    if (!links) vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("no links"), { code: "ENOTSUP" }));
+    vi.mocked(links ? unlink : rename).mockImplementationOnce(async () => {
+      renameSync(join(root, "replacement.txt"), join(root, "final.txt"));
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+    expect(await post("rename", { path: "draft.txt", name: "final.txt" })).toMatchObject({ status: 423, ...errors("busy") });
+    expect(read("draft.txt")).toBe("draft.txt");
+    expect(read("final.txt")).toBe("late save");
+  });
+
+  it("keeps both files when another program saves the new name during rename", async () => {
+    put("draft.txt");
+    disk.moving = (to) => writeFileSync(to, "late save", { flag: "wx" });
+    onTestFinished(() => { disk.moving = undefined; });
+    expect(await post("rename", { path: "draft.txt", name: "final.txt" })).toMatchObject({ status: 409, ...errors("exists") });
+    expect(read("draft.txt")).toBe("draft.txt");
+    expect(read("final.txt")).toBe("late save");
+  });
+
   it("renames, a case-only change included, and keeps the pin on its folder", async () => {
     mkdirSync(join(DATA_DIR, "folders", "bot1"), { recursive: true });
     writeFileSync(join(DATA_DIR, "folders", "bot1", "pins.json"), JSON.stringify({ incoming: "5_작업공간/받은 자료" }));
@@ -383,6 +593,30 @@ describe("folders pane rename", () => {
 });
 
 describe("folders pane recycle bin", () => {
+  it("restores older bin entries without a saved folder as before", async () => {
+    const path = "사건 총람.xlsx";
+    const { id } = (await post("delete", { path })).body;
+    const bin = join(DATA_DIR, "folders", "bot1", "bin.json");
+    const items = JSON.parse(readFileSync(bin, "utf8"));
+    delete items[0].root;
+    writeFileSync(bin, JSON.stringify(items));
+    folder = outside;
+    expect((await post("restore", { id })).status).toBe(200);
+    expect(readFileSync(join(outside, path), "utf8")).toBe(path);
+  });
+
+  it("keeps a file in the bin until the bot returns to its original folder", async () => {
+    const path = "사건 총람.xlsx";
+    const { id } = (await post("delete", { path })).body;
+    folder = outside;
+    expect((await get("bin")).body.items).toMatchObject([{ id, gone: true }]);
+    expect(await post("restore", { id })).toMatchObject({ status: 409, ...errors("gone") });
+    expect(existsSync(join(outside, path))).toBe(false);
+    folder = root;
+    expect((await post("restore", { id })).status).toBe(200);
+    expect(read(path)).toBe(path);
+  });
+
   it("keeps deleted files visible when the project folder is cleared", async () => {
     const path = "사건 총람.xlsx";
     const deleted = await post("delete", { path });
@@ -429,6 +663,18 @@ describe("folders pane recycle bin", () => {
     expect(readdirSync(join(DATA_DIR, "folders", "bot1", "bin"))).toEqual([]);
   });
 
+  it("brings a file back from another drive while a scanner holds every new file", async () => {
+    disk.otherDrive = true;
+    const { id } = (await post("delete", { path: "사건 총람.xlsx" })).body;
+    vi.mocked(unlink).mockImplementation(async (path) => {
+      if (path === join(root, "사건 총람.xlsx")) throw Object.assign(new Error("held"), { code: "EBUSY" });
+      unlinkSync(path);
+    });
+    onTestFinished(() => { vi.mocked(unlink).mockReset(); });
+    expect(await post("restore", { id })).toMatchObject({ status: 200 });
+    expect(read("사건 총람.xlsx")).toBe("사건 총람.xlsx");
+  });
+
   it("keeps an item in the bin while its name is taken or its folder is gone", async () => {
     const taken = await post("delete", { path: "사건 총람.xlsx" });
     put("사건 총람.xlsx", "new");
@@ -440,4 +686,63 @@ describe("folders pane recycle bin", () => {
     expect(await post("restore", { id: gone.body.id })).toMatchObject({ status: 409, ...errors("gone") });
     expect((await get("bin")).body.items).toHaveLength(2);
   });
+});
+
+it("tells what came, went, got another name or grew, and nothing of git's own folder", async () => {
+  put("a/b/plan.txt", "1");
+  put(".git/HEAD");
+  const stream = await openSse(`${base}/live`);
+  onTestFinished(stream.close);
+  const named = (path: string) => stream.until((news) => news?.folders.includes(path));
+  put("a/b/new.txt");
+  await named("a/b");
+  put(".git/index");
+  renameSync(join(root, "a"), join(root, "z"));
+  await named("");
+  put("z/b/plan.txt", "1, 2, 3");
+  await stream.until((news) => news?.rows.some((row: { folder: string; entry: { name: string; size: number } }) => row.folder === "z/b" && row.entry.name === "plan.txt" && row.entry.size === 7));
+  unlinkSync(join(root, "z/b/plan.txt"));
+  await named("z/b");
+  expect(JSON.stringify(stream.frames)).not.toContain(".git");
+});
+
+it("tells a tab nothing more once the folder went while a name was being read", async () => {
+  onTestFinished(() => { disk.looked = undefined; });
+  let asked!: () => void, answer!: () => void;
+  const reading = new Promise<void>((done) => { asked = done; });
+  const held = new Promise<void>((done) => { answer = done; });
+  disk.looked = (path) => {
+    if (basename(path) !== "late.txt") return;
+    asked();
+    return held;
+  };
+  // Without a socket the answer stays ended but not yet gone, as it does for a slow reader.
+  const req = new IncomingMessage(new Socket());
+  req.method = "GET";
+  const res = new ServerResponse(req);
+  const write = vi.spyOn(res, "write");
+  const ended = new Promise<void>((done) => {
+    const end = res.end.bind(res);
+    res.end = () => { end(); done(); return res; };
+  });
+  await pane.handle(req, res, "bot1", "live", new URL("http://127.0.0.1/live"));
+  put("late.txt");
+  await reading;
+  removeTestData(join(home, "cases"));
+  await ended;
+  write.mockClear();
+  answer();
+  await new Promise((done) => setImmediate(done));
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("names no more than it must when a whole tree lands at once", async () => {
+  put("a.txt");
+  const stream = await openSse(`${base}/live`);
+  onTestFinished(stream.close);
+  for (let n = 0; n < 400; n++) put(`many/${n}/x.txt`);
+  await stream.until((news) => news === null || news.folders.length > 0);
+  put("end/last.txt");
+  await stream.until((news) => news === null || news.folders.includes("end"));
+  for (const news of stream.frames) expect(news === null || news.folders.length <= 64 && news.rows.length <= 64).toBe(true);
 });

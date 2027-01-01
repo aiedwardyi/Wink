@@ -19,6 +19,12 @@ describe("page kit", () => {
     expect(page?.toString()).toContain(":root{--good:#0a7d32;--on-good:#fff;--warn:#ffd166;--on-warn:#111318}");
   });
 
+  it("gives a solid label's unseen dot no room", () => {
+    const page = withPageKit(Buffer.from('<html class="wink"><p>hi</p></html>'), new URLSearchParams())!.toString();
+    const gap = page.match(/\.tag \{[^}]*gap: ([^;]+);/)![1];
+    expect(page).toContain(`.tag.fill::before { width: 0; margin-right: -${gap}; }`);
+  });
+
   it("opts in on an exact wink class token, not a longer name that contains it", () => {
     const opts = (tag: string) => withPageKit(Buffer.from(tag), new URLSearchParams()) !== null;
     for (const tag of ['<html class="wink">', "<body class='dark wink'>", '<html class=" a  wink b ">', "<body class=wink>"]) expect(opts(tag), tag).toBe(true);

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { anyChatNeedsYou, askUserStatus, canAnswerBotCard, chatMovedOn, chatNeedsYou, createCardAnswerGate, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
 import { initialState, reducer, type AppState, type Message } from "@/state/store";
 import { offscreenLimit } from "../../server/chat-tail";
-import { answerText, askStates } from "../../shared/open-question";
+import { ANSWERED_IN_CHAT, answerText, askStates } from "../../shared/open-question";
 import { closedAskNotes } from "../../server/ask-user";
 
 let at = 0;
@@ -278,9 +278,12 @@ describe("a chat read back past the page it opened with", () => {
     expect(chatNeedsYou({ messages: [ask("q-old", { staysOpen: true }), typed("u0")], pageHead: "replaced" })).toBe(true);
   });
 
-  it("still glows for an approval or engine question above the opened page", () => {
-    expect(needsYou({ messages: [approval(), typed("u0"), botText("b1")], pageHead: "u0" })).toMatchObject({ question: null, request: true });
-    expect(needsYou({ messages: [ask("q1", { requestId: "native-1", askUser: undefined }), typed("u0")], hasMore: true, pageHead: "u0" })).toMatchObject({ question: null, request: true });
+  it("glows for an approval or engine question above the opened page only when the chat came with it", () => {
+    for (const request of [approval(), ask("q1", { requestId: "native-1", askUser: undefined })]) {
+      const chat = { messages: [request, typed("u0"), botText("b1")], hasMore: true, pageHead: "u0" };
+      expect(needsYou(chat)).toMatchObject({ question: null, request: false });
+      expect(needsYou({ ...chat, earlierRequests: [request] })).toMatchObject({ question: null, request: true });
+    }
   });
 });
 
@@ -422,6 +425,12 @@ describe("a reply that starts like a quoted answer", () => {
     expect(closedAskNotes([question, reply] as never, reply.text!, reply.id)).toEqual([]);
   });
 
+  it.each(["image", "file"])("never shows the path of an %s sent alone", (kind) => {
+    const question = ask("q1", { staysOpen: true, options: [] });
+    const reply = said("u1", `<attached-${kind} path="C:\\Users\\jo\\loom.png" />`, { answersCard: "q1" });
+    expect(askStates([question, reply]).get(question)).toEqual({ state: "answered", reply: ANSWERED_IN_CHAT, by: reply });
+  });
+
   it("closes an older-style card", () => {
     expect(waiting([ask("q1"), said("u1", "Re: “notes”")])).toEqual([]);
   });
@@ -437,4 +446,22 @@ describe("a reply that starts like a quoted answer", () => {
     expect(waiting([q1, q2, teammate, choice])).toEqual(["q2"]);
     expect(waiting([q1, q2, teammate, choice, said("h2", "Re: “v2.1 rollout”", { author: host })])).toEqual([]);
   });
+});
+
+it.each(["bots", "groups"] as const)("does not light up %s for a request brought in by scrolling", (list) => {
+  const messages = Array.from({ length: 200 }, (_, i) => botText(`m${i}`));
+  const chat = { id: "a", threadId: "t", messages, hasMore: true };
+  const state = { ...initialState, [list]: [chat] } as AppState;
+  const next = reducer(state, { type: "olderMessages", threadId: "t", before: "m0", messages: [approval()], hasMore: false });
+  expect(chatNeedsYou(next[list][0]!)).toBe(false);
+});
+
+it.each(["bots", "groups"] as const)("clears a carried request in %s before its row is paged in", (list) => {
+  const request = approval();
+  const chat = { id: "a", threadId: "t", messages: [botText("tail")], earlierRequests: [request], hasMore: true };
+  const state = { ...initialState, [list]: [chat] } as AppState;
+  expect(chatNeedsYou(state[list][0]!)).toBe(true);
+  const message = { ...request, card: { ...request.card!, answered: "allow" } };
+  const next = reducer(state, { type: "messagePatched", threadId: "t", message });
+  expect(chatNeedsYou(next[list][0]!)).toBe(false);
 });

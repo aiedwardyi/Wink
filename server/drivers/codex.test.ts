@@ -18,6 +18,7 @@ import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { createQuietEnd } from "../quiet-end.ts";
 import { RepeatDetector, repeatCall } from "../repeat-detector.ts";
+import { ANSWER_NOW } from "../send-deliver.ts";
 import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { expectFailedLaunch } from "../testing/failed-launch.ts";
@@ -501,6 +502,20 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
     expect(recorder.events).toContainEqual(expect.objectContaining({ type: "content.delta", delta: expect.stringContaining("extra") }));
     expect(await instance.adapter.steer!("t-steer", "late")).toBe(false);
+  });
+
+  it.each([["gpt-6.2-sol", true], ["custom::demo", false]])("tells only ChatGPT that its quick line stays above the answer (%s)", async (model, told) => {
+    await create({ mode: "steer" });
+    const dump = join(scratch, "steer-stays.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-stays", model, text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    expect(await instance.adapter.steer!("t-stays", `${ANSWER_NOW}\n\nextra`, undefined, { fromUser: true })).toBe(true);
+    await recorder.until((e) => e.type === "turn.completed");
+    const [note, ...rest] = sentCalls(dump).find((call) => call.method === "turn/steer")!.params.input[0].text.split("\n\n");
+    expect(rest).toEqual(["extra"]);
+    expect(note.startsWith(ANSWER_NOW.slice(0, -1))).toBe(true);
+    expect(note.includes("stays above your final answer")).toBe(told);
   });
 
   it("joins no line sent after a change to Ask to a turn that runs on Auto", async () => {

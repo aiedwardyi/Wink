@@ -1,16 +1,19 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent } from "react";
-import { createPortal } from "react-dom";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { Activity, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import { fileText } from "../../shared/file-text";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useFileState } from "@/lib/file-state";
+import { useAskAgain } from "@/lib/use-when-back";
+import { putLine, putPlace, readPlace, type TextPlace } from "@/lib/text-place";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { focusComposerIfAllowed } from "@/lib/focus-composer";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, linkedFileSrc, linkedFolder, PANE_TOOLS, rowOf, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type KeptTab, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeAllTabs, closeOtherTabs, closeTab, elsewhereOf, elsewhereSrc, linkedFileSrc, linkedFolder, PANE_TOOLS, rowOf, showItem, showName, showGroupTab, tabKey, takeFolder, takeLine, takeTurn, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFile, watchFolder, type FolderListing, type KeptTab, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { neighborId } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -199,7 +202,8 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   };
   // Each tab opened while the pane is up stays mounted behind the open one, so going back to it never reloads.
   const [kept, setKept] = useState<{ threadId?: string; entries: readonly PaneEntry[] }>({ entries: [] });
-  let keep = kept.threadId === threadId ? kept.entries.filter((entry) => tabKey(entry) === active || opened.some((tab) => tabKey(tab) === tabKey(entry))) : [];
+  let keep = kept.threadId === threadId ? kept.entries.flatMap((entry) =>
+    activeEntry && tabKey(entry) === active ? activeEntry : opened.find((tab) => tabKey(tab) === tabKey(entry)) ?? []) : [];
   if (activeEntry && (!phone || !covered) && !keep.some((entry) => tabKey(entry) === active)) keep = [...keep, activeEntry];
   if (kept.threadId !== threadId || keep.map(tabKey).join("\n") !== kept.entries.map(tabKey).join("\n")) setKept({ threadId, entries: keep });
   const keys = views.map(view => view.key);
@@ -383,8 +387,8 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
       </div>
       {withDetails && <div className="verify-watch-frame show-details" data-kept={hides("details")} inert={!onDetails}>{details.content}</div>}
       {keep.map((entry) => typeof entry === "string" ? null : entry.kind === "folder"
-        ? <ShowFolder key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(tabKey(entry))} />
-        : <ShowFrame key={`${entry.threadId}:${entry.src ?? entry.path}`} item={entry} maximized={expanded} kept={hides(tabKey(entry))} />)}
+        ? <ShowFolder key={`${entry.threadId}:${tabKey(entry)}`} item={entry} maximized={expanded} kept={hides(tabKey(entry))} />
+        : <ShowFrame key={`${entry.threadId}:${tabKey(entry)}`} item={entry} maximized={expanded} kept={hides(tabKey(entry))} />)}
       {checkPage && (checkPage.card.doc
         ? <VerifyDocWatchFrame key={`${checkPage.card.runId}:${checkPage.live}`} {...checkPage} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />
         : <VerifyWatchFrame key={`${checkPage.card.runId}:${checkPage.live}`} {...checkPage} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />)}
@@ -441,6 +445,9 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const opens = !openLosesSignIn(src, item.src ? undefined : item.path);
   const name = showName(item.path);
   const Icon = FILE_ICON[item.kind];
+  const view = useId();
+  const live = !elsewhereOf(src) && /^\/api\/(threads\/[^/]+\/linked-file|bots\/[^/]+\/map\/raw)\?/.test(src) && !/[?&]sha=/.test(src);
+  const drawing = live && item.kind === "image" && /\.svg$/i.test(item.path);
   const [loads, setLoads] = useState(0);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -457,7 +464,23 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   /** How far down somebody scrolled the page, for the newer version that comes by itself. */
   const place = useRef(0);
   const [from, setFrom] = useState(0);
+  const [gone, setGone] = useState(false);
+  const page = useRef<HTMLPreElement>(null);
+  const reader = useRef<TextPlace>(undefined);
+  /** The state its PC told last, until the pane shows it. */
+  const news = useRef<string | null>(undefined);
+  const reading = useRef(false);
+  /** The next read comes by itself, so one that gets no answer leaves what is there. */
+  const alone = useRef(false);
   const skin = useSkin();
+  const catchUp = useCallback(() => {
+    if (reading.current || news.current === undefined) return;
+    const stale = news.current !== mark.current;
+    news.current = undefined;
+    if (!stale) return;
+    alone.current = true;
+    setLoads(n => n + 1);
+  }, []);
 
   useEffect(() => {
     actionRef.current += 1;
@@ -471,10 +494,17 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   useEffect(() => {
     if (failed && item.kind !== "text") return watchFile(item, reload);
     if (/[?&]sha=|\/files\/[^/]+\/page$/.test(src)) return;
+    if (drawing) return watchFile(item, reload);
     if (item.kind === "text") return watchFile(item, () => setLoads(n => n + 1));
     if (item.kind !== "page" && item.kind !== "pdf") return;
     return watchFile(item, (alone) => void fileMark(src).then((now) => { if (now !== undefined && now !== mark.current && !(alone && pressed.current === word.current)) reload(alone); }));
-  }, [item, src, reload, failed]);
+  }, [item, src, reload, failed, drawing]);
+
+  // What failed while the PC was away is asked again once it is back.
+  const asking = useAskAgain(() => { if (failed) reload(true); });
+  const lost = useRef<() => void>(undefined);
+  useEffect(() => { lost.current = asking(); }, [src, loads, asking]);
+  useEffect(() => { if (failed) lost.current?.(); }, [failed, src, loads]);
 
   useEffect(() => {
     if (item.kind !== "pdf") return;
@@ -486,22 +516,51 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   useEffect(() => {
     if (item.kind !== "text") return;
     let alive = true;
+    const quiet = alone.current;
+    alone.current = false;
+    reading.current = true;
+    const hold = () => { if (page.current) reader.current = readPlace(page.current, reader.current); };
     fetch(src)
       .then(async (res) => {
-        if (!res.ok || Number(res.headers.get("content-length")) > TEXT_MAX) {
+        const lost = res.headers.has("x-file-gone");
+        if (alive && (res.ok || lost)) mark.current = res.headers.get("x-file-mark");
+        if (lost || !res.ok || Number(res.headers.get("content-length")) > TEXT_MAX) {
           void res.body?.cancel();
-          throw new Error("unshowable");
+          if (!alive || (quiet && res.status >= 500)) return;
+          hold();
+          setGone(lost);
+          setFailed(!lost);
+          return;
         }
         const body = fileText(new Uint8Array(await res.arrayBuffer()));
-        if (body.length > TEXT_MAX) throw new Error("unshowable");
         if (!alive) return;
-        setText(body);
-        setFailed(false);
-        setReady(true);
+        hold();
+        if (body.length > TEXT_MAX) return setFailed(true);
+        flushSync(() => {
+          setText(body);
+          setGone(false);
+          setFailed(false);
+          setReady(true);
+        });
+        const line = takeLine(item);
+        if (page.current && line) putLine(page.current, line);
+        else if (page.current && reader.current) reader.current = putPlace(page.current, reader.current);
       })
-      .catch(() => { if (alive) setFailed(true); });
+      .catch(() => { if (alive && !quiet) setFailed(true); })
+      .finally(() => {
+        if (!alive) return;
+        reading.current = false;
+        catchUp();
+      });
     return () => { alive = false; };
   }, [item.kind, src, loads]);
+
+  // Only a file of this PC can change while it is open, and only the tab in front asks: a browser holds few open lines to one address.
+  const changes = item.kind === "text" && !kept && live;
+  useFileState(changes ? src : null, (now) => {
+    news.current = now;
+    catchUp();
+  });
 
   // Resolve the page's grant in the app; the opaque frame cannot authenticate itself. A page kit takes the skin's colors from the URL, so a new skin reloads it.
   useEffect(() => {
@@ -537,6 +596,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     const onPage = ({ source, data }: MessageEvent) => {
       if (!word.current || data?.word !== word.current || source !== frame.current?.contentWindow) return;
       if ("winkPressed" in data) pressed.current = data.winkPressed ? data.word : undefined;
+      if (data.winkPressed) takeTurn();
       if (typeof data.winkAt === "number") place.current = data.winkAt;
       // A browser counts no Escape as a tap, so only a link asks for one.
       if (data.winkEscape) frame.current?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
@@ -576,14 +636,16 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
       </div>
       {actionError && <p role="alert" data-show-action-error className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">{actionError}</p>}
       <div className="show-stage" data-ready={ready || undefined}>
-        {failed
-          ? <div className="verify-watch-banner" role="status">{t("show.failed")} {opens && <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button>}</div>
+        {gone
+          ? <div className="verify-watch-banner" role="status">{t("chat.fileLink.missing")}</div>
+          : failed || (item.kind === "text" && text === "")
+          ? <div className="verify-watch-banner" role="status">{failed ? t("show.failed") : t("teamRoom.emptyFile", { name })} {opens && <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button>}</div>
           : item.kind === "image"
-            ? <img src={src} alt={name} onLoad={() => setReady(true)} onError={() => setFailed(true)} />
+            ? <img src={drawing ? `${src}&view=${view}-${loads}` : src} alt={name} onLoad={() => setReady(true)} onError={() => setFailed(true)} />
             : item.kind === "pdf"
               ? <LazyFallback.Provider value={null}><ShowPdf key={loads} src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></LazyFallback.Provider>
               : item.kind === "text"
-                ? text !== undefined && <pre>{text}</pre>
+                ? text !== undefined && <pre ref={page}>{text}</pre>
                 : pageSrc && <iframe ref={frame} key={loads} name={String(from)} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}
       </div>
     </div>

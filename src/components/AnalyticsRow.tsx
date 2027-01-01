@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { api, useConnected } from "@/state/store";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
-import { usageStatsSwitched } from "@/lib/usage-stats";
+import { usageStatsSwitched, watchStatsSwitch } from "@/lib/usage-stats";
 import { useWhenBack } from "@/lib/use-when-back";
 
 // The last save, which may land after its row has closed.
@@ -15,6 +15,7 @@ export function AnalyticsRow() {
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const saves = useRef(0);
+  useEffect(() => watchStatsSwitch(() => setRefresh((n) => n + 1)), []);
   useEffect(() => {
     let gone = false;
     const opened = saves.current;
@@ -39,7 +40,7 @@ export function AnalyticsRow() {
   }, [refresh]);
   const readAgain = () => { setError(null); setRefresh((n) => n + 1); };
   const connected = useConnected();
-  useWhenBack(connected, () => { if (enabled === null) readAgain(); });
+  useWhenBack(connected, readAgain);
   const toggle = () => {
     if (saving || enabled === null) return;
     const wanted = !enabled;

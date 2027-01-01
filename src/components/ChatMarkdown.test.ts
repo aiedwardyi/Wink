@@ -1764,6 +1764,23 @@ describe("relative file links", () => {
       vi.unstubAllGlobals();
     });
 
+    it.each([["lake.png", "img"], ["lake.mp3", "audio"], ["lake.mp4", "video"]])("offers a copy when %s cannot play or display", async (name, tag) => {
+      const path = `C:\\w\\${name}`;
+      await mount(`${tag === "img" ? "!" : ""}[Lake](<${path}>)`);
+      await vi.waitFor(() => expect(host.querySelector(tag)).not.toBeNull());
+      await act(async () => host.querySelector(tag)!.dispatchEvent(new Event("error")));
+      expect(host.textContent).toContain(name);
+      expect(host.textContent).toContain("Could not show this file");
+      const saved: Array<string | null> = [];
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.getAttribute("href")); });
+      try {
+        await act(async () => host.querySelector("button")!.click());
+        expect(saved).toEqual([linkedFileSrc("t1", path)]);
+      } finally {
+        click.mockRestore();
+      }
+    });
+
     it("draws a file named in a sentence as the plain file link, with no box, icon or thumbnail", async () => {
       desktop();
       await mount(`${sentences}\n\nNotes: [notes.md](C:\\w\\notes.md)`);

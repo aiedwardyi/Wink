@@ -941,6 +941,50 @@
       "kind": "independent"
     },
     {
+      "model": "grok-5",
+      "effort": "low",
+      "value": 47.979797979798,
+      "cost_per_task": 0.4585902398590907,
+      "cost_benchmark": "aa-terminal-bench",
+      "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "retrieved_at": "2026-12-31T22:25:47.415Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "medium",
+      "value": 63.6363636363636,
+      "cost_per_task": 1.2891616451,
+      "cost_benchmark": "aa-terminal-bench",
+      "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "retrieved_at": "2026-12-31T22:25:47.415Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "high",
+      "value": 68.1818181818182,
+      "cost_per_task": 2.144288470662121,
+      "cost_benchmark": "aa-terminal-bench",
+      "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "retrieved_at": "2026-12-31T22:25:47.415Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-5",
+      "effort": "max",
+      "value": 67.6767676767677,
+      "cost_per_task": 4.870931090319692,
+      "cost_benchmark": "aa-terminal-bench",
+      "cost_source": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "source_url": "https://artificialanalysis.ai/evaluations/terminalbench-4-1",
+      "retrieved_at": "2026-12-31T22:25:47.415Z",
+      "kind": "independent"
+    },
+    {
       "model": "muse-ember-1.1",
       "effort": "high",
       "value": 41.9191919191919,

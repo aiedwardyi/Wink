@@ -1,14 +1,12 @@
 import { useEffect, useMemo } from "react";
-import { LayoutGrid } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
-import { closeShow } from "@/lib/show-pane";
-import { endStartFlows, patchStartFlow, tickStartFlow, type StartFlow } from "@/lib/start-flow";
+import { endStartFlows, tickStartFlow, type StartFlow } from "@/lib/start-flow";
 import { useThreadTurn } from "@/lib/thread-stream";
-import { useIsPhone } from "@/lib/use-phone-swipe";
-import { useStoreDispatch, useStoreSelect, type Message } from "@/state/store";
+import { useStoreSelect, type Message } from "@/state/store";
 import { finished, modelOf, ownLines, signWords, startSign } from "./start-signs";
 import { startWords } from "./start-words";
+import StartMenu from "./StartMenu";
 import "./StartBar.css";
 
 const OWN_LINES = 3;
@@ -17,8 +15,6 @@ const OWN_LINES = 3;
 export default function StartBar({ threadId, flow, botId, rows, works }: { threadId: string; flow: StartFlow; botId: string; rows: readonly Message[]; works?: boolean }) {
   const { locale } = useI18n();
   const words = startWords(locale);
-  const dispatch = useStoreDispatch();
-  const narrow = useIsPhone();
   const bot = useStoreSelect((state) => state.bots.find((each) => each.id === botId));
   const room = useStoreSelect((state) => state.groups.find((group) => flow.bot ? group.threadId === threadId : group.id === flow.room));
   const scout = useStoreSelect((state) => room && state.bots.find((each) => each.id !== botId && room.memberIds.includes(each.id)));
@@ -61,12 +57,7 @@ export default function StartBar({ threadId, flow, botId, rows, works }: { threa
   const text = signWords(sign, locale, bot.name, scout?.name);
   return (
     <div role="region" aria-label={words.title} data-start-bar="" data-under={flow.open || undefined} className="start-bar">
-      <button type="button" onClick={(event) => {
-        patchStartFlow(bot.threadId, { open: true });
-        // The pane would come along empty, on a phone it covers the six, in a small window it crushes them.
-        if (flow.bot || narrow || event.currentTarget.closest("main")!.clientWidth < 480) closeShow();
-        if (flow.bot) dispatch({ type: "select", id: bot.id });
-      }}><LayoutGrid size={15} aria-hidden />{words.menu}</button>
+      <StartMenu bot={bot} away={Boolean(flow.bot)} />
       <span role="status" data-mine={sign.startsWith("y_") || undefined}><i aria-hidden /><b key={text}>{text}</b></span>
     </div>
   );

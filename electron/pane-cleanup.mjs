@@ -10,7 +10,7 @@ import { checkoutIds, checkoutPaths, checkoutProof, ignoredFile, ignoredFiles, i
 import { forgetMissing, primaryRoot, refreshUnwatched, resolveLink, scanPackages } from "./pane-cleanup-links.mjs";
 import { firstLook, heldOpen, listOnce, lookAhead } from "./pane-cleanup-press.mjs";
 import { processInUse } from "./pane-cleanup-procs.mjs";
-import { matchesScratch, scratchMarks, scratchRepoReason, scratchStore } from "./pane-cleanup-scratch.mjs";
+import { matchesScratch, scratchMarks, scratchRepoReason, scratchStoreReason } from "./pane-cleanup-scratch.mjs";
 import { createWorkerPeak } from "./worker-peak.mjs";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -23,8 +23,6 @@ const BACKUP_NAME_RE = /^\.pane-cleanup-[a-z0-9]{6}(-discard)?$/i;
 const PROBE_RE = /^\.pane-cleanup-probe-[0-9a-f]{12}-(.+)$/;
 const MODULES = "node_modules";
 const RECHECK = new Set(["dirty", "unpushed", "ignored", "remove error"]);
-// Ignored output a build makes again; any other ignored file may be the only copy of user data.
-const REBUILT_RE = /^(?:node_modules|dist(?:-[\w-]+)?|build|coverage|\.next|\.nuxt|\.vite|\.turbo|\.cache|\.parcel-cache|test-results|playwright-report|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|next-env\.d\.ts|.*\.tsbuildinfo)$/;
 const SETTLE_MS = 50;
 // How long a press waits after a pane was closed on purpose. An exit or a restart proves no job done, and only Windows shows that no program has a folder open, so those wait the day.
 const PRESS_QUIET_MS = 10 * 60_000;
@@ -667,11 +665,14 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (!await current() || !await directory(target)) return;
       if (!await ours(target)) { entry.scratchDone = true; return; }
       if (entry.orphan && await writtenSince(target, now() - DAY_MS, context.stats, { left: Infinity })) { entry.closedAt = now(); return; }
+      const since = now() - entry.closedAt >= DAY_MS ? Math.max(now() - DAY_MS, entry.closedAt + SETTLE_MS) : null;
+      const changed = new Map();
       const tracked = new Set();
       const guard = async () => {
         if (await protections(normalized, context).isPinned()) return "pinned";
-        if (await scratchStore(target, { directory, absent })) return "store";
-        return scratchRepoReason(target, { git, tracked, others: [...new Set(rows().map((other) => other.repo).filter(Boolean))], norm: context.norm });
+        const store = await scratchStoreReason(target, { directory, absent, since, changed });
+        if (store) return store;
+        return scratchRepoReason(target, { git, tracked, absent, others: [...new Set(rows().map((other) => other.repo).filter(Boolean))], norm: context.norm });
       };
       const linked = await linkedInto(target, context);
       if (linked) return kept(entry, target, linked.reason, linked);
@@ -681,7 +682,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         if (!await free(context, normalized, target, entry.botId)) return kept(entry, target, "written");
         if (dry) return;
       }
-      if (!await unlinkLinks(target, tracked, current)) return;
+      if (!await unlinkLinks(target, tracked, current, changed)) return;
       if (!await directory(target) || !await current()) return;
       const late = await linkedInto(target, context, true);
       if (late) return kept(entry, target, late.reason, late);
@@ -1295,13 +1296,10 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (proof.reason) return keep(proof.reason);
     const index = await look.index();
     if (index.reason) return keep(index.reason);
-    const sources = new Set();
-    for (const file of index.listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(canonical(file.slice(0, at)));
-    const rebuilt = (file) => REBUILT_RE.test(path.posix.basename(file)) && !sources.has(canonical(file.replace(/\/$/, "")));
     const changed = new Map();
     const links = new Map();
     const ignored = new Map();
-    const onlyCopy = ignoredFile(git, target, index, absent);
+    const { sources, rebuilt, onlyCopy } = ignoredFile(git, target, index, absent, canonical);
     const activity = async (operation = null) => {
       const first = !operation;
       // A write after the last close on purpose is somebody else still at work. File times run a little ahead of this clock, so the pane's own last write can look later than its close.

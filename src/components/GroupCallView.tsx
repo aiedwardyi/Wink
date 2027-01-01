@@ -14,13 +14,14 @@ import { speaker } from "@/lib/tts";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
 import { isHeldInCall, isShownMessage } from "@/lib/shown-message";
-import { useStoreDispatch, type Bot, type Group, type Message } from "@/state/store";
+import { useStore, type Bot, type Group } from "@/state/store";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { dictationRefused } from "@/lib/desktop";
 import { t } from "@/lib/i18n";
 import { MausAvatar } from "./Avatar";
 import { CallTargetButton } from "./CallView";
+import { visibleRequests } from "@/lib/open-question";
 import { isRoutineApproval, pendingApprovals, spokenApprovalPrompt } from "./PendingApproval";
 import { sendInput } from "@/lib/usage-stats";
 
@@ -49,19 +50,8 @@ export function GroupCallOverlay({ group, members }: { group: Group; members: Bo
   return <GroupCall group={group} members={members} />;
 }
 
-function questionIn(messages: Message[]): Message | undefined {
-  return messages.find(
-    (message) =>
-      message.kind === "options" &&
-      message.card?.requestId &&
-      !message.card.tool &&
-      !message.card.answered &&
-      !message.card.dismissed,
-  );
-}
-
 function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
-  const dispatch = useStoreDispatch();
+  const { state, dispatch } = useStore(["routines"]);
   const speech = useSpeech();
   const initialPhase: Phase = group.busyBotId ? "working" : "listening";
   const [phase, setPhase] = useState<Phase>(initialPhase);
@@ -73,8 +63,9 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
   });
 
   const messages = group.messages;
-  const approval = pendingApprovals(messages)[0];
-  const question = questionIn(messages);
+  const chat = { ...group, routines: state.routines };
+  const approval = pendingApprovals(messages, chat)[0];
+  const question = visibleRequests(chat, messages).find(message => !message.card?.tool);
   const membersRef = useRef(members);
   const busyRef = useRef(Boolean(group.busyBotId));
   const defaultResponderRef = useRef(group.defaultResponder);

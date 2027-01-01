@@ -18,6 +18,7 @@ import { isOrder, nominate } from "./quick-route.ts";
 import type { QuickBot, QuickResult } from "./side-chat.ts";
 import { handingOffAsk, isSendCancelled, queueSteeredMessage, stopReplyRow, type RetryAccount } from "./steer-queue.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
+import { quickReplyTaken } from "./turn-reply.ts";
 
 const BLOCK_HEAD =
   "[Your earlier fast replies in this chat, posted while you were busy. They are your own words. If one was wrong or is now out of date, correct it in one short line in your own voice, e.g. \"Correction: it's in your projects folder, not your desktop.\" Never say it came from anyone but you:]";
@@ -464,8 +465,11 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
   logReplyClaims(DATA_DIR, { threadId, messageId: answer.id, botId: current.id, quick: true, text, rows: [], before: () => store.loaded(threadId) ? store.messagesFor(threadId) : undefined });
   if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} ${[...covered, ask].map((row) => `Q: ${row.text?.trim()}`).join(" ")} A: ${text}`;
+  const taken = quickReplyTaken(threadId, ask, answer);
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
     const row = store.row(threadId, answer.id);
-    if (row?.quick) store.patchMessage(threadId, answer.id, { quick: { ...row.quick, noted: true } });
+    if (!row?.quick) return;
+    store.patchMessage(threadId, answer.id, { quick: { ...row.quick, noted: true } });
+    taken();
   })?.catch(() => false);
 }

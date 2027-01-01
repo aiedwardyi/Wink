@@ -118,6 +118,7 @@ meter::-moz-meter-bar { background: var(--tone); }
 ${FLOW} > :is(.card, .grid, .row):not(:last-child) { margin-bottom: 14px; }
 .tag { display: inline-flex; align-items: center; gap: .45em; padding: .1em .65em; font-size: .8rem; font-weight: 550; line-height: 1.6; white-space: nowrap; color: var(--ink); background: color-mix(in srgb, var(--tone) 13%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 26%, transparent); border-radius: 99px; }
 .tag::before { content: ""; flex: none; width: .5em; height: .5em; border-radius: 50%; background: var(--tone); }
+.tag.fill::before { width: 0; margin-right: -.45em; }
 .fill { padding: 3px 8px; border-radius: min(var(--radius), 8px); background: var(--tone); color: var(--on-tone); font-size: .8125rem; font-weight: 550; line-height: 1.4; }
 .fill :is(a, small, .muted) { color: inherit; }
 .fill :is(small, .muted) { opacity: .8; }

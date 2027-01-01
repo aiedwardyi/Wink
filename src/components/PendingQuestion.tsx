@@ -469,6 +469,55 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   );
 });
 
+/** A question answered by typing stands at the head of the message box: the two are one card. */
+export function BoxQuestion({ message, label, menu, movedOn, onArrive, onDismiss }: {
+  message: Message;
+  label: string;
+  menu?: ReactNode;
+  /** the chat went on after the question, or the box answers another message */
+  movedOn: boolean;
+  onArrive: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useI18n();
+  const folded = useMarked(rowQuestions, message.id);
+  useEffect(() => {
+    if (movedOn && !shrunkQuestions.has(message.id)) foldQuestion(message.id);
+  }, [movedOn, message.id]);
+  useEffect(() => {
+    if (glowedQuestions.has(message.id)) return;
+    glowedQuestions.add(message.id);
+    if (!reducedMotion()) onArrive();
+  }, [message.id]);
+  const [first, ...rest] = message.card!.subtitle.trim().split(/\r?\n/);
+  const words = (
+    <Fold open={!folded}>
+      <div className="max-h-[30dvh] overflow-y-auto whitespace-pre-wrap break-words pb-2.5">
+        <p className="text-[15px] font-semibold leading-snug text-ink">{first}</p>
+        {rest.length > 0 && <p className={cn("mt-1 leading-snug", rest.length > 1 ? "text-[15px] text-ink" : "text-[13px] text-ink-secondary")}>{rest.join("\n")}</p>}
+      </div>
+    </Fold>
+  );
+  return (
+    <div role="region" aria-label={label} aria-live="polite" data-box-question={message.id} className="mx-1 mb-1 border-b border-hairline">
+      <div className="flex items-start gap-2 pt-1.5">
+        {menu}
+        <div className="min-w-0 flex-1">
+          {folded && <p className="truncate pb-1.5 text-[13px] text-ink">{first}</p>}
+          {!menu && words}
+        </div>
+        <button type="button" onClick={() => foldQuestion(message.id, !folded)} aria-expanded={!folded} aria-label={t(folded ? "ask.expandQuestion" : "ask.foldQuestion")} title={t(folded ? "ask.expandQuestion" : "ask.foldQuestion")} className={cn(CONTROL, "pointer-coarse:after:-left-2 pointer-coarse:after:-right-1")}>
+          {folded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+        </button>
+        <button type="button" onClick={onDismiss} aria-label={t("chat.dismissQuestion")} title={t("chat.dismissQuestion")} className={cn(CONTROL, "-mr-1 pointer-coarse:after:-left-1 pointer-coarse:after:-right-3")}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+      {menu && words}
+    </div>
+  );
+}
+
 // the row is gone once a third of the card shows, so the two never read as two copies of the question
 const rowFade = (p: number) => Math.max(0, 1 - 3 * p);
 
@@ -570,7 +619,8 @@ function fitChoices(card: HTMLDivElement | null) {
       }
     }
     // a cut question on a phone ends on a whole line, never half of one; a desktop card keeps its 30dvh window
-    const shown = body.getBoundingClientRect().height;
+    // not its rect: the card still scales up as it pops in
+    const shown = body.offsetHeight;
     const whole = Math.floor(shown / line + 0.02) * line;
     if (phone && body.scrollHeight > shown + 1 && whole >= line && whole < shown) body.style.maxHeight = `${whole}px`;
     markCut(body);

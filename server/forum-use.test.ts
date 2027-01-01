@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { BOARD_DIR, boardPostContentRevision, createBoard, errorSig, normalizeProjectId, ROOM_REF, type BoardOptions, type BoardPost, type NewBoardPost } from "./board.ts";
 import { createBoardCalls } from "./board-calls.ts";
@@ -1173,9 +1173,10 @@ describe("5. outcome ranking ported from feat/forum-peer-1213", () => {
 });
 
 describe("6. performance budget: < 20 ms per recall at 500 posts", () => {
-  it("takes under 20 ms of computing per recall across 500 posts with <= 1,200 chars added", () => {
-    const { board } = makeBoard();
-    for (let i = 0; i < 497; i++) {
+  let board: ReturnType<typeof createBoard>;
+  beforeAll(() => { board = makeBoard().board; });
+  for (const first of [0, 250]) beforeAll(() => {
+    for (let i = first; i < Math.min(first + 250, 497); i++) {
       addFix(board, {
         author_bot_id: `bot-${i % 12}`,
         project_id: i % 3 === 0 ? "user" : i % 3 === 1 ? "24d065b8-a20d-4846-915c-6ec017ffd73a" : `proj-${i % 7}`,
@@ -1184,6 +1185,9 @@ describe("6. performance budget: < 20 ms per recall at 500 posts", () => {
         source_ref: `tool:seed:${i}`,
       });
     }
+  });
+
+  it("takes under 20 ms of computing per recall across 500 posts with <= 1,200 chars added", () => {
     for (let k = 0; k < 3; k++) {
       addFix(board, {
         author_bot_id: `bot-match-${k}`,

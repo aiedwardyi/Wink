@@ -96,7 +96,7 @@ await build({
 });
 
 const dist = join(root, "dist-server");
-copyFileSync(join(server, "star-hop.html"), join(dist, "star-hop.html"));
+for (const page of ["star-hop.html", "universe.html"]) copyFileSync(join(server, page), join(dist, page));
 // Keep the encoder replaceable and reuse the speech gate's WebAssembly binary.
 const reading = join(dist, "tts", "local");
 await build({

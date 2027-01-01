@@ -43,6 +43,7 @@ interface UploadRecord {
   size: number;
   type: string;
   lastModified: number;
+  shared?: true;
   createdAt: number;
   touchedAt: number;
   uptime?: number;
@@ -301,7 +302,7 @@ export function createUploads(options: UploadsOptions) {
     if (bavail * bsize < size - written + owed + DISK_RESERVE_BYTES) return json(res, 507, { code: "disk_full" });
     if (match) {
       const [id, record] = match;
-      save(id, { ...record, touchedAt: now() });
+      save(id, { ...record, shared: true, touchedAt: now() });
       return json(res, 201, { id, offset: written, chunkBytes: UPLOAD_CHUNK_BYTES });
     }
     const id = randomUUID();
@@ -311,13 +312,13 @@ export function createUploads(options: UploadsOptions) {
   }
 
   async function chunk(req: IncomingMessage, res: ServerResponse, id: string, url: URL): Promise<void> {
-    const record = load(id);
+    let record = load(id);
     if (!record) return json(res, 404, { code: "gone" });
     if (record.path) return json(res, 409, { code: "offset", offset: record.size });
     const part = partPath(id);
     const start = sizeOf(part);
     if (inFlight.has(id) || url.searchParams.get("offset") !== String(start)) {
-      return json(res, 409, { code: "offset", offset: start });
+      return json(res, 409, { code: "offset", offset: start, shared: record.shared });
     }
     const limit = Math.min(UPLOAD_CHUNK_BYTES, record.size - start);
     const declared = Number(req.headers["content-length"] ?? 0);
@@ -347,10 +348,10 @@ export function createUploads(options: UploadsOptions) {
       out.end();
       await finished(out).catch(() => {});
       inFlight.delete(id);
-      // A cancel during the chunk already removed the record; do not bring it back.
-      if (load(id)) save(id, { ...record, touchedAt: now() });
+      record = load(id);
+      if (record) save(id, { ...record, touchedAt: now() });
     }
-    if (!load(id)) {
+    if (!record) {
       tryUnlink(part);
       return json(res, 404, { code: "gone" });
     }
@@ -403,10 +404,10 @@ export function createUploads(options: UploadsOptions) {
         if (existsSync(kept)) for await (const piece of createReadStream(kept, { start: Number(url.searchParams.get("from")), end: to - 1, highWaterMark: 1024 ** 2 })) hash.update(piece as Buffer);
         json(res, 200, { sha256: hash.digest("hex") });
       } else if (record.path) json(res, 200, { offset: record.size, done: true, ...doneBody(record) });
-      else json(res, 200, { offset: sizeOf(partPath(id)), size: record.size, done: false });
+      else json(res, 200, { offset: sizeOf(partPath(id)), size: record.size, done: false, shared: record.shared });
       return true;
     }
-    remove(id);
+    if (!record.shared) remove(id);
     res.writeHead(204);
     res.end();
     return true;

@@ -27,6 +27,8 @@ type AvatarPatch = Partial<
   Pick<Bot, "avatarCrop" | "avatarUrl" | "color" | "mascotExpression" | "mascotStyle">
 >;
 
+const pendingPhotos = new Map<string, { select: boolean; pickedAvatar: BotAvatarChoice | null; url: Bot["avatarUrl"] }>();
+
 const AVATAR_LABEL_KEYS: Partial<Record<BotAvatarChoice, MessageKey>> = {
   "icon-36": "bot.avatarCalm",
   "icon-37": "bot.avatarCode",
@@ -83,8 +85,17 @@ export function BotProfileAvatarCard({
   const selectedAvatar = resolveBotAvatarChoice(bot.mascotStyle, bot.color);
   const pickedAvatar = crop === "mascot" ? selectedAvatar : null;
   const pickerButtonRefs = useRef<Partial<Record<BotAvatarChoice, HTMLButtonElement | null>>>({});
-  const cropRef = useRef(crop);
-  cropRef.current = crop;
+  const chooseMascot = (patch: AvatarPatch) => {
+    const photo = pendingPhotos.get(bot.id);
+    if (photo) photo.select = false;
+    onPatch(patch);
+  };
+
+  useEffect(() => {
+    const photo = pendingPhotos.get(bot.id);
+    if (photo && (photo.url ?? null) !== (bot.avatarUrl ?? null)) pendingPhotos.delete(bot.id);
+    else if (photo && photo.pickedAvatar !== pickedAvatar) photo.select = false;
+  }, [bot.id, bot.avatarUrl, pickedAvatar]);
 
   useEffect(() => {
     if (!pickedAvatar) return;
@@ -94,6 +105,8 @@ export function BotProfileAvatarCard({
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
+    const photo = { select: true, pickedAvatar, url: bot.avatarUrl };
+    pendingPhotos.set(bot.id, photo);
     setUploading(true);
     setError(null);
     setRejected(false);
@@ -105,17 +118,19 @@ export function BotProfileAvatarCard({
       }
       const avatarUrl = botAvatarUrlFromStoredPath(saved.path);
       if (!avatarUrl) throw new Error(t("bot.avatarUnusable"));
-      const latestCrop = cropRef.current;
-      onPatch({ avatarUrl, avatarCrop: latestCrop === "mascot" ? "circle" : latestCrop });
+      if (pendingPhotos.get(bot.id) !== photo) return;
+      onPatch(photo.select ? { avatarUrl, avatarCrop: crop === "mascot" ? "circle" : crop } : { avatarUrl });
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : String(uploadError));
     } finally {
+      if (pendingPhotos.get(bot.id) === photo) pendingPhotos.delete(bot.id);
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   };
 
   const removeImage = () => {
+    pendingPhotos.delete(bot.id);
     setError(null);
     onPatch({ avatarUrl: null, avatarCrop: "mascot" });
   };
@@ -126,7 +141,7 @@ export function BotProfileAvatarCard({
         <span className="rounded-lg bg-control px-3 py-1.5 text-[14px] font-medium text-ink">{t("bot.avatar")}</span>
         <button
           onClick={() =>
-            onPatch({
+            chooseMascot({
               avatarCrop: "mascot",
               color: DEFAULT_MAUS_COLOR,
               mascotExpression: null,
@@ -198,7 +213,7 @@ export function BotProfileAvatarCard({
                     pickerButtonRefs.current[choice] = element;
                   }}
                   aria-pressed={pickedAvatar === choice}
-                  onClick={() => onPatch(crop === "mascot" ? { mascotStyle: choice } : { mascotStyle: choice, avatarCrop: "mascot" })}
+                  onClick={() => chooseMascot(crop === "mascot" ? { mascotStyle: choice } : { mascotStyle: choice, avatarCrop: "mascot" })}
                   className={cn(
                     "flex h-[68px] min-w-0 items-center justify-center rounded-lg bg-card hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border",
                     pickedAvatar === choice && "ring-2 ring-accent-border",

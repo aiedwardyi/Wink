@@ -13,7 +13,7 @@ import type { LiveSyncAuth, LiveSyncPeerClient } from "../../server/live-sync/au
 import { answerLink, askLink } from "../../server/live-sync/links";
 import { listenLocal } from "../../server/phone-relay/testing/net";
 import { botFiles, linkedFetch } from "../../server/testing/linked-fetch";
-import { closeAllTabs, closeShow, paneTabs, useShowItem } from "@/lib/show-pane";
+import { closeAllTabs, closeShow, lastShown, linkedFileSrc, PANE_TAB_KEY, PANE_TABS_KEY, paneTabs, showPane, useShowItem } from "@/lib/show-pane";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ShowPane } from "./ShowPane";
 
@@ -210,4 +210,117 @@ it.each([
 ] as const)("%s opens %s on the %s as before", async (link, name, place, where) => {
   const { tap } = await chat(place, `[it](${link})`, { [name]: "its text" });
   expect(await tap()).toEqual([where, basename(name), "its text"]);
+});
+
+const CODE = Array.from({ length: 900 }, (_, i) => `line ${i + 1}`).join("\n");
+/** Lays the pane's text out: every line 20 high in a box that scrolls. */
+function layOut() {
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
+    const line = this.startContainer.textContent!.slice(0, this.startOffset).split("\n").length - 1;
+    return new DOMRect(0, line * 20 - host.querySelector(".show-stage pre")!.scrollTop, 0, 20);
+  });
+}
+const topLine = () => CODE.split("\n")[host.querySelector(".show-stage pre")!.scrollTop / 20];
+const pressLink = (name: string) => act(async () => [...host.querySelectorAll<HTMLElement>("main [data-file-link]")].find((link) => link.textContent === name)!.click());
+
+it.each(["desktop", "phone"] as const)("three lines of one file stay one tab on the %s, and each press brings its line", async (place) => {
+  layOut();
+  await chat(place, "[a](lines.ts:100) [b](lines.ts:450:7) [c](lines.ts:800) [whole](lines.ts)", { "lines.ts": CODE });
+  await until(() => host.querySelectorAll("main [data-file-link]").length === 4);
+  for (const [name, line] of [["a", 100], ["b", 450], ["c", 800], ["a", 100]] as const) {
+    await pressLink(name);
+    await until(() => host.querySelector(".show-stage pre") && topLine() === `line ${line}`);
+    expect(paneTabs("t1")).toHaveLength(1);
+  }
+  host.querySelector(".show-stage pre")!.scrollTop = 4000;
+  await pressLink("a");
+  await until(() => topLine() === "line 100");
+  await pressLink("whole");
+  await until(() => lastShown("t1") && !lastShown("t1")!.src);
+  expect([paneTabs("t1").length, topLine()]).toEqual([1, "line 100"]);
+});
+
+it("opens the current line link after the earlier answer was replaced", async () => {
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile: vi.fn() } });
+  const baseDir = botFiles({ "plan.ts": "first" });
+  const press = async (line: number, body: string) => {
+    const text = "[plan](plan.ts:" + line + ")";
+    const read = linkedFetch(baseDir, text, { own: true });
+    const answers: [string | null, number][] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (!url.includes("/linked-file")) return Response.json([]);
+      const res = await read(url, init);
+      if (!init?.headers) answers.push([new URL(url, "http://127.0.0.1").searchParams.get("path"), res.status]);
+      return res;
+    });
+    await act(async () => root.render(createElement(Chat, { text, baseDir })));
+    const button = () => host.querySelector<HTMLElement>("main [data-file-link]");
+    await until(button);
+    await act(async () => button()!.click());
+    await until(() => answers.length);
+    const content = () => host.querySelector(".show-frame:not([data-kept]) .show-stage")?.textContent;
+    await until(() => content() === body || host.querySelector(".show-frame:not([data-kept]) .verify-watch-banner"));
+    expect({ read: answers.at(-1), screen: content() }).toEqual({ read: [join(baseDir, "plan.ts:") + line, 200], screen: body });
+  };
+  await press(1, "first");
+  writeFileSync(join(baseDir, "plan.ts"), "first\nsecond");
+  await press(2, "first\nsecond");
+  expect(paneTabs("t1")).toEqual([lastShown("t1")]);
+  expect(JSON.parse(localStorage.getItem(PANE_TABS_KEY)!).t1).toEqual([lastShown("t1")]);
+});
+
+it("a line past the end of a file brings its last line", async () => {
+  layOut();
+  await chat("desktop", "[a](lines.ts:5000)", { "lines.ts": CODE });
+  await pressLink("a");
+  await until(() => host.querySelector(".show-stage pre") && topLine() === "line 900");
+});
+
+it("lines of a file on another PC stay one tab", async () => {
+  layOut();
+  await chat("desktop", "[a](lines.ts:100) [b](lines.ts:450)", { "lines.ts": CODE }, { far: true });
+  for (const [name, line] of [["a", 100], ["b", 450]] as const) {
+    await pressLink(name);
+    await until(() => host.querySelector(".show-stage pre") && topLine() === `line ${line}`);
+  }
+  expect(paneTabs("t1")).toHaveLength(1);
+});
+
+it("tabs saved one for each line come back as one", () => {
+  const tab = (line: number) => ({ threadId: "t-old", path: "/w/lines.ts", kind: "text", src: `/api/threads/t-old/linked-file?path=${encodeURIComponent(`/w/lines.ts:${line}`)}` });
+  localStorage.setItem(PANE_TABS_KEY, JSON.stringify({ "t-old": [tab(100), tab(450)] }));
+  expect(paneTabs("t-old")).toHaveLength(1);
+});
+
+const priorTabs = [
+  ["first active", ":1", ":2", 0], ["last active", ":1", ":2", 1],
+  ["plain active", ":1", "", 1], ["number active", "", ":2", 1],
+] as const;
+for (const device of ["desktop", "phone"]) it.each(priorTabs)(device + " reopens the selected file link after an upgrade, %s", async (label, first, last, selected) => {
+  (window as unknown as DomWindow).happyDOM.setViewport({ width: device === "phone" ? 390 : 1320, height: 800 });
+  if (device === "desktop") Object.defineProperty(window, "ogb", { configurable: true, value: { openFile: vi.fn() } });
+  const threadId = "upgrade-" + device + "-" + label.replace(" ", "-");
+  onTestFinished(() => { closeAllTabs(threadId); localStorage.clear(); });
+  const dir = botFiles({ "plan.ts": "a\nb" });
+  const path = join(dir, "plan.ts");
+  const tabs = [first, last].map(suffix => ({ threadId, path, kind: "text" as const, ...(suffix && { src: linkedFileSrc(threadId, path + suffix) }) }));
+  localStorage.setItem(PANE_TABS_KEY, JSON.stringify({ [threadId]: tabs }));
+  localStorage.setItem(PANE_TAB_KEY, JSON.stringify({ [threadId]: tabs[selected] }));
+  const suffix = [first, last][selected];
+  const get = linkedFetch(dir, "[new](plan.ts" + suffix + ")", { threadId, own: true, ...(device === "phone" && PHONE) });
+  const reads: [string, number][] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (!url.includes("/linked-file")) return Response.json([]);
+    const res = await get(url, init);
+    reads.push([new URL(url, "http://test").searchParams.get("path")!.slice(dir.length + 1), res.status]);
+    return res;
+  });
+  showPane(threadId);
+  const picked = lastShown(threadId)!;
+  await act(async () => root.render(createElement(ShowPane, { item: picked, hidden: false })));
+  const active = () => document.querySelector(".show-frame:not([data-kept]) .show-stage pre");
+  await until(() => active() || document.querySelector(".show-frame:not([data-kept]) .verify-watch-banner"));
+  expect(paneTabs(threadId)).toEqual([tabs[selected]]);
+  const actual = { file: active()?.textContent, request: reads.find(([asked]) => asked === "plan.ts" + suffix), selected: picked.src === tabs[selected]!.src };
+  expect(actual, JSON.stringify(reads)).toEqual({ file: "a\nb", request: ["plan.ts" + suffix, 200], selected: true });
 });

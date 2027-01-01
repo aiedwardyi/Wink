@@ -160,7 +160,7 @@ const GroupListItem = memo(function GroupListItem({
     .map((id) => store.bots.find((b) => b.id === id))
     .filter((b): b is Bot => Boolean(b)), sameFaces);
   const last = group.messages.findLast(isShownMessage);
-  const question = chatNeedsYou(group);
+  const question = useStoreSelect(store => chatNeedsYou(group, store.routines));
   const asking = question || ringing;
   const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages, group.hasMore, group.earlierReplies]);
   const lastAt = at ?? last?.at;
@@ -381,7 +381,7 @@ const BotListItem = memo(function BotListItem({
   const workers = useMemo(() => sidebarWorkers(visible, panes, t, bot.workerPermissions), [visible, panes, t, bot.workerPermissions]);
   const workerStatus = workers?.label;
   const elsewhere = useMemo(() => whereKind ? { kind: whereKind, name: whereName } : null, [whereKind, whereName]);
-  const question = chatNeedsYou(bot);
+  const question = useStoreSelect(store => chatNeedsYou(bot, store.routines));
   const asking = question || state.ringing;
   const replies = unreadReplyCount(bot.unread, bot.readAt, visible, bot.unreadFromId, {
     readThrough: bot.readThrough, earlierReplies: bot.hasMore ? bot.earlierReplies : undefined,

@@ -156,6 +156,11 @@ export function winkModels(read = readSource) {
     const known = new Set(groupModels(named.map((id) => ({ id })), split).keys());
     const levels = WINK_EFFORTS[engine] ? offeredEfforts(read, WINK_EFFORTS[engine]) : [];
     const offered = groupModels(models(sources), split);
+    // Grok 5 appears only where the login lists it, so its absence is expected.
+    if (engine === "grok") {
+      offered.delete("grok-5");
+      known.add("grok-5-beta");
+    }
     // Anthropic's latest-model table lists only the first version of each family in the frontier-first picker.
     if (engine === "claude") {
       const families = new Set();

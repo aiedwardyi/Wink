@@ -71,7 +71,7 @@ const queries = new Kept<string>();
 const scopes = new Kept<Scope>();
 type View = { x: number; y: number; scale: number };
 type Day = { day: string; rows: Row[] };
-type Lanes = { phone: boolean; scope: Scope };
+type Lanes = { phone: boolean };
 
 const ViewPicture = createContext<(path: string, threadId: string, opener: HTMLElement) => void>(() => {});
 const Redraw = createContext<() => void>(() => {});
@@ -421,7 +421,7 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
   const needle = useDeferredValue(query).trim().toLowerCase();
   const shown = useMemo(() => (needle ? days.map((day) => ({ ...day, rows: day.rows.filter((row) => row.hay.includes(needle)) })).filter((day) => day.rows.length > 0) : days), [days, needle]);
   const you = profileName || t("chrome.you");
-  const sheetLanes = useMemo(() => lanes ? { phone, scope } : undefined, [lanes, phone, scope]);
+  const sheetLanes = useMemo(() => lanes ? { phone } : undefined, [lanes, phone]);
 
   return (
     <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} inert={kept ? true : undefined} data-results={lanes || undefined} data-phone={(lanes && phone) || undefined} aria-busy={(!confirmed && !failed) || undefined} data-sample={sample || undefined}>
@@ -456,7 +456,7 @@ function Picks({ botId, threadId, project, maximized, closing, profileName, kept
               </label>
               {shown.length === 0
                 ? <p className="show-media-empty">{t(more ? "show.loading" : "find.noResults")}</p>
-                : <Canvas key={lanes ? (phone ? "phone" : "lanes") : undefined} days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept === true} lanes={sheetLanes} />}
+                : <Canvas days={shown} needle={needle} botId={botId} threadId={threadId} you={you} closing={closing} kept={kept === true} lanes={sheetLanes} scope={scope} />}
             </>
           )}
     </div>
@@ -484,10 +484,10 @@ function slotOffsetTop(el: HTMLElement, idx: number, padTop: number): number {
   return prev instanceof HTMLElement && prev.classList.contains("timeline-day") ? prev.offsetTop : el.offsetTop;
 }
 
-const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { days: Day[]; needle: string; botId: string; threadId: string; you: string; closing: boolean; kept?: boolean; lanes?: Lanes }) {
+const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes, scope }: { days: Day[]; needle: string; botId: string; threadId: string; you: string; closing: boolean; kept?: boolean; lanes?: Lanes; scope?: Scope }) {
   const { t, locale } = useI18n();
   const top = PAD.y;
-  const list = lanes ? `${needle}\n${lanes.scope}` : needle;
+  const list = `${needle}\n${scope ?? "all"}`;
   const padTop = lanes ? (lanes.phone ? 10 : 14) : 20;
   const padBottom = lanes ? (lanes.phone ? 36 : 32) : 40;
   const frame = useRef<HTMLDivElement>(null);
@@ -504,7 +504,7 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
   const pinned = useRef(false);
   const gliding = useRef(0);
   const anchor = useRef<{ idx: number; domTop: number } | null>(null);
-  const laid = useRef<{ rows: string; first: string; height: number; opened: ReadonlySet<string> | null; virtual: boolean; days: Day[] | null; anchors: Anchor[] }>({
+  const laid = useRef<{ rows: string; first: string; height: number; opened: ReadonlySet<string> | null; virtual: boolean; days: Day[] | null; anchors: Anchor[]; lanes?: Lanes }>({
     rows: "", first: "", height: 0, opened: null, virtual: false, days: null, anchors: [],
   });
   const searched = useRef(list);
@@ -592,8 +592,8 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
   const measured = useRef(new Map<string, number>());
   const unitKeys = useMemo(() => slots.map((slot) => {
     const foldKey = slot.row.older.length ? slot.row.older.filter((o) => open.has(o.id)).map((o) => o.id).join(",") : "";
-    return `p:${slot.row.id}:${slot.dayStart ? 1 : 0}:${slot.row.tweaks.length}:${locale}:${foldKey}:${slot.row.expect ?? ""}:${slot.row.actual?.text ?? ""}`;
-  }), [locale, open, slots]);
+    return `p:${lanes?.phone}:${slot.row.id}:${slot.dayStart ? 1 : 0}:${slot.row.tweaks.length}:${locale}:${foldKey}:${slot.row.expect ?? ""}:${slot.row.actual?.text ?? ""}`;
+  }), [lanes, locale, open, slots]);
 
   const heightsRef = useRef<number[]>([]);
   const heights = useMemo(() => {
@@ -638,7 +638,8 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
     const box = frame.current!;
     const el = sheet.current!;
     const next = { sheetW: el.offsetWidth, sheetH: el.offsetHeight, boxW: box.clientWidth, boxH: box.clientHeight };
-    if (sideBySide) {
+    if (!sideBySide) laneBounds.current = [];
+    else {
       laneBounds.current = Array.from(el.querySelectorAll<HTMLElement>(".timeline-left, .timeline-result"), (lane) => {
         return { top: lane.offsetTop, bottom: lane.offsetTop + lane.offsetHeight, left: lane.offsetLeft, right: lane.offsetLeft + lane.offsetWidth };
       });
@@ -857,32 +858,36 @@ const Canvas = memo(function Canvas({ days, needle, botId, threadId, you, closin
     const rows = `${first}\n${(virtual ? days : drawn).at(-1)?.rows.at(-1)?.id}\n${(virtual ? days : drawn).reduce((sum, day) => sum + day.rows.length, 0)}`;
     // the newest pick is at the bottom, so a view left there follows new picks down
     const floor = (scale: number) => pinY(boxH, height, scale, top);
-    const anchorShift = (atView: View) => {
+    const anchorShift = (atView: View, scale = atView.scale) => {
       if (!was.anchors.length || !anchors.length) return 0;
       const byId = new Map(anchors.map((each) => [each.id, each.top]));
-      const viewTop = -atView.y / atView.scale;
+      const viewTop = (top - atView.y) / atView.scale;
       let chosen: Anchor | null = null;
       for (const prev of was.anchors) {
         if (!byId.has(prev.id)) continue;
         chosen = prev;
         if (prev.top >= viewTop) break;
       }
-      return chosen ? byId.get(chosen.id)! - chosen.top : 0;
+      return chosen ? byId.get(chosen.id)! * scale - chosen.top * atView.scale : 0;
     };
     let next: View;
     if (!at || reopened || changed) {
       stopGlide();
       const scale = !at || reopened || !needle ? fit : at.scale;
       next = { x: lanes?.phone ? 0 : PAD.x, y: floor(scale), scale };
+    } else if (was.lanes !== lanes) {
+      stopGlide();
+      const y = pinned.current ? floor(fit) : edge(height * fit, boxH, at.y - anchorShift(at, fit), top);
+      next = { x: lanes?.phone ? 0 : PAD.x, y, scale: fit };
     // the same picks keep the view, unless one grew (a tweak landed) while it sat on the newest pick
     } else if (!revealed && was.virtual === virtual && was.rows === rows && (was.height === height || was.opened !== open)) next = at;
     else if (pinned.current) next = { ...at, y: floor(at.scale) };
     // older picks mounting above keep a scrolled-up view on what it shows
     else if (virtual || was.virtual) {
-      const delta = !gliding.current ? (anchorDelta || (was.virtual !== virtual || was.days !== days ? anchorShift(at) : 0)) : 0;
-      next = delta ? { ...at, y: edge(height * at.scale, boxH, at.y - delta * at.scale, top) } : at;
+      const delta = !gliding.current ? (anchorDelta * at.scale || (was.virtual !== virtual || was.days !== days ? anchorShift(at) : 0)) : 0;
+      next = delta ? { ...at, y: edge(height * at.scale, boxH, at.y - delta, top) } : at;
     } else next = first === was.first ? at : { ...at, y: at.y - (height - was.height) * at.scale };
-    laid.current = { rows, first, height, opened: open, virtual, days, anchors };
+    laid.current = { rows, first, height, opened: open, virtual, days, anchors, lanes };
     wasClosing.current = closing;
     searched.current = list;
     if (reopened && virtual) {

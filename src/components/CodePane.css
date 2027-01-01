@@ -93,7 +93,6 @@
 .map-code-row[data-kind="add"] b { color: var(--map-green); }
 .map-code-row[data-kind="remove"] { background: color-mix(in oklab, var(--color-danger) 9%, transparent); box-shadow: inset 2px 0 var(--color-danger); }
 .map-code-row[data-kind="remove"] b { color: var(--color-danger); }
-.map-code-row[data-kind="remove"] code { opacity: .7; }
 .map-gap { display: flex; align-items: center; gap: 10px; width: 100%; margin: 4px 0; padding: 0 16px 0 56px; color: var(--color-ink-secondary); font-size: 11px; }
 .map-gap::after { content: ""; flex: 1; border-top: 1px dashed var(--color-hairline); }
 @container code-pane (max-width: 500px) {

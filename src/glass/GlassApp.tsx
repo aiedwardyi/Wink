@@ -4,7 +4,7 @@ import { I18nProvider } from "@/lib/i18n";
 import { neighborId, swipeChatIds } from "@/lib/phone-swipe";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { speaker } from "@/lib/tts";
-import { StoreProvider, useStore } from "@/state/store";
+import { StoreProvider, useStore, useStoreRead, type Bot } from "@/state/store";
 import { choiceMove, glassKey, type GlassFocus } from "./glass-keys";
 import { GlassChat, type GlassChatHandle } from "./GlassChat";
 import { GlassDeck } from "./GlassDeck";
@@ -33,7 +33,8 @@ const choices = () => [...document.querySelectorAll<HTMLElement>('.glass [data-g
 
 function Glasses() {
   const { state, dispatch } = useStore();
-  const [draft, setDraft] = useState<string | null>(null);
+  const readStore = useStoreRead();
+  const [draft, setDraft] = useState<{ bot: Bot; text: string } | null>(null);
   const [picking, setPicking] = useState<number | null>(null);
   const [deck, setDeck] = useState(false);
   const [bump, setBump] = useState(0);
@@ -79,10 +80,11 @@ function Glasses() {
     };
     const toCheck = (field: HTMLInputElement | null) => {
       const text = field?.value.trim();
-      if (!field || !text) return;
+      const bot = latest.current.draft?.bot ?? latest.current.bot;
+      if (!field || !text || !bot) return;
       field.value = "";
       if (latest.current.draft === null) window.history.pushState({ glass: "check" }, "");
-      setDraft(text);
+      setDraft({ bot, text });
       requestAnimationFrame(() => focusGlass("send"));
     };
     // the lens composer commits through input and change; text still being composed is not committed
@@ -195,27 +197,29 @@ function Glasses() {
         case "check":
           toCheck(field);
           break;
-        case "send":
-          if (draft) {
-            dispatch({
-              type: "send",
-              botId: bot.id,
-              text: draft,
-              threadId: bot.threadId,
-              sendId: crypto.randomUUID(),
-              onError: () => {
-                if (latest.current.draft !== null) return;
-                window.history.pushState({ glass: "check" }, "");
-                latest.current.draft = draft;
-                setDraft(draft);
-                requestAnimationFrame(() => focusGlass("send"));
-              },
-            });
-          }
+        case "send": {
+          if (!draft) return;
+          const { id, threadId } = draft.bot;
+          if (!readStore().bots.some((candidate) => candidate.id === id && candidate.threadId === threadId)) return;
+          dispatch({
+            type: "send",
+            botId: id,
+            text: draft.text,
+            threadId,
+            sendId: crypto.randomUUID(),
+            onError: () => {
+              if (latest.current.draft !== null) return;
+              window.history.pushState({ glass: "check" }, "");
+              latest.current.draft = draft;
+              setDraft(draft);
+              requestAnimationFrame(() => focusGlass("send"));
+            },
+          });
           latest.current.draft = null;
           setDraft(null);
           window.history.back();
           break;
+        }
         case "again":
           focusGlass("again");
           break;
@@ -238,7 +242,7 @@ function Glasses() {
       document.removeEventListener("compositionend", onChange, true);
       clearTimeout(deckTimer.current);
     };
-  }, [dispatch]);
+  }, [dispatch, readStore]);
 
   useEffect(() => {
     if (!bump) return;
@@ -246,12 +250,11 @@ function Glasses() {
     return () => clearTimeout(timer);
   }, [bump]);
 
+  if (draft) return <div className="glass"><GlassSpeak bot={draft.bot} draft={draft.text} /></div>;
   if (!bot) return <div className="glass" />;
   return (
     <div className="glass">
-      {draft !== null ? (
-        <GlassSpeak bot={bot} draft={draft} />
-      ) : picking !== null ? (
+      {picking !== null ? (
         <GlassModels bot={bot} models={models} at={picking} />
       ) : (
         <>

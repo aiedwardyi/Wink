@@ -628,10 +628,10 @@ describe("paged transcripts", () => {
     const live: { fire: () => void; disconnected: boolean }[] = [];
     vi.stubGlobal("IntersectionObserver", class {
       disconnected = false;
-      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {
-        live.push(this);
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) {
+        if (target.closest("[data-orbit-transcript]")) live.push(this);
       }
-      observe() {}
       disconnect() {
         this.disconnected = true;
       }

@@ -19,7 +19,7 @@ import {
 import { askEndLine, askLimitLine, askLimitWhy, type AskEnd, type AskWhy, restartLine } from "../shared/ask-end.ts";
 import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
-import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
+import { defaultModelEffort, isEffortOffered, isGrok5 } from "../shared/model-effort.ts";
 import { isHandPickedEngineKind, modelRequirements as automaticRequirements, sameModelSelection } from "../shared/model-selection.ts";
 import type { LiveStep } from "../shared/turn-step.ts";
 import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
@@ -2385,6 +2385,9 @@ function publishProfileChanges(): number {
 function instanceOffersModel(instanceId: string, model: string): boolean {
   if (accounts.get(instanceId)) return false;
   const instance = registry.get(instanceId);
+  if (instance?.driverKind === "grokAgent" && isGrok5(model)) {
+    return !!registry.get(botAccounts.catalogInstanceId({ instanceId, model }))?.models.options.some(option => isGrok5(option.id));
+  }
   if (instance) model = currentModel(instance.driverKind, model);
   return Boolean(instance && (model === instance.models.default || instance.models.options.some((option) => option.id === model)));
 }
@@ -2980,7 +2983,7 @@ store.onChange((change) => {
   if ((bot ?? group)?.threadId === threadId) {
     const { messages, hasMore } = await syncedPage(threadId, MESSAGE_PAGE_MAX, Boolean(group));
     const activeLeafId = store.activeLeaf(threadId);
-    history = { messages: messages.map(chatRow(threadId, slimMessage)), hasMore, activeLeafId, ...permissionSnapshot(threadId, activeLeafId) };
+    history = { earlierRequests: hasMore ? store.earlierRequests(threadId, messages, chatRow(threadId, slimMessage)) : undefined, messages: messages.map(chatRow(threadId, slimMessage)), hasMore, activeLeafId, ...permissionSnapshot(threadId, activeLeafId) };
   }
   if (bot && store.bot(bot.id) === bot) broadcast({ kind: "bot", history: true, bot: { ...wireBot(bot), ...(bot.threadId === threadId && history) } });
   if (group && store.group(group.id) === group) broadcast({ kind: "group", group: { ...publicGroupState(group), ...(group.threadId === threadId && history) } });
@@ -3041,8 +3044,7 @@ function askOwnerOf(bot: BotRecord, group: HostedGroup, asks: readonly RoomAsk[]
   ownerAsksChanged(group.hosted.roomId);
   for (const { botId, person, text } of ownerAsks(group.hosted.roomId)) {
     if (botId !== bot.id || !asks.some((ask) => ask.asker.id === person.id)) continue;
-    const notification = buildNotification("question", bot, group.threadId, text);
-    if (notification) notify({ ...notification, title: `${person.name} asks ${bot.name}` });
+    notify(buildNotification("question", bot, group.threadId, text, { asker: person.name }));
   }
 }
 // by question, not by turn: one that starts over after a limit gets no second find
@@ -3072,8 +3074,8 @@ function joinedAskOwner(bot: BotRecord, threadId: string): SearchGrant["askOwner
   const waiting = myRoomBotTurns.askOwner(threadId);
   return waiting && ownerQuestion(waiting.question, waiting.running, () => {
     const ask = waiting.hold();
-    const notification = ask && buildNotification("question", bot, `joined:${ask.roomId}`, ask.text);
-    if (notification) notify({ ...notification, botId: notification.threadId, title: `${ask.person.name} asks ${bot.name}` });
+    const notification = ask && buildNotification("question", bot, `joined:${ask.roomId}`, ask.text, { asker: ask.person.name });
+    if (notification) notify({ ...notification, botId: notification.threadId });
   });
 }
 /** The lessons of the joined group whose turns run in this thread. */
@@ -3117,7 +3119,7 @@ function threadSyncHost(folder: string): ThreadSyncHost {
       return {
         title: task.title,
         createdAt: task.createdAt,
-        messages: store.messagesFor(threadId).map(clientMessage),
+        messages: store.messagesFor(threadId).map((message) => withoutTaker(clientMessage(message))),
         activeLeafId: store.activeLeaf(threadId),
       };
     },
@@ -3328,7 +3330,7 @@ function initializeThreadSyncV2() {
       if (background || store.groupByThread(threadId) || !syncHold.until(threadId)) return files;
     },
     openThread: () => threadRoutes.openThread(),
-    project: clientMessage,
+    project: (message) => withoutTaker(clientMessage(message)),
     imported: (botId, newer) => {
       replyHistory.refresh();
       if (!newer) return;
@@ -3800,7 +3802,7 @@ function clientMessage(message: Message): Message {
   if (message.council) message = { ...message, council: mapCouncil(message.council, (id) => localIdForSyncId(profileSyncSettings.botMap, id)) };
   // and its answers name their bots alike, or they would stand beside their own seats
   if (message.vote && message.from) message = { ...message, from: { ...message.from, botId: localIdForSyncId(profileSyncSettings.botMap, message.from.botId) ?? message.from.botId } };
-  message = withoutTaker(message);
+  message = { ...withoutTaker(message), steerRead: message.steerRead };
   return flagShownImage(redactBotAuthored(message));
 }
 
@@ -3856,7 +3858,7 @@ async function newestChatPage(threadId: string, flat: boolean | "room" = false) 
   const page = tail && tail !== "missing"
     ? { messages: tail.messages.map(chatRow(threadId, slimMessage)), hasMore: tail.hasMore }
     : messagePage(threadId, MESSAGE_PAGE_MAX);
-  return page.hasMore ? { ...page, ...permissionSnapshot(threadId, store.activeLeaf(threadId)) } : page;
+  return page.hasMore ? { ...page, earlierRequests: store.earlierRequests(threadId, page.messages, chatRow(threadId, slimMessage)), ...permissionSnapshot(threadId, store.activeLeaf(threadId)) } : page;
 }
 
 /** As in coldMessagePage, `from` is the first shown line the window lacks. */
@@ -5704,7 +5706,7 @@ void (async () => {
 // Threads whose driver is waiting out a busy provider; a queued send cancels the wait.
 const busyResumeThreads = new Set<string>();
 const quietTurnText = createQuietTurns((threadId) => rowsBack(roomReplies.room(threadId)));
-const quietEnd = createQuietEnd((threadId) => rowsBack(roomReplies.room(threadId)), (event) => event.providerInstanceId ? registry.get(event.providerInstanceId)?.adapter : undefined);
+const quietEnd = createQuietEnd((threadId) => rowsBack(roomReplies.room(threadId)), (event) => event.providerInstanceId ? registry.get(event.providerInstanceId)?.adapter : undefined, (threadId, botId) => askHold.latest(roomReplies.room(threadId), botId), (threadId) => groupSpeakers.get(threadId)?.botId);
 
 const statsTurns = new Map<string, TurnFacts & { after?: string }>();
 const takeTurnMarks = turnMarksFor(() => usageStats.capturing());
@@ -9735,7 +9737,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           });
           return { input, leaf };
         };
-        const addNote = appMaker ? await startNote(appMaker, process.env.OMB_DESKTOP_DIR, process.env.OMB_DOWNLOADS_DIR) : undefined;
+        const addNote = appMaker ? await startNote(appMaker, process.env.OMB_DESKTOP_DIR, process.env.OMB_DOWNLOADS_DIR, privateWorkspace) : undefined;
         const preparedInput = prepareInput();
         let input = preparedInput.input;
         const typed = turnStartedByUser(opts) || folded.length > 0 || late.length > 0;
@@ -13631,8 +13633,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/worker-playbook") {
         const from = store.bot(String((await readBody(req)).fromBotId ?? ""));
         if (!from) return json(res, 403, { error: "unknown sender" });
-        heldSpawns.playbookRead(from.id, commsCallers.resolve(req.headers.authorization)?.threadId);
-        return json(res, 200, { text: playbookGate.read(playbookSession(from.id, commsCallers.resolve(req.headers.authorization)?.threadId)) });
+        const thread = commsCallers.resolve(req.headers.authorization)?.threadId;
+        heldSpawns.playbookRead(from.id, thread);
+        const turn = workerTurns.resolveWorkerTurn(from.id, thread);
+        const main = botAccounts.mainAccount("grok");
+        const login = turn?.driverKind === "grokAgent" ? turn.instanceId : main === null ? undefined : main?.id ?? "grok";
+        const grok = login ? registry.get(login) : undefined;
+        const grok5 = grok?.enabled && !registry.accountBlocked(grok.instanceId)
+          ? grok.models.options.find(option => !option.custom && isGrok5(option.id) && (!option.effortLevels || option.effortLevels.includes("high")))?.id : undefined;
+        return json(res, 200, { text: playbookGate.read(playbookSession(from.id, thread)), grok5 });
       }
       if (method === "POST" && path === "/api/internal/worker-launch") {
         await startupTiming.waitFor("accounts");
@@ -14083,8 +14092,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const countReplies = unread && rows.messages.length && (!group?.dm ||
           rows.messages.some(isSentByPerson) || rows.messages.some(isOpenRequest) || scanQuestion(rows.messages));
         const earlier = countReplies ? { earlierReplies: await earlierReplies(threadId, rows.messages, readAt, group ?? undefined, group ? undefined : chat) } : {};
-        if (later(chat)) return { ...rows, ...earlier, workerStatusLater: true };
-        return { ...rows, ...earlier, workerPermissions: status?.workerPermissions ?? [] };
+        const earlierRequests = store.earlierRequests(threadId, rows.messages, chatRow(threadId, slimMessage));
+        return { ...rows, ...earlier, earlierRequests, ...(later(chat) ? { workerStatusLater: true } : { workerPermissions: status?.workerPermissions ?? [] }) };
       };
       if (typeof open === "string") {
         warmFirst(open);
@@ -15355,6 +15364,7 @@ hostShutdown = () => {
   }
   // a send that still gets ready must not begin its turn while this process ends
   for (const botId of preparingSends.keys()) bumpTurnEpoch(botId);
+  stoppedReply.close();
   persistPendingAtClose([...pendingTaskPackets.keys()], (threadId) => pendingTaskPackets.get(threadId)?.packet, persistTaskPacket);
   store.flushSaves();
   for (const idle of localVmIdles.values()) idle.cancel();

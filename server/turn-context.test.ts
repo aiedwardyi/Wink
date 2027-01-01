@@ -11,6 +11,7 @@ import {
   countSessionToolRounds,
   ENGINE_NAMES,
   engineIsFresh,
+  koreanTurn,
   MAX_MEMORY_RECORDED_BYTES,
   NATIVE_PROMPT_BUDGET_CAP,
   nativePromptBudget,
@@ -47,6 +48,17 @@ const transcript = [
   { role: "user" as const, text: "my dog is named Biscuit" },
   { role: "assistant" as const, text: "Noted — Biscuit." },
 ];
+
+it.each(["ok", "👍", "1"])("keeps the language of the chat through %s", (text) => {
+  for (const fresh of [false, true]) {
+    const turn = (before: string) => buildTurnContext({
+      text, fresh, rewound: false, replaysNatively: false, driverKind: "antigravityAgent",
+      transcript: [{ role: "user", text: "안녕" }, { role: "user", text: before }],
+    }).turnText;
+    expect(koreanTurn(turn("정리해 줘"))).toBe(true);
+    expect(koreanTurn(turn("Tidy up"))).toBe(false);
+  }
+});
 
 it("takes the speaker's label off a line that is sent as an item of its own", () => {
   for (const role of ["user", "assistant"] as const) for (const engine of [undefined, ...ENGINE_NAMES.keys()]) for (const day of ["", "-- Mon, Dec 28, 2026 --\n"]) {

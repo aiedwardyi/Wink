@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { Message } from "@/state/store";
+import { isAppMakerSend } from "../../shared/app-maker";
 
 /** The six in their order; the names are the ones the usage counters know. */
 export const START_LINES = ["build", "phone", "friend", "duo", "model", "point"] as const;
@@ -93,6 +94,35 @@ function keep(next: Readonly<Record<string, StartFlow>>) {
   tell();
 }
 
+const LANDED = "omb-start-landed";
+/** The question after the scan: not shown yet, on screen, left without a yes, or a yes whose line is not with the PC yet. */
+type Landing = "open" | "asked" | "no" | "yes";
+let landedRaw: string | null = null;
+let landings: Readonly<Record<string, Landing | undefined>> = {};
+export function startLanding(threadId: string) {
+  try {
+    const now = localStorage.getItem(LANDED);
+    if (now !== landedRaw) landings = JSON.parse((landedRaw = now) ?? "{}");
+  } catch { /* this window still knows it */ }
+  return landings[threadId];
+}
+/** The chat of the code this phone just came in by, until its first press there. */
+export const hasLanded = (threadId: string) => ["open", "asked"].includes(startLanding(threadId) ?? "");
+export function landStart(threadId: string, now: Landing | null = "open") {
+  const before = startLanding(threadId);
+  if (now === "open" && (before === "no" || before === "asked")) now = "asked";
+  landings = { ...landings, [threadId]: now ?? undefined };
+  try {
+    localStorage.setItem(LANDED, JSON.stringify(landings));
+    landedRaw = localStorage.getItem(LANDED);
+  } catch { /* this window still knows it */ }
+  tell();
+}
+export function useLanded(threadId: string) {
+  const now = () => hasLanded(threadId);
+  return useSyncExternalStore(watch, now, now);
+}
+
 /** Where the picture stands; typed words wait at the one of the AIs. */
 export const startRoom = (flow?: StartFlow) => START_LINES.indexOf(flow?.line ?? "model");
 export const startFlow = (threadId: string): StartFlow | undefined => all()[threadId];
@@ -107,6 +137,7 @@ function setStartFlow(threadId: string, flow: StartFlow) {
 }
 /** A line starts: its own tick goes, the others stay, and nothing else of the line before. */
 export function beginStartFlow(threadId: string, line: StartLine | undefined, more: Partial<StartFlow> = {}) {
+  if (hasLanded(threadId)) landStart(threadId, startLanding(threadId) === "asked" ? "no" : null);
   const before = startFlow(threadId);
   setStartFlow(threadId, { open: before?.open, ...more, line, done: before?.done.filter((each) => each !== line) ?? [] });
 }
@@ -139,6 +170,9 @@ export function endStartFlows() {
 export function rowsSince(rows: readonly Message[], after: string | undefined): readonly Message[] {
   return after ? rows.slice(rows.findIndex((row) => row.id === after) + 1) : rows;
 }
+/** The phone this chat's code brought in ordered something here. Its order can be here before the PC hears that the phone is in. */
+export const phoneOrdered = (flow: StartFlow | undefined, rows: readonly Message[]) =>
+  flow?.line === "phone" && rowsSince(rows, flow.after).some(isAppMakerSend);
 /** What the bot asks on the way stands in the first card, not above the message box. More than one, or a long one, keeps its place there. */
 export function startQuestion(flow: StartFlow | undefined, open: readonly Message[], rows: readonly Message[]) {
   const [asked, second] = open;

@@ -16,7 +16,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
   api: mocks.api,
   useStoreDispatch: () => mocks.dispatch,
   useStoreRead: () => () => mocks.state,
-  useStore: () => ({ state: mocks.state, dispatch: mocks.dispatch }),
+  useStore: () => ({ state: mocks.state, dispatch: mocks.dispatch, chatChoice: { current: 0 } }),
 }));
 
 const loads = vi.hoisted(() => ({ page: 0, glass: 0 }));

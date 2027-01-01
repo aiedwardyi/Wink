@@ -23,7 +23,7 @@ import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
 import { answering } from "./owed-reply.ts";
 import { isSpokenRequest } from "./voice-outcome.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
-import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
+import { newId, type ProviderInstance, type RuntimeEvent } from "./contracts.ts";
 import { CodexDriver } from "./drivers/codex.ts";
 import { recordEvents } from "./testing/events.ts";
 import { deferred } from "./testing/fragile.ts";
@@ -35,7 +35,10 @@ import { syncHold } from "./sync-hold.ts";
 import { type BotRecord, type Message, Store } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { sendClock } from "../shared/send-clock.ts";
-import { isStartLine, startQuestion } from "./start-lines.ts";
+import { isStartLine, startOrder, startQuestion } from "./start-lines.ts";
+import { layUniverse } from "./universe.ts";
+import { ensureWorkspace, supportsWorkspaceFiles } from "./workspace.ts";
+import { appMakerId, makeLine, typedPick } from "../shared/app-maker.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
@@ -67,7 +70,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     messages.push(saved);
     return saved;
   };
-  const store = { bot: () => bot, followedThread: (_bot: BotRecord, id: string) => id, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, row: (_thread: string, id: string) => messages.find((message) => message.id === id), rowsFrom: () => messages, newestStamp: () => sendClock(messages, 0) - 1, activePath: () => messages, activePathBack: () => [...messages].reverse(), appendMessage, patchMessage: vi.fn() };
+  const store = { bot: () => bot, followedThread: (_bot: BotRecord, id: string) => id, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, row: (_thread: string, id: string) => messages.find((message) => message.id === id), rowsFrom: () => messages, newestStamp: () => sendClock(messages, 0) - 1, activePath: () => messages, activePathBack: () => [...messages].reverse(), activeLeaf: () => null, openCards: () => [], appendMessage, patchMessage: vi.fn() };
   const startTurn = vi.fn(async (_bot: string, text: string, opts: { sendId?: string; replyTo?: Message }) => {
     bot.busy = true;
     return startedTurn(appendMessage(bot.threadId, { role: "user", kind: "text", text, sendId: opts.sendId, replyToId: opts.replyTo?.id }));
@@ -78,7 +81,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...helpers, ...queue, mentionPlaces, placedMentions, isStartLine, startQuestion, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    ...helpers, ...queue, mentionPlaces, placedMentions, isStartLine, startOrder, startQuestion, typedPick, askCard, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, choiceLabel, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, newId, layUniverse, ensureWorkspace, supportsWorkspaceFiles, onceStored, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
     store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), turn: { enter: noop, leave: noop }, sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), landing: new Set<string>(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, storedCard: async (_thread: string, id: string) => messages.find((message) => message.id === id), settledCard: async (_thread: string, id: string) => settledAsk(messages, id, messages), coldLoad, coldLoading, coldNewestStamp, sentRow,
@@ -101,6 +104,72 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const deliver = (...args: unknown[]) => deliverIn(scope)(...args);
   return { bot, messages, store, steer, startTurn, drain, drainRun, hold, post, deliver, interruptTurn, busyResumeThreads };
 }
+
+describe("an idea picked while the bot works", () => {
+  const offered = (options: string[], extra = {}) => {
+    const h = harness(undefined, true, extra);
+    h.store.appendMessage("thread", { role: "user", kind: "text", text: makeLine.en, sendId: appMakerId("scan-") });
+    const ideas = h.store.appendMessage("thread", { role: "bot", kind: "options", card: { title: "Your bot has a question", subtitle: "Which one?", options, askUser: true, staysOpen: true } });
+    return { ...h, pick: (text: string) => h.post({ text, cardId: ideas.id, sendId: "send-pick-idea-0001" }) };
+  };
+
+  it.each([["A universe", "Who should be a star in it?"], ["나만의 우주", "누구를 별로 띄울까요?"]])("shows %s at once, with its link and the question", async (label, asks) => {
+    const h = offered([label, "Timer"]);
+    expect((await h.pick(label)).body).toMatchObject({ ok: true, message: { text: label } });
+    const [link, who] = h.messages.slice(-2);
+    expect(link).toMatchObject({ role: "bot", text: expect.stringMatching(/universe-[0-9a-f]{8}\.html>\)$/) });
+    expect(who!.card).toMatchObject({ subtitle: asks, options: [], askUser: true });
+    expect([h.steer, h.startTurn].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+  });
+
+  it.each(["A universe", "Timer"])("takes a label typed on a screen without the start card as the tap, once: %s", async (label) => {
+    const h = offered(["A universe", "Timer"]);
+    h.bot.busy = false;
+    const ideas = h.messages.at(-1)!;
+    await h.post({ text: label, sendId: "send-typed-idea-001" });
+    if (label === "Timer") expect(h.startTurn).toHaveBeenCalledWith("bot", label, expect.objectContaining({ answersCard: ideas.id }));
+    else expect(h.messages.at(-3)).toMatchObject({ text: label, answersCard: ideas.id });
+  });
+
+  it("takes it also after a question of their own", async () => {
+    const h = offered(["A universe", "Timer"]);
+    h.bot.busy = false;
+    const ideas = h.messages.at(-1)!;
+    h.store.appendMessage("thread", { role: "user", kind: "text", text: "What is a universe?" });
+    await h.post({ text: "Timer", sendId: "send-typed-aside-01" });
+    expect(h.startTurn).toHaveBeenCalledWith("bot", "Timer", expect.objectContaining({ answersCard: ideas.id }));
+  });
+
+  it.each([["other words", "Timers", {}], ["a quote", "Timer", { replyToId: "m0" }], ["a label typed once more", "Timer", {}]])("takes %s as a line of their own", async (what, text, extra) => {
+    const h = offered(["A universe", "Timer"]);
+    h.bot.busy = false;
+    if (what.includes("once more")) h.store.appendMessage("thread", { role: "user", kind: "text", text });
+    await h.post({ text, sendId: "send-typed-line-001", ...extra });
+    expect(h.startTurn).toHaveBeenCalledWith("bot", text, expect.objectContaining({ answersCard: undefined }));
+  });
+
+  it("is idle after it only when nothing else runs", async () => {
+    const h = offered(["A universe"]);
+    expect((await h.pick("A universe")).body.idle).toBeUndefined();
+    const free = offered(["A universe"]);
+    free.bot.busy = false;
+    expect((await free.pick("A universe")).body.idle).toBe(true);
+    expect(free.startTurn).not.toHaveBeenCalled();
+  });
+
+  it("leaves the universe to a bot without a folder here", async () => {
+    const h = offered(["A universe"], { instanceForBot: () => ({ driverKind: "boxAgent", adapter: { capabilities: { queueing: true } } }) });
+    h.bot.busy = false;
+    await h.pick("A universe");
+    expect(h.startTurn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Pitch page: your coffee", "make me a pitch tuner"])("waits for a turn of its own, where the bot reads how it is built: %s", async (text) => {
+    const h = offered(["Pitch page: your coffee", "Timer"]);
+    expect((await h.pick(text)).body).toMatchObject({ ok: true, queued: true });
+    expect(h.steer).not.toHaveBeenCalled();
+  });
+});
 
 describe("queued send through the message POST", () => {
   it("delivers a held helper pick with the line on drain", async () => {

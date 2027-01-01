@@ -649,6 +649,12 @@ it("holds the docked panel for its exit and gives the chat its column back at on
   expect(watchCss).toMatch(/\.verify-watch\[data-closing\] \{[^}]*position: absolute; inset: 0 0 0 auto; transition: none;/);
 });
 
+it("keeps the pane's own widths off its rows, so a drag gives none of them a new style", () => {
+  const own = new Set(["ShowPane.tsx", "ResizeEdge.tsx"].flatMap((file) => readFileSync(`src/components/${file}`, "utf8").match(/(?<=")--(?:pane|dock)[\w-]*(?=")/g) ?? []));
+  expect([...own].sort()).toEqual(["--dock", "--pane-width"]);
+  for (const name of own) expect(watchCss).toMatch(new RegExp(`@property ${name} \\{[^}]*inherits: false;`));
+});
+
 it("raises the pane before the maximize motion starts and preserves the chat's column", () => {
   expect(watchCss).toContain("var(--pane-width, round(down, 46cqi, 1px / 64))");
   const maximized = watchRule(".verify-watch:not([data-closing]):has(> .verify-watch-frame[data-maximized])");
