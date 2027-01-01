@@ -123,6 +123,23 @@ describe("Account settings", () => {
     expect(pane.textContent).toContain("Advanced");
   });
 
+  it("keeps both Advanced switches when Longer Replies finishes last", async () => {
+    let finish!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => { finish = resolve; });
+    const replies = { ...config, features: { detailedReplies: true, showToolCalls: false } };
+    const both = { ...config, features: { detailedReplies: true, showToolCalls: true } };
+    const pane = await render("general");
+    await act(async () => [...pane.querySelectorAll("button")].find((button) => button.textContent === "Advanced")!.click());
+    const toggle = (label: string) => pane.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    request.mockReturnValueOnce(first).mockResolvedValueOnce(Response.json(both));
+    await act(async () => toggle("Longer Replies").click());
+    await act(async () => toggle("Work Steps").click());
+    expect(toggle("Work Steps").getAttribute("aria-checked")).toBe("true");
+    await act(async () => finish(Response.json(replies)));
+    expect(toggle("Longer Replies").getAttribute("aria-checked")).toBe("true");
+    expect(toggle("Work Steps").getAttribute("aria-checked")).toBe("true");
+  });
+
   it("gives About You its own entry, right under Account", async () => {
     const pane = await render("about-you");
     expect(host.querySelector('nav [aria-current="page"]')?.getAttribute("aria-label")).toBe("Import Memory");

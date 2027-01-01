@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { credentialCardTarget, credentialIsConfigured, credentialResumeOutcome } from "../shared/credential-request.ts";
+import { typedPick } from "../shared/app-maker.ts";
 import { wasTyped, type CallTag } from "../shared/live-call.ts";
 import { mentionPlaces, placedMentions } from "../shared/mention-picks.ts";
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
@@ -14,7 +15,7 @@ import { coldLoad, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import * as composio from "./composio.ts";
 import type { AppConfig } from "./config.ts";
 import type { ContinuationBus } from "./continuation-turn.ts";
-import type { PrepareFocus, ProviderInstance } from "./contracts.ts";
+import { newId, type PrepareFocus, type ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { noteSendLocale } from "./memory-import-offer.ts";
@@ -37,7 +38,7 @@ import { acceptedSendMatch, keptPasted, KeyedTurns, parsePasted, parseSendId, se
 import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { onceStored, sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
 import { beginSteer, bindQueuedInterrupt, cancelQueuedSends, cancelSteeredMessage, clearSendRunning, editQueuedSends, hasQueuedSwitch, hasWaitedLine, holdQueuedSends, isSendCancelled, joinRunning, queuedCardAnswer, queuedSteeredMessage, queueMark, queueSteeredMessage, retryAccountFor, rewordQueuedSend, runningLine, sendPlace, takenSteer, waitingSends, withQueuedSend, type RetryAccount, type SendPromotion } from "./steer-queue.ts";
-import { isStartLine, startQuestion } from "./start-lines.ts";
+import { isStartLine, startOrder, startQuestion } from "./start-lines.ts";
 import { doneSteps } from "./stopped-reply.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
@@ -48,7 +49,9 @@ import { cutOffBots } from "./task-cut-off.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import type { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { TASK_RESUME_PROMPT } from "./turn-context.ts";
+import { layUniverse } from "./universe.ts";
 import { isSpokenRequest } from "./voice-outcome.ts";
+import { ensureWorkspace, supportsWorkspaceFiles } from "./workspace.ts";
 
 // A stopped thread stays held through the driver's cancel grace (ACP and MSP: 5 s), and an edit inside it is refused.
 const STOP_RELEASE_MS = 6_000;
@@ -164,7 +167,7 @@ export function pathSince(store: Pick<Store, "findLastOnPath">, threadId: string
 }
 
 function sendReceipt(threadId: string, message: Message) {
-  const canonical = { ok: true as const, threadId, message: withoutTaker(message) };
+  const canonical = { ok: true as const, threadId, message: { ...withoutTaker(message), steerRead: message.steerRead } };
   return message.steered ? { ...canonical, steered: true as const }
     : message.quick ? { ...canonical, quick: true as const } : canonical;
 }
@@ -763,7 +766,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const call = parseCallTag(body.call);
       const queuedSend = queueId && sendId ? queuedSteeredMessage(bot.id, threadId, sendId) : null;
       const promotedCard = queuedSend && queuedSend.id === queueId ? queuedSend.answersCard : undefined;
-      const cardId = promotedCard ?? parsedCard?.data;
+      const typed = parsedCard || queueId || replyTo || call || deps.botCaller?.(req) ? undefined
+        : typedPick(text, store.loaded(threadId) ? store.activePath(threadId) : store.openCards(threadId, store.activeLeaf(threadId)) ?? [], () => store.activePathBack(threadId));
+      const cardId = promotedCard ?? parsedCard?.data ?? (typed && !queuedCardAnswer(bot.id, threadId, typed) && !await settledCard(threadId, typed) ? typed : undefined);
       const acted = typeof body.actedAt === "number" && Number.isFinite(body.actedAt) && body.actedAt >= 0 ? body.actedAt : undefined;
       // the clock is read as the send arrives: waiting for the chat below must not raise the cap a stamp ahead of it is held to
       const cap = acted === undefined ? undefined : serverClockCap();
@@ -886,6 +891,21 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               }
               promotion.ownTurn = takesOneLine(currentAtStart, queuedModel, adapter);
             }
+            const human = !deps.botCaller?.(req);
+            const said = { id: newId(), at: Date.now(), role: "user" as const, kind: "text" as const, text, sendId, pasted, call, answersCard, actedAt, sendSeq, sentAfterId };
+            const order = human && answersCard ? startOrder(() => store.activePathBack(threadId), said) : undefined;
+            const page = order?.universe === said.id && instance && supportsWorkspaceFiles(instance.driverKind) ? layUniverse(ensureWorkspace(bot.id), said.id, order.picked!) : null;
+            const card = page ? page.card : human && !queueId && !working(currentAtStart) ? await startQuestion(said, process.env.OMB_DESKTOP_DIR) : null;
+            if (card) {
+              const message = store.appendMessage(threadId, page ? { ...said, at: page.at } : said);
+              if (page) store.appendMessage(threadId, { role: "bot", kind: "text", text: page.line });
+              else store.titleTaskFromFirstMessage(bot.id, text, threadId);
+              store.appendMessage(threadId, { role: "bot", kind: "options", card });
+              turn.leave();
+              return { ok: true as const, ...(!working(currentAtStart) && { idle: true as const }), threadId, message };
+            }
+            // What the bot does with these words goes along only at the start of a turn.
+            const after = body.deliver === "after" || Boolean(!queueId && order && (!order.told || order.universe));
             const ownerOrder = nextOwnerOrder?.();
             const syncUntil = !queueId && threadSyncGate.enabled && !working(currentAtStart) ? syncHold.until(threadId) : undefined;
             if (syncUntil !== undefined) {
@@ -898,17 +918,15 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               return { ok: true as const, queued: true as const, reason: "sync" as const, queueId: held.id, threadId, turnModel: queuedModel, actedAt, sentAfterId };
             }
             const switched = hasQueuedSwitch(currentAtStart, threadId, queuedModel, queueId);
-            const steering = Boolean(currentAtStart.busy && !switched && (!deps.reportTurnThreads?.has(threadId) || answering(threadId, text)) && steersSend(adapter, currentAtStart.busy, body.deliver === "after"));
+            const steering = Boolean(currentAtStart.busy && !switched && (!deps.reportTurnThreads?.has(threadId) || answering(threadId, text)) && steersSend(adapter, currentAtStart.busy, after));
             cancelUsageWait?.(bot.id, undefined, steering);
             // a turn that lets other PCs' lines in first may have claimed the bot since this send arrived
             noteTalked(bot.id);
-            const human = !deps.botCaller?.(req);
             // Claude can accept the message inside its live turn. A turn-start
             // claim also counts as active while prepareModelContext is running:
             // busy flips only after preparation, so without this check rapid
             // sends race the claim and receive a false busy rejection.
             if (currentAtStart.busy || botHasActiveTurn(bot.id, threadId)) {
-              const after = body.deliver === "after";
               // a call order waited for a yes; it goes to the bot, never to Quick answers
               const gate: QuickGate | undefined = !call?.order && quick && !switched && !answering(threadId) ? {
                 bot: currentAtStart, threadId, text, instance: instanceForBot(currentAtStart, threadId),
@@ -930,14 +948,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               return await delivery;
             }
             if (earlier) return { ok: true as const, queued: true as const, queueId, threadId, actedAt, sentAfterId, waited: true };
-            const question = human && !queueId ? await startQuestion({ sendId, text }, process.env.OMB_DESKTOP_DIR) : null;
-            if (question) {
-              const message = store.appendMessage(threadId, { role: "user", kind: "text", text, sendId, pasted, actedAt, sendSeq, sentAfterId });
-              store.titleTaskFromFirstMessage(bot.id, text, threadId);
-              store.appendMessage(threadId, { role: "bot", kind: "options", card: question });
-              turn.leave();
-              return { ok: true as const, idle: true as const, threadId, message };
-            }
             const start = (onStored?: (message: Message) => void) => startTurn(bot.id, text, { ...(!human && { botCaller: true }), threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, pasted, peerPicks, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}), onStored });
             // a card's answer and a held send are settled by how the start ends; the question shows its answer once the line is stored
             const started = queueId ? start() : answersCard ? start(() => showAnswer(answered)) : onceStored(start);

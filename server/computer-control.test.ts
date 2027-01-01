@@ -90,6 +90,8 @@ describe("computer control", () => {
   it("an empty reason still reads as a plea", () => {
     const { control } = tracked();
     expect(control.requestHelp("b1", undefined).helpReason).toBe("the bot asked you to take over");
+    expect(control.requestHelpLease("b1", "second").defaultReason).toBe(true);
+    expect(control.requestHelpLease("b2", "the bot asked you to take over").defaultReason).toBe(false);
   });
 
   it("a shouted second reason cannot clobber the one the person is reading", () => {

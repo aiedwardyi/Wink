@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
@@ -8,7 +10,9 @@ import { I18nProvider } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
 import { TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
 import * as workerRows from "@/lib/worker-runs";
+import { withoutTaker } from "../../server/line-taker";
 import { teamSnagNote, type ClaimedSnag } from "../../server/team-snags-owner";
+import { evalSlice, sliceBetween } from "../../server/testing/source-slice";
 
 import { ChatView, stampedReplyComm } from "./ChatView";
 
@@ -44,8 +48,11 @@ const bot = (messages: Message[], busy = false): Bot => ({
 
 let unmount: (() => Promise<void>) | null = null;
 let selected = "";
+let held: Bot[] = [];
 function Selection() {
-  selected = useStore().state.selectedId;
+  const { state } = useStore();
+  selected = state.selectedId;
+  held = state.bots;
   return null;
 }
 
@@ -522,9 +529,30 @@ describe("ChatView handoff status lines", () => {
   const rowLabel = (host: HTMLElement, id: string) => host.querySelector(`[data-mid="${id}"] button span.truncate`)?.textContent;
   const delivered: Message = { id: "delivered", at: 1, role: "bot", kind: "activity", tool: { name: "Delivered to @Atlas" }, comm };
   const failed: Message = { id: "failed", at: 2, role: "bot", kind: "activity", tool: { name: "error: delegation failed \u2014 Atlas is offline", ok: false } };
-  const steered: Message = { id: "steered", at: 3, role: "user", kind: "text", text: "Use the staging key.", steered: true };
-  const midTitle = (host: HTMLElement, label: string) =>
-    Array.from(host.querySelectorAll('[data-mid="steered"] [title]')).find((el) => el.textContent === label)?.getAttribute("title");
+  // the server's own projection for a window, so the hint needs what a window really gets
+  const same = <T,>(row: T) => row;
+  const clientMessage = evalSlice<(row: object) => Message>({
+    profileSyncSettings: {}, usagePc: () => undefined, withoutTaker, redactBotAuthored: same, windowRow: same,
+  }, ts.transpile(sliceBetween(readFileSync("server/index.ts", "utf8"), "function clientMessage(", "function slimMessage(", "server/index.ts"), { target: ts.ScriptTarget.ES2022 }) + "\nreturn clientMessage;", "clientMessage");
+  const line = { id: "steered", at: 3, role: "user", kind: "text", text: "Use the staging key.", steered: true, takenBy: "helper" };
+  const steered = clientMessage({ ...line, steerRead: true });
+  const midTitle = (host: HTMLElement, label: string, id = "steered") =>
+    Array.from(host.querySelectorAll(`[data-mid="${id}"] [title]`)).find((el) => el.textContent === label)?.getAttribute("title");
+
+  it("says a line was read only once the bot read it, and never on a stopped one", async () => {
+    const unread = clientMessage({ ...line, id: "unread" });
+    const { host, render } = await mount(bot([unread, clientMessage({ ...line, id: "stopped", steerRead: true, stopped: true })]));
+    const hint = "Sent while the bot worked. The bot read it before its next step.";
+    for (const id of ["unread", "stopped"]) {
+      expect(host.querySelector(`[data-mid="${id}"]`)?.textContent).toContain("sent mid-turn");
+      expect(midTitle(host, "sent mid-turn", id)).toBeUndefined();
+    }
+    const live = { kind: "message.patch", threadId: "thread-helper", message: clientMessage({ ...line, id: "unread", steerRead: true }) };
+    await act(async () => FakeEventSource.last?.onmessage?.({ data: JSON.stringify(live), lastEventId: "qa:2" }));
+    await render(held.find((each) => each.id === "helper")!);
+    expect(midTitle(host, "sent mid-turn", "unread")).toBe(hint);
+    expect(midTitle(host, "sent mid-turn", "stopped")).toBeUndefined();
+  });
 
   it("shows plain error copy and the server status lines in English", async () => {
     const { host } = await mount(bot([delivered, failed, steered]));

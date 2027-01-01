@@ -1,12 +1,14 @@
 import { useSavedField } from "@/lib/saved-field";
 import { fallbackError } from "@/lib/error-text";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, shownProfile, useStore, type ConfigStatus } from "@/state/store";
 import { imageAttachmentFromFile } from "@/lib/composer-attachments";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { showAvatarFormatsHint } from "@/lib/friends-chrome";
 import { botAvatarUrlFromStoredPath } from "../../shared/bot-avatar";
 import { InitialsAvatar, profileInitials } from "./Avatar";
+
+const drafts = new WeakMap<ReturnType<typeof useStore>["dispatch"], Map<string, string>>();
 
 /** Photo and name. The name persists only when Save is pressed. */
 export function ProfileFields() {
@@ -15,9 +17,11 @@ export function ProfileFields() {
   const fileRef = useRef<HTMLInputElement>(null);
   const shown = shownProfile(state);
   const savedName = shown?.profile?.name ?? "";
-  const submitted = useSavedField(`profile:name:${shown?.profile?.email ?? ""}`);
-  const [name, setName] = useState(submitted.draft ?? savedName);
-  const [shownName, setShownName] = useState(savedName);
+  const email = shown?.profile?.email ?? "";
+  const submitted = useSavedField(`profile:name:${email}`);
+  const currentName = drafts.get(dispatch)?.get(email) ?? submitted.draft ?? savedName;
+  const [name, setName] = useState(currentName);
+  const [previous, setPrevious] = useState({ email, savedName });
   const [saving, setSaving] = useState(false);
   const [photoError, setPhotoError] = useState("");
   const error = photoError || submitted.error;
@@ -26,11 +30,17 @@ export function ProfileFields() {
   // Null until the first config answer or a cached profile: a placeholder, never an empty name or a "?" photo.
   const loaded = shown !== null;
   // Synced during render, not in an effect, so the frame the profile arrives already has the name.
-  if (shownName !== savedName) {
-    setShownName(savedName);
-    // a typed name waits for its Save
-    if (name === shownName || name.trim() === savedName) setName(savedName);
+  if (previous.email !== email || previous.savedName !== savedName) {
+    setPrevious({ email, savedName });
+    if (previous.email !== email) setName(currentName);
+    else if (name === previous.savedName || name.trim() === savedName) setName(savedName);
   }
+  useEffect(() => {
+    const names = drafts.get(dispatch) ?? new Map<string, string>();
+    if (name && name !== savedName && submitted.draft === null) names.set(email, name);
+    else names.delete(email);
+    drafts.set(dispatch, names);
+  }, [dispatch, email, name, savedName, submitted.draft]);
 
   const send = async (request: () => Promise<ConfigStatus>, fallback: MessageKey, saved?: () => void) => {
     if (saving) return;
@@ -118,7 +128,7 @@ export function ProfileFields() {
             <input
               id="settings-profile-name"
               value={name}
-              onChange={(e) => { setName(e.target.value); if (submitted.draft !== null) submitted.change(e.target.value); }}
+              onChange={(e) => { setName(e.target.value); if (submitted.draft !== null) submitted.change(e.target.value || null); }}
               placeholder={loaded ? t("settings.profile.namePlaceholder") : undefined}
               disabled={saving || !loaded}
               className={`min-w-0 flex-1 ${inputClass} ${loaded ? "" : "animate-pulse motion-reduce:animate-none"}`}

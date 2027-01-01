@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
+import { descriptionSaveStatus } from "./description-save-status";
 import type { Bot, BotAnnouncement } from "./store";
 
 const bot = (overrides: Partial<Bot> = {}): Bot => ({
@@ -123,6 +124,44 @@ describe("bot patch queue", () => {
       expect.objectContaining({ name: "Second", voice: "voice-2", speakReplies: true }),
       {},
     );
+  });
+
+  it("keeps newer Instructions after the stream has confirmed the local edit", async () => {
+    const answer = deferredBot();
+    let shown = bot();
+    const queue = createBotPatchQueue({
+      send: () => answer.promise,
+      reconcile: async () => shown,
+      onAuthoritative: (fields, later) => { shown = { ...shown, ...fields, ...later }; },
+      onError: vi.fn(),
+    });
+    const frame = (description: string) => {
+      const row = bot({ description });
+      shown = { ...row, ...queue.overlayFor(row.id, row) };
+    };
+    queue.enqueue(shown.id, { description: "Desktop", title: "Guide" }, shown);
+    const saved = queue.flush(shown.id);
+    frame("Before");
+    expect(shown.description).toBe("Desktop");
+    frame("Desktop");
+    frame("Phone");
+    answer.resolve(bot({ description: "Desktop", title: "Guide" }));
+    await saved;
+    expect(shown).toMatchObject({ description: "Phone", title: "Guide" });
+  });
+
+  it("clears the saving mark when a confirmed edit closes before the reply", async () => {
+    const answer = deferredBot();
+    const queue = createBotPatchQueue({
+      send: () => answer.promise, reconcile: async () => null, onAuthoritative: vi.fn(), onError: vi.fn(),
+    });
+    queue.enqueue("bot-1", { description: "Desktop" }, bot());
+    const saved = queue.flush("bot-1");
+    queue.overlayFor("bot-1", bot({ description: "Desktop" }));
+    queue.dispose();
+    answer.resolve(bot({ description: "Desktop" }));
+    await saved;
+    expect(descriptionSaveStatus("bot-1")).toBeNull();
   });
 
   it("reconciles a rejected optimistic profile value to the server bot", async () => {

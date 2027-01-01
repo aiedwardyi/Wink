@@ -450,6 +450,48 @@ describe("TimelinePane viewport windowing", () => {
     expect(keys).toContain("Pick 80");
   });
 
+  it.each([24, 100])("keeps the same pick in view as the first forecast lands and the window narrows with %i picks", async (count) => {
+    let resize!: () => void;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === PHONE_QUERY && isPhone,
+      addEventListener(_: string, change: () => void) { if (query === PHONE_QUERY) resize = change; },
+      removeEventListener() {},
+    }));
+    entriesData = makePicks(count);
+    await renderPane({ botId: `forecast-${count}` });
+    await drainFrames();
+    await wheel(-1800);
+    await drainFrames();
+    const visible = () => {
+      const { y, scale } = parseTransform(sheet().style.transform);
+      return [...sheet().querySelectorAll<HTMLElement>("[data-timeline-pick]")].filter((el) => {
+        const top = y + el.offsetTop * scale;
+        return top >= 44 && top < boxH;
+      }).map((el) => el.dataset.timelinePick);
+    };
+    const pick = visible()[1];
+    expect(pick).toBeTruthy();
+    entriesData.at(-1)!.expect = "One tap";
+    pickHeight = 190;
+    await act(async () => { noteMemorySnapshot(); });
+    await drainFrames();
+    expect(visible()).toContain(pick);
+    isPhone = true;
+    pickHeight = 300;
+    await act(async () => { resize(); });
+    await drainFrames();
+    expect(sheet().hasAttribute("data-stacked")).toBe(true);
+    expect(visible()).toContain(pick);
+    const narrow = visible()[1];
+    isPhone = false;
+    pickHeight = 190;
+    await act(async () => { resize(); });
+    await drainFrames();
+    expect(sheet().hasAttribute("data-stacked")).toBe(false);
+    expect(visible()).toContain(narrow);
+    expect(visible()).toContain(pick);
+  });
+
   it("keeps the viewed card in place when growing from 48 to 49 picks while scrolled to the middle", async () => {
     pickHeight = 340;
     entriesData = makePicks(48, 10);

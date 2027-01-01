@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildNotification } from "../../server/notify.ts";
 import { applyLocale } from "./i18n";
 
 import {
@@ -211,6 +212,19 @@ describe("desktop notifications", () => {
     expect(notices[2]?.options?.tag).toBe(`openmausbot:bot-2`);
   });
 
+  it.each(["done", "question", "approval", "takeover"] as const)("shows a %s title in this device's language and keeps the reply", (kind) => {
+    const { notices } = installNotification("granted");
+    const bot = { id: "one", name: "Scout", threadId: "one" };
+    const alert = buildNotification(kind, bot, "one", "Scout finished")!;
+    for (const locale of ["ko", "en"] as const) {
+      applyLocale(locale);
+      showNotification(alert, vi.fn());
+    }
+    expect(notices[0]?.title).toMatch(/^Scout.*[가-힣]/);
+    expect(notices[1]?.title).toBe(alert.title);
+    expect(notices.map(n => n.options?.body)).toEqual(["Scout finished", "Scout finished"]);
+  });
+
   it("shows the frame's bot icon", () => {
     const { notices } = installNotification("granted");
 
@@ -340,6 +354,12 @@ describe("terminal notifications", () => {
       body: "New terminal activity.",
       openTerminal: true,
     });
+  });
+
+  it.each(["bell", "activity", "exit", "error"] as const)("has Korean copy for %s", (reason) => {
+    const frame = buildTerminalNotification(bot, reason)!;
+    expect(frame.titleKo).toContain("Maus 터미널");
+    expect(frame.bodyKo).toBe(terminalAttentionCopy(reason, "ko").tooltip);
   });
 
   it("carries the terminal session through the open target", () => {

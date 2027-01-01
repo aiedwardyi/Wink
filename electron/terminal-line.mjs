@@ -28,6 +28,8 @@ export function claudeState(screenText = "") {
   return CLAUDE_PROMPT_RE.test(screenText) ? "idle" : undefined;
 }
 
+// Another program can change its capitals and spaces with any update.
+export const sameWords = (row, text) => row.trim().replace(/\s+/gu, " ").toLowerCase() === text.toLowerCase();
 // A box's side borders cut a wrapped line.
 const compact = (text) => text.replace(/[\s│┃]+/g, "");
 // Without the borders and a row's mark (the highlight, a spinner), which change while the same question stands. The space of "draft 1.txt" does not, and Claude Code begins a row with it when the row before is full.

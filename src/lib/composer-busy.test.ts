@@ -122,15 +122,6 @@ describe("Composer wiring", () => {
     expect(composer).not.toMatch(/entry\.text\)\.join\(/);
     expect(composer).not.toContain("composer.queuedUntil");
   });
-
-  it("demotes a pasted image to a file without the image-support notice", () => {
-    const paste = composer.slice(composer.indexOf("onPaste="), composer.indexOf("onKeyUp="));
-    expect(paste).toContain("pasteImages(imageFiles)");
-    expect(paste).not.toContain("showImageSupportNotice");
-    const pick = composer.slice(composer.indexOf("const pickFiles = "), composer.indexOf("const idlePlaceholder = "));
-    expect(pick).toContain("intakeFiles(picked");
-    expect(pick).not.toContain("showImageSupportNotice");
-  });
 });
 
 /** Desktop QA fill+Enter burst: each line is already in the live textarea,

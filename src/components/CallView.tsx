@@ -21,13 +21,14 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Loader2, Phone, PhoneOff, X } from "lucide-react";
 import { isVoiceLine } from "../../shared/live-call";
 
-import { useStore, useStoreDispatch, visibleMessages, type Bot } from "@/state/store";
+import { useStore, visibleMessages, type Bot } from "@/state/store";
 import { currentCall, deferCallCleanup, endCall, startCall, useOnCall } from "@/lib/call";
 import { speaker } from "@/lib/tts";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { usePushToTalk } from "@/lib/push-to-talk";
 import { isHeldInCall, isShownMessage } from "@/lib/shown-message";
 import { MausAvatar } from "./Avatar";
+import { visibleRequests } from "@/lib/open-question";
 import { isRoutineApproval, pendingApprovals, spokenApprovalPrompt } from "./PendingApproval";
 import { CARD_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
@@ -203,7 +204,7 @@ export function CallOverlay({ bot }: { bot: Bot }) {
 }
 
 function Call({ bot }: { bot: Bot }) {
-  const dispatch = useStoreDispatch();
+  const { state, dispatch } = useStore(["routines"]);
   const { t } = useI18n();
   const speech = useSpeech();
   const initialPhase: Phase = bot.busy ? "working" : "listening";
@@ -215,15 +216,9 @@ function Call({ bot }: { bot: Bot }) {
   });
 
   const messages = visibleMessages(bot);
-  const approval = pendingApprovals(messages)[0];
-  const question = messages.find(
-    (message) =>
-      message.kind === "options" &&
-      message.card?.requestId &&
-      !message.card.tool &&
-      !message.card.answered &&
-      !message.card.dismissed,
-  );
+  const chat = { ...bot, routines: state.routines };
+  const approval = pendingApprovals(messages, chat)[0];
+  const question = visibleRequests(chat, messages).find(message => !message.card?.tool);
 
   // Everything already on screen when the call starts has been read or
   // ignored — a call must not open by reciting the backlog.

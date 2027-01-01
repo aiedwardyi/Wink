@@ -3,11 +3,12 @@ import { summarize, type Notification } from "./notify.ts";
 import { noteLead, parsePaneNote } from "../shared/pane-note.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { steadyNow } from "../shared/steady-time.ts";
+import { en, ko } from "../src/lib/i18n-catalog.ts";
 
 const PHONE_PING_DONE_MIN_MS = 60_000;
 const PHONE_PING_REPEAT_MS = 10_000;
 
-export type PhonePing = { title: string; message: string; messageKo?: string; icon: string; tags?: string[]; priority?: number; safetyRefusal?: Notification["safetyRefusal"] };
+export type PhonePing = { title: string; titleKo?: string; message: string; messageKo?: string; guest?: true; icon: string; tags?: string[]; priority?: number; safetyRefusal?: Notification["safetyRefusal"] };
 
 export type PingRoutine = { name: string; unattended: boolean };
 
@@ -19,22 +20,25 @@ export function pingForNotification(notification: Notification, turnMs?: number,
   const ping: PhonePing = { title: notification.title, message: notification.body, icon: notification.icon };
   if (notification.safetyRefusal) ping.safetyRefusal = notification.safetyRefusal;
   if (unattended && notification.kind !== "routine-failed") {
-    ping.title = `${notification.botName}'s alarm “${routine.name}” ${notification.kind === "done" ? "finished" : "needs you"}`;
+    const key = notification.kind === "done" ? "notify.alarmDone" : "notify.alarmHelp";
+    const title = (words: string) => words.replace(/{alarm}|{name}/g, slot => slot === "{name}" ? notification.botName : routine.name);
+    ping.title = title(en[key]);
+    if (notification.titleKo) ping.titleKo = title(ko[key]);
   }
   if (notification.kind === "approval" || notification.kind === "question" || notification.kind === "takeover") ping.priority = 4;
   return ping;
 }
 
-const PING_STATUS = { failed: "failed", blocked: "needs an answer" } as const;
-
 /** Worker FAIL / BLOCKED reports ping; DONE and plain notes do not. `icon` is the bot in the title. */
 export function pingForMailbox(botName: string, text: string, icon: string): PhonePing | null {
   const note = parsePaneNote(redactSecretsInText(text).trimStart());
   if (note.status !== "failed" && note.status !== "blocked") return null;
-  const status = PING_STATUS[note.status];
+  const key = note.status === "failed" ? "notify.workerFailed" : "notify.workerBlocked";
   const sentence = noteLead(note).split(/(?<=[.!?])\s|\n/, 1)[0]?.trim();
-  const who = note.nick ?? "A worker";
-  return { title: `${botName}: worker ${status}`, message: summarize(sentence ? `${who} ${status}: ${sentence}` : `${who} ${status}.`), icon, tags: ["warning"] };
+  const status = (words: typeof en | typeof ko, name: string) => words[key].replace("{name}", () => name);
+  const title = (words: typeof en | typeof ko) => `${botName}: ${status(words, words["chat.teamSnagWorker"])}`;
+  const message = (words: typeof en | typeof ko) => summarize(status(words, note.nick ?? words["chat.teamSnagWorker"]) + (sentence ? `: ${sentence}` : "."));
+  return { title: title(en), titleKo: title(ko), message: message(en), messageKo: message(ko), icon, tags: ["warning"] };
 }
 
 /** A muted chat can reach this check first. Only repeats in the same chat count. */

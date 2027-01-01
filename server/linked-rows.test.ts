@@ -120,6 +120,24 @@ describe("linked file rows", () => {
     expect([...rows(room.threadId, page)]).toEqual([]);
   });
 
+  it("keeps the door open for the words that answer what a piece for a business asks", async () => {
+    const { linkedRows } = await rowsModule();
+    const page = "C:\\work\\pitch.html";
+    const wrote = (picked: string, options: string[]) => {
+      const { threadId } = chat();
+      const store = new Store(selection);
+      const say = (text: string, more = {}) => store.appendMessage(threadId, { role: "user", kind: "text", text, ...more });
+      say(makeLine.en, { sendId: appMakerId() });
+      say(picked, { answersCard: "ideas" });
+      const asks = store.appendMessage(threadId, { role: "bot", kind: "options", card: { title: "Nova asks", subtitle: "What does your business do?", options, askUser: true } });
+      say("Moru Coffee, beans for cafes.", { answersCard: asks.id });
+      store.messagesFor(threadId);
+      store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: "Write", ok: true, writes: [page] } });
+      return [...linkedRows(store, () => undefined)(threadId, page)].some((row) => row.wrote?.includes(page));
+    };
+    expect(wrote("Pitch page: your coffee", [])).toBe(true);
+  });
+
   it("keeps only rows with link syntax", async () => {
     const { linkedRows } = await rowsModule();
     const { threadId, link } = chat();

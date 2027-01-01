@@ -1,6 +1,7 @@
 // What still waits on the person, read from the transcript alone. The UI and
 // the server's Quick answers gate share it so a closed card reads closed in both.
 import { isVoiceLine, type CallTag } from "./live-call.ts";
+import type { RoutineRequestCardData } from "./routine-request.ts";
 import { parentPlaces } from "./parent-places.ts";
 import { isLinked, pathPlaces, pathRows, rowKind } from "./path-rows.ts";
 
@@ -67,11 +68,24 @@ export function answersQuestion(message: Row): boolean {
   return isSentByPerson(message) && !isVoiceLine(message) && !stoppedBeforeRead(message) && !toVisitor(message);
 }
 
+export const passesAlarm = rowKind((message: Row) => answersQuestion(message) && !message.queueId);
 export const asksOrAnswers = rowKind((message: Row) => isAskUserCard(message) || answersQuestion(message));
 
 /** A live approval or engine-native question still waiting on the person. */
 export function isOpenRequest(message: Row): boolean {
   return message.kind === "options" && Boolean(message.card?.requestId) && !message.card?.answered && !message.card?.dismissed;
+}
+
+type Proposal = { id: string; card?: { routineRequest?: RoutineRequestCardData } };
+export function currentAlarm(row: Proposal, rows: readonly Proposal[], routines?: readonly { id: string; updatedAt: number }[]): boolean {
+  const op = row.card?.routineRequest?.operation;
+  if (!op || op.action === "create") return true;
+  if (routines && !routines.some(r => r.id === op.routineId && r.updatedAt === op.expectedUpdatedAt)) return false;
+  const newest = rows.findLast(candidate => {
+    const next = candidate.card?.routineRequest?.operation;
+    return next && next.action !== "create" && next.routineId === op.routineId;
+  });
+  return !newest || newest.id === row.id;
 }
 
 export function answerPrefix(card: Row): string {
@@ -93,7 +107,7 @@ export function plainAnswer(text: string, card: Row | undefined): string {
 const QUOTED = /^Re: “[^\n]*”\n/;
 
 /** What a card answer shows the person: the question it names stays in the text for the bot. */
-export function shownAnswer(message: Row): string {
+export function shownAnswer(message: Omit<Row, "card">): string {
   const text = message.text ?? "";
   return message.answersCard ? text.replace(QUOTED, "") : text;
 }
@@ -428,5 +442,5 @@ export function scanQuestion<T extends Row>(messages: readonly T[]): T | null {
 }
 
 function firstLine(text: string): string {
-  return text.trim().split(/\r?\n/, 1)[0] ?? "";
+  return /^\s*<attached-(?:image|file)\s/.test(text) ? ANSWERED_IN_CHAT : text.trim().split(/\r?\n/, 1)[0] ?? "";
 }

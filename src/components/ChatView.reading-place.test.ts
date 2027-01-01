@@ -109,6 +109,102 @@ it.each([["chat", false], ["group", false], ["chat", true], ["group", true]] as 
   expect(pane().scrollTop).toBe(540);
 });
 
+it.each(["chat", "group", "joined"] as const)("keeps the first whole %s row through a turn and back during a reply", async (view) => {
+  if (view === "joined") {
+    const lines: RoomLine[] = messages.map(({ id, at, text }) => ({ id, at, text: text!, author: { kind: "host", id: "host", name: "Sam" }, files: [] }));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(TeamRoomTranscript, {
+      lines, mine: () => false, base: "/api/joined/rooms/r", label: "Room", onReply: () => {},
+    })))));
+  } else await mount(view);
+  const chat = pane();
+  let width = 390;
+  let top = 652;
+  chat.getBoundingClientRect = () => new DOMRect(0, 60, width, 600);
+  const [cut, whole] = chat.querySelectorAll<HTMLElement>("[data-mid]");
+  cut.getBoundingClientRect = () => new DOMRect(0, top - 90 - chat.scrollTop, width, 150);
+  whole.getBoundingClientRect = () => new DOMRect(0, 60 + top - chat.scrollTop, width, 140);
+  await resize();
+  width = 844;
+  height = 1200;
+  await resize();
+  expect(chat.scrollTop).toBe(600);
+  width = 390;
+  height = 1500;
+  await readUp(true);
+  for (const [size, start] of [[844, 497], [390, 652]]) {
+    width = size;
+    top = start;
+    height += 80;
+    await resize();
+    expect(Math.abs(whole.getBoundingClientRect().top - chat.getBoundingClientRect().top - 112)).toBeLessThanOrEqual(8);
+  }
+});
+
+it.each(["chat", "group"] as const)("opens the last long %s message in place, and follows again once it is folded", async (view) => {
+  const long = messages.with(-2, { ...messages[14], text: "line\n".repeat(60) });
+  vi.mocked(fetch).mockImplementation(async (url) => String(url).startsWith("/api/bots")
+    ? Response.json({ bots: [{ ...bot, messages: long }], groups: [{ ...group, messages: long }], computerControl: {} }) : new Promise<Response>(() => {}));
+  await mount(view);
+  await resize();
+  expect(pane().scrollTop).toBe(900);
+  const press = async (by: number) => {
+    const toggle = pane().querySelector<HTMLButtonElement>("[data-fold-toggle]")!;
+    const label = toggle.textContent;
+    await act(async () => {
+      // the row's new height is there as soon as it is redrawn
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute("data-orbit-transcript") ? height + (toggle.textContent === label ? 0 : by) : 0;
+      });
+      toggle.click();
+    });
+    height += by;
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute("data-orbit-transcript") ? height : 0;
+    });
+    await resize();
+  };
+  await press(1200);
+  expect(pane().scrollTop).toBe(900);
+  await press(-1200);
+  height += 120;
+  await resize();
+  expect(pane().scrollTop).toBe(1020);
+});
+
+it.each(["save only", "save first", "cancel first"])("keeps a stopped reply in place and follows the next one, %s", async (order) => {
+  if (order !== "save only") localStorage.setItem("omb-reply-style", "live");
+  vi.mocked(fetch).mockImplementation(async (url) => String(url).startsWith("/api/bots")
+    ? Response.json({ bots: [{ ...bot, busy: true, activity: "working" }], groups: [], computerControl: {} }) : new Promise<Response>(() => {}));
+  const tell = (frame: unknown) => act(async () => Source.last.onmessage!({ data: JSON.stringify(frame), lastEventId: "" }));
+  const event = { threadId: bot.threadId, turnId: "t", createdAt: 1 };
+  await mount("chat");
+  await tell({ kind: "runtime", event: { ...event, type: "turn.started" } });
+  await tell({ kind: "runtime", event: { ...event, type: "content.delta", streamKind: "assistant_text", delta: "half a reply" } });
+  await act(async () => vi.advanceTimersByTime(1000));
+  await resize();
+  await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
+  if (order !== "save only") vi.spyOn(pane(), "clientHeight", "get").mockReturnValue(536);
+  await resize();
+  expect.soft(pane().scrollTop).toBe(900);
+  const cancel = () => tell({ kind: "runtime", event: { ...event, type: "turn.completed", ok: false, stopReason: "cancelled" } });
+  if (order === "cancel first") await cancel();
+  await act(async () => vi.advanceTimersToNextFrame());
+  expect(pane().textContent).toContain("half a reply");
+  height += 22;
+  await tell({ kind: "message", threadId: bot.threadId, message: { id: "half", parentId: "m15", role: "bot", kind: "text", at: 20, text: "half a reply", stopped: true } });
+  if (order === "save first") await cancel();
+  await act(async () => vi.advanceTimersToNextFrame());
+  await resize();
+  expect(pane().textContent!.split("half a reply")).toHaveLength(2);
+  expect(pane().scrollTop).toBe(900);
+  vi.spyOn(pane(), "clientHeight", "get").mockReturnValue(600);
+  height += 100;
+  await tell({ kind: "message", threadId: bot.threadId, message: { id: "next", parentId: "half", role: "bot", kind: "text", at: 21, text: "news" } });
+  await act(async () => vi.advanceTimersToNextFrame());
+  await resize();
+  expect(pane().scrollTop).toBe(1022);
+});
+
 it("keeps a joined room's reading position when the same member sends from another window", async () => {
   const me = { id: "reader" };
   const lines: RoomLine[] = messages.map(({ id, at, text }) => ({ id, at, text: text!, author: { kind: "host", id: "host", name: "Sam" }, files: [] }));

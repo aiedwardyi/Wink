@@ -152,6 +152,7 @@ export interface Message {
   };
   /** user messages sent into a running turn - the model saw it mid-turn */
   steered?: boolean;
+  steerRead?: boolean;
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. */
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true };
   roomEcho?: { groupId: string; noted?: true };
@@ -310,6 +311,7 @@ export interface Group {
   helpers?: import("../../shared/helper-job").HelperStatus[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
+  earlierRequests?: Message[];
   workerPermissions?: Message[];
   /** The chat list left workerPermissions out; the `workerStatus` action brings it. */
   workerStatusLater?: boolean;
@@ -509,6 +511,7 @@ export interface Bot {
   shareTerminalWithChat?: boolean;
   /** null = off. Server-owned; toggled through /keep-going, never the bot PATCH. */
   keepGoing?: { paused: "no-progress" | "bot-paused" | "other-pc" | "task-changed" | "usage-unknown" | "usage-stale" | "usage-low" | "waiting" | null } | null;
+  earlierRequests?: Message[];
   workerPermissions?: Message[];
   /** The chat list left workerPermissions out; the `workerStatus` action brings it. */
   workerStatusLater?: boolean;
@@ -906,7 +909,7 @@ export type Action =
   | { type: "interruptGroup"; groupId: string }
   | { type: "instances"; instances: InstanceInfo[]; preserveRateLimits?: boolean }
   | { type: "rateLimits"; instanceId: string; report: RateLimitReport; identity?: string | null }
-  | { type: "configStatus"; config: ConfigStatus }
+  | { type: "configStatus"; config: ConfigStatus; feature?: "showToolCalls" | "detailedReplies" }
   | { type: "select"; id: string; reveal?: boolean; openWake?: true; searchLanding?: { threadId: string; request: AbortController } }
   | {
       type: "send";
@@ -917,6 +920,8 @@ export type Action =
       text: string;
       sendId?: string;
       replyToId?: string;
+      /** The question without choices these words answer. */
+      cardId?: string;
       threadId?: string;
       /** Wait for the running turn instead of steering into it. */
       after?: boolean;
@@ -1003,6 +1008,7 @@ export type Action =
   | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> }
   | { type: "setBotTerminalPanes"; botId: string; panes: { sessionId: string; label: string; script?: boolean }[]; launched: readonly string[] }
   | { type: "botPatched"; bot: BotAnnouncement; history?: boolean; opening?: boolean; keepThread?: string }
+  | { type: "folderSaved"; botId: string; before: Bot["cwd"]; cwd: Bot["cwd"] }
   | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean; imported?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message; moved?: boolean }
   | { type: "screenFrame"; botId: string; png: string; mime: string }

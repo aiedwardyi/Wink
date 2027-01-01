@@ -118,6 +118,7 @@ import {
   isCurrentTurnCompletion,
   isCurrentTurnEvent,
   isReplacementTurnStart,
+  liveReply,
   liveTurnIdAfter,
   liveTurnIdAfterDispatch,
   nextStreamState,
@@ -502,7 +503,8 @@ function patchMessage<T extends Bot | Group>(chat: T, message: Message): T {
   const messages = chat.messages.map(m => m.id === message.id ? message : m.workerLaunch?.id === message.id ? { ...m, workerLaunch: message } : m);
   handRowLinks(chat.messages, messages);
   const projected = chat.workerPermissions?.some(m => m.id === message.id);
-  const next = { ...chat, messages };
+  const earlierRequests = chat.earlierRequests?.map(row => row.id === message.id ? message : row);
+  const next = { ...chat, messages, earlierRequests };
   // The page starts after this launch, and its pane opened or closed.
   const above = message.kind === "launch" && !messages.some(m => m.id === message.id);
   if (projected || above) return withWorkerProjection(next, message);
@@ -525,7 +527,24 @@ function withWaiting(state: AppState, threadId: string, told: AppState["pendingQ
     .sort((a, b) => a.sendSeq && b.sendSeq ? a.sendSeq - b.sendSeq : 0);
 }
 
-function hasChat({ bots, groups }: Pick<AppState, "bots" | "groups">, id: string) {
+function readChat(chat: Bot | Group) {
+  const group = "memberIds" in chat;
+  const at = previewMessages(chat).findLast(isReply)?.at;
+  const readAt = at !== undefined && at <= Date.now() && at > (chat.readAt ?? -Infinity) && (group || !unreadByHand(chat)) ? at : undefined;
+  api(`/api/${group ? "groups" : "bots"}/${chat.id}`, { method: "PATCH", body: JSON.stringify({ unread: false, readAt }) }).catch(() => {});
+}
+
+function keepNewerUnread(chat: Bot | Group | undefined, patch: { threadId?: string; readAt?: number; unread?: boolean }) {
+  if (!chat || patch.threadId !== chat.threadId || patch.unread !== false || patch.readAt === undefined) return;
+  if (patch.readAt < (chat.readAt ?? -Infinity)) {
+    patch.readAt = chat.readAt;
+    patch.unread = chat.unread;
+  } else if (chat.unread && (previewMessages(chat).findLast(isReply)?.at ?? -Infinity) > patch.readAt) {
+    patch.unread = true;
+  }
+}
+
+export function hasChat({ bots, groups }: Pick<AppState, "bots" | "groups">, id: string) {
   return bots.some((b) => b.id === id) || groups.some((g) => g.id === id) || joinedRoomIdOf(id) !== null || isForumSelection(id);
 }
 
@@ -663,6 +682,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       const { messages, hasMore, pageHead: _pageHead, ...patch } = action.group;
       if (action.opening && patch.threadId) state = openPageAhead(state, patch.threadId);
       const before = state.groups.find((g) => g.id === patch.id);
+      keepNewerUnread(before, patch);
       // a failed edit's rollback can land after the room was deleted; only a full frame adds one
       if (!before && !(patch.threadId && patch.memberIds)) return state;
       const switchedThread = typeof patch.threadId === "string" && patch.threadId !== before?.threadId;
@@ -671,6 +691,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       if (action.taskResponse && (!before || before.hosted || (!switchedThread && !state.preSwitchMessageIds[key]) ||
         (before.tasks && !before.tasks.some(task => task.threadId === patch.threadId)))) return state;
       if (switchedThread || messages) {
+        patch.earlierRequests = action.group.earlierRequests;
         patch.workerPermissions = action.group.workerPermissions;
         patch.workerStatusLater = undefined;
       }
@@ -707,11 +728,13 @@ function reduceAction(state: AppState, action: Action): AppState {
       const instances = heldRows(state.instances, state.instances.map((instance) => usageReport(instance, action)));
       return instances === state.instances ? state : { ...state, instances };
     }
-    case "configStatus":
-      return sameAnswer(state.config, action.config) ? state : {
-        ...state,
-        config: action.config,
-      };
+    case "configStatus": {
+      const { feature } = action;
+      const config = feature && state.config
+        ? { ...state.config, features: { ...state.config.features, [feature]: action.config.features?.[feature] } }
+        : action.config;
+      return sameAnswer(state.config, config) ? state : { ...state, config };
+    }
     case "select": {
       if (state.hydrated && action.id && !hasChat(state, action.id)) return state;
       const opening = state.taskSwitches[action.id];
@@ -828,10 +851,17 @@ function reduceAction(state: AppState, action: Action): AppState {
       const panes = action.panes.filter(({ sessionId }) => partial ? !grouped.has(sessionId) : own.has(sessionId));
       return threads && sameAnswer(held, panes) ? state : { ...state, terminalThreads: { ...threads, [action.botId]: panes }, terminalThreadsPartial: partial };
     }
+    case "folderSaved":
+      return updateBot(state, action.botId, (bot) => {
+        if (bot.cwd !== action.before || bot.cwd === action.cwd) return bot;
+        const tasks = bot.tasks?.map((task) => task.cwd === undefined ? task : { ...task, cwd: undefined });
+        return { ...bot, cwd: action.cwd, tasks };
+      });
     case "botPatched": {
       const { messages, hasMore, pageHead: _pageHead, pageLines: _pageLines, ...patch } = action.bot;
       if (action.opening && patch.threadId) state = openPageAhead(state, patch.threadId);
       const before = state.bots.find((b) => b.id === patch.id);
+      keepNewerUnread(before, patch);
       // Bot frames are complete except for their transcript. An unknown one
       // was created by another client (the phone, another app window, or a
       // team import), so add it now; the following message frames will fill
@@ -848,6 +878,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       const switchedThread = typeof action.bot.threadId === "string" && action.bot.threadId !== before.threadId;
       if (before.unreadFromId && !patch.unreadFromId) patch.unreadFromId = undefined;
       if (before.unreadAfterId !== undefined && patch.unreadAfterId === undefined) patch.unreadAfterId = undefined;
+      if (switchedThread || messages) patch.earlierRequests = action.bot.earlierRequests;
       if (switchedThread) {
         state = leaveThread(state, before.threadId);
         patch.workerPermissions = action.bot.workerPermissions;
@@ -1159,7 +1190,7 @@ function reduceAction(state: AppState, action: Action): AppState {
       if (!bot) return placedRoom(state, state.groups.find((g) => g.threadId === action.threadId && (state.olderPatches[g.threadId]?.[action.activeLeafId] || g.messages.some((m) => m.id === action.activeLeafId))), action.activeLeafId);
       return updateBot(rememberBranch(state, bot.id), bot.id, (b) => {
         const activeLeafId = followPendingAnswers(b.messages, action.activeLeafId);
-        return { ...b, messages: settledRows(b.messages, activeLeafId, true), activeLeafId, workerPermissions: action.workerPermissions, workerStatusLater: undefined };
+        return { ...b, messages: settledRows(b.messages, activeLeafId, true), activeLeafId, earlierRequests: activeLeafId === b.activeLeafId ? b.earlierRequests : undefined, workerPermissions: action.workerPermissions, workerStatusLater: undefined };
       });
     }
     // optimistic leaf move; the server's thread frame confirms it later
@@ -1179,7 +1210,7 @@ function reduceAction(state: AppState, action: Action): AppState {
         cur = newest.get(cur)!.id;
       }
       return updateBot(rememberBranch(state, action.botId), action.botId, (b) => ({
-        ...b, activeLeafId: cur, workerPermissions: cur === b.activeLeafId ? b.workerPermissions : undefined,
+        ...b, activeLeafId: cur, earlierRequests: cur === b.activeLeafId ? b.earlierRequests : undefined, workerPermissions: cur === b.activeLeafId ? b.workerPermissions : undefined,
         workerStatusLater: cur === b.activeLeafId ? b.workerStatusLater : undefined,
       }));
     }
@@ -1288,6 +1319,7 @@ function reduceAction(state: AppState, action: Action): AppState {
           sendSeq: action.sendSeq,
           sentAfterId: action.sentAfterId,
           after: action.after,
+          answersCard: action.cardId,
         }),
       };
       if (paint.kind === "thinking") {
@@ -1437,7 +1469,7 @@ function reduceAction(state: AppState, action: Action): AppState {
         const page = bot.threadId === action.bot.threadId
           ? mergeTaskPage(state, bot, snapshot, action.bot, preSwitchIds, choseBranchSince)
           : freshMessagePage(snapshot, action.bot.hasMore);
-        return withWorkerProjection({ ...bot, ...action.bot, workerPermissions: action.bot.workerPermissions, workerStatusLater: undefined, ...page });
+        return withWorkerProjection({ ...bot, ...action.bot, earlierRequests: action.bot.earlierRequests, workerPermissions: action.bot.workerPermissions, workerStatusLater: undefined, ...page });
       });
       return reconcileSnapshotQueues(switched, [action.bot]);
     }
@@ -1465,8 +1497,14 @@ function reduceAction(state: AppState, action: Action): AppState {
   }
 }
 
-function saveSnapshotCache(state: AppState): void {
+function saveSnapshotCache(state: AppState, stream: TurnStreamState, items: Map<string, string>): void {
+  const live = Object.fromEntries(state.bots.flatMap((b) => {
+    const text = liveReply(stream, b.threadId, visibleMessages(b).at(-1)?.id)?.text;
+    return text ? [[b.threadId, text]] : [];
+  }));
   writeSnapshotCache({
+    live,
+    liveItems: items.size ? Object.fromEntries([...items].filter(([threadId]) => live[threadId])) : undefined,
     bots: state.bots.map((b) => ({ ...b, messages: cachedTail(storedPath(b).length ? storedPath(b) : previewMessages(b)) })),
     groups: state.groups.map((g) => ({ ...g, messages: cachedTail(g.messages) })),
     selectedId: state.selectedId,
@@ -1479,7 +1517,7 @@ function saveSnapshotCache(state: AppState): void {
 
 const OPEN_CHAT = "omb-window-chat";
 
-function withCachedSnapshot(state: AppState): AppState {
+function withCachedSnapshot(state: AppState): { state: AppState; stream: TurnStreamState; items?: Map<string, string> } {
   const cached = readSnapshotCache();
   noteCacheLoaded(cached !== null);
   let selectedId = cached?.selectedId ?? "";
@@ -1487,10 +1525,14 @@ function withCachedSnapshot(state: AppState): AppState {
     selectedId = sessionStorage.getItem(OPEN_CHAT) ?? selectedId;
   } catch { /* storage blocked */ }
   // A different window can save the shared snapshot without this chat.
-  if (!cached || (selectedId && !hasChat(cached, selectedId))) return { ...state, selectedId };
-  const { profile, joinedRoom, ...snapshot } = cached;
+  if (!cached || (selectedId && !hasChat(cached, selectedId))) return { state: { ...state, selectedId }, stream: EMPTY_STREAM };
+  const { profile, joinedRoom, live = {}, liveItems = {}, ...snapshot } = cached;
   restoreJoinedRoom(joinedRoom);
-  return { ...state, ...snapshot, selectedId, cachedProfile: profile };
+  // only the server knows who is at work
+  const bots = snapshot.bots.map((bot) => bot.busy ? { ...bot, busy: false, activity: bot.activity === "waiting-on-you" ? bot.activity : "idle" as const } : bot);
+  const turn = Object.fromEntries(bots.filter((bot) => live[bot.threadId]).map((bot) => [bot.threadId, currentTurnId(EMPTY_STREAM, bot.threadId, visibleMessages(bot).at(-1)?.id)]));
+  const reveal = Object.fromEntries(Object.entries(live).map(([threadId, text]) => [threadId, { whole: text.length, ended: true, cached: true }]));
+  return { state: { ...state, ...snapshot, bots, selectedId, cachedProfile: profile }, stream: { ...EMPTY_STREAM, streaming: live, turn, reveal }, items: new Map(Object.entries(liveItems)) };
 }
 
 export const initialState: AppState = {
@@ -1592,7 +1634,7 @@ const keepSend = ({ keep, ...action }: KeptAction, waiting?: { posted: boolean }
     mentionIds: action.mentionIds,
     mentionAt: action.mentionAt,
     picks: keep.picks,
-    ...(action.type === "send" ? { after: action.after } : { questionId: action.questionId }),
+    ...(action.type === "send" ? { after: action.after, questionId: action.cardId } : { questionId: action.questionId }),
     sending: {
       ...(action.type === "send" ? { botId: action.botId } : action.type === "sendRoom" ? { room: { chipIds: [], fileIds: action.fileIds } } : { groupId: action.groupId, responder: action.responder, joiningBotId: action.joiningBotId, waited: action.waited, pickOf: action.pickOf }),
       actedAt: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, behind: keep.behind ?? [], joined,
@@ -1606,7 +1648,7 @@ function storedLine(draftId: string, send: UnconfirmedRecord): WaitingSend {
   const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds, mentionAt, questionId, pasted, attached } = send;
   const failed = { sendId, text, requestText, replyToId, threadId, after, mentionIds, mentionAt, picks: send.picks, questionId, pasted, ...unsentChips(sending.attachments), attached };
   const action = {
-    ...(sending.room ? { type: "sendRoom" as const, mentionIds, mentionAt, questionId, fileIds: sending.room.fileIds, posted: !sending.unsent, reached: true } : sending.groupId ? { type: "sendGroup" as const, groupId: sending.groupId, responder: sending.responder, joiningBotId: sending.joiningBotId, mentionIds, mentionAt, questionId, waited: sending.waited, pickOf: sending.pickOf } : { type: "send" as const, botId: sending.botId!, after, mentionIds, mentionAt }),
+    ...(sending.room ? { type: "sendRoom" as const, mentionIds, mentionAt, questionId, fileIds: sending.room.fileIds, posted: !sending.unsent, reached: true } : sending.groupId ? { type: "sendGroup" as const, groupId: sending.groupId, responder: sending.responder, joiningBotId: sending.joiningBotId, mentionIds, mentionAt, questionId, waited: sending.waited, pickOf: sending.pickOf } : { type: "send" as const, botId: sending.botId!, after, cardId: questionId, mentionIds, mentionAt }),
     text: requestText, sendId, replyToId, threadId, actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId,
     keep: { draftId, text, pasted, attached, picks: send.picks, behind: sending.behind, attachments: sending.attachments, onUploaded: (sent: string, chips: Attachment[]) => void Object.assign(failed, { requestText: sent, ...unsentChips(chips) }) },
     onError: () => void rememberFailedComposerSend(draftId, failed),
@@ -1676,7 +1718,8 @@ export function useStreamSelect<T>(select: (stream: TurnStreamState) => T, equal
   });
 }
 
-type StateSource = { uncoveredThread: { current?: string }; get: () => AppState; turnOrigin: Store["turnOrigin"]; subscribe: (listener: (state: AppState) => void) => () => void };
+type StateListener = (state: AppState, action?: Action, before?: AppState) => void;
+type StateSource = { uncoveredThread: { current?: string }; get: () => AppState; turnOrigin: Store["turnOrigin"]; subscribe: (listener: StateListener) => () => void };
 const StateSourceContext = createContext<StateSource | null>(null);
 
 /** Re-renders only when `select` gives a new value by `equal`; useStore re-renders on every state change. */
@@ -1712,12 +1755,14 @@ export function sameRows<K extends PropertyKey>(fields: readonly K[]) {
 /** A bot list judged by how each bot looks and is named, for a reader that shows faces. */
 export const sameFaces = sameRows(["id", "name", "hidden", "color", "mascotStyle", "mascotExpression", "avatarUrl", "avatarCrop"]);
 
-/** The state at the moment of a click, for a handler whose component must not re-render with the store. */
-export function useStoreRead() {
+export function useStoreSource() {
   const source = useContext(StateSourceContext);
-  if (!source) throw new Error("useStoreRead outside provider");
-  return source.get;
+  if (!source) throw new Error("useStoreSource outside provider");
+  return source;
 }
+
+/** The state at the moment of a click, for a handler whose component must not re-render with the store. */
+export const useStoreRead = () => useStoreSource().get;
 
 export function useUncoveredThread() {
   const source = useContext(StateSourceContext);
@@ -1743,6 +1788,7 @@ interface Store {
   refreshInstances: (mode?: boolean | "passive" | "failed") => Promise<EngineCheck>;
   /** Raise it when newer rows land another way: a check already out can no longer replace them. */
   instancesVersion: { current: number };
+  chatChoice: { readonly current: number };
   /** `start` stands in for a turn whose own start this window never saw. */
   turnOrigin: (threadId: string, latestStep?: boolean, start?: number) => number | undefined;
 }
@@ -1773,9 +1819,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(watchChatInput, []);
   useLayoutEffect(watchListPress, []);
   useLayoutEffect(watchOnePress, []);
-  const [confirmed, setConfirmed] = useState(() => withCachedSnapshot(initialState));
+  const [cached] = useState(() => withCachedSnapshot(initialState));
+  const [confirmed, setConfirmed] = useState(cached.state);
   const latest = useRef(confirmed);
-  const stateListeners = useRef(new Set<(state: AppState) => void>());
+  const stateListeners = useRef(new Set<StateListener>());
   // Asked before the first drawing, which takes longer than the ask on a cold start.
   const [firstList] = useState(() => canPrefetchChat(window.location) ? firstListAsked(chatList(confirmed).catch(() => null)) : undefined);
   // Keep receiving changes behind a pending deletion. A refusal reveals the latest
@@ -1794,12 +1841,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const searchLanding = useRef<{ id: string; threadId: string; request: AbortController } | null>(null);
   const openingGroup = useRef<{ id: string; threadId: string } | null>(null);
   const selection = useRef(0);
+  const chatChoice = useRef(0);
   const deletedOpen = useRef<{ id: string; at: number } | null>(null);
   const rawDispatch = useCallback((action: Action) => {
     noteDispatch(action);
     const before = latest.current;
     const next = tracedReducer(before, action);
     if (action.type === "select" || next.selectedId !== before.selectedId) selection.current++;
+    if (action.type === "select" || (action.type === "botAdded" && action.activate !== false)) chatChoice.current++;
     const landing = searchLanding.current;
     if (landing && leftTask(before, next, landing.id, landing.threadId)) {
       landing.request.abort();
@@ -1810,7 +1859,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     latest.current = next;
     // React may replay this on another state when a paused draw comes back.
     setConfirmed((state) => state === before ? next : reducer(state, action));
-    for (const listener of stateListeners.current) listener(next);
+    for (const listener of stateListeners.current) listener(next, action, before);
   }, []);
   useLayoutEffect(() => {
     if (deleting.length && state.selectedId && state.selectedId !== confirmed.selectedId) {
@@ -1869,7 +1918,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     send: {
       sendId: action.sendId, kind: "sends-next", waiting: true, at: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, replyToId: action.replyToId,
       text: needsUpload(action.keep.attachments) ? waitingText(action.keep.text, action.keep.attachments!) : action.text,
-      ...(action.type === "send" ? { after: action.after } : { answersCard: action.type === "sendGroup" ? action.cardId ?? action.questionId : undefined, mentionIds: action.mentionIds, mentionAt: action.mentionAt }),
+      ...(action.type === "send" ? { after: action.after, answersCard: action.cardId } : { answersCard: action.type === "sendGroup" ? action.cardId ?? action.questionId : undefined, mentionIds: action.mentionIds, mentionAt: action.mentionAt }),
     },
   }), [rawDispatch]);
   const sendWaitingRef = useRef<() => void>(() => {});
@@ -1983,7 +2032,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // per-frame stream-delta batching (see the "runtime" SSE case); stream
   // state is intentionally OUTSIDE the reducer so token frames re-render
   // only StreamContext consumers
-  const [stream, setStream] = useState<TurnStreamState>(EMPTY_STREAM);
+  const [stream, setStream] = useState<TurnStreamState>(cached.stream);
   const streamRef = useRef(stream);
   streamRef.current = stream;
   // What the chats read: this PC's stream plus other PCs' previews.
@@ -2004,7 +2053,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const listener of streamListeners.current) listener();
   }, [peerPreviews.shown]);
   const deltaBuffer = useRef(new Map<string, PendingDeltas>());
-  const replyItems = useRef(new Map<string, string>());
+  const replyItems = useRef(cached.items ?? new Map<string, string>());
   const deltaFlush = useRef<number | null>(null);
   // A settled reply waits for its live text to finish typing; the thread's
   // later frames queue behind it so nothing lands out of order.
@@ -2030,16 +2079,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     replyItems.current.delete(threadId);
     setStream((prev) => {
       const next = nextStreamState(prev, threadId, reason);
-      if (reason === "completed" && keepReply && loadReplyStyle() === "paragraphs" && prev.streaming[threadId]) {
+      if (keepReply && prev.streaming[threadId]) {
         return {
           ...next,
           streaming: { ...next.streaming, [threadId]: prev.streaming[threadId] },
           replyTurnId: prev.replyTurnId,
           turn: { ...next.turn, [threadId]: prev.turn?.[threadId] ?? "" },
-          reveal: { ...next.reveal, [threadId]: { whole: prev.streaming[threadId].length, ended: true } },
+          reveal: { ...next.reveal, [threadId]: { whole: prev.streaming[threadId].length, ended: true, cached: prev.reveal?.[threadId]?.cached } },
         };
       }
-      return next === prev ? prev : next;
+      return next;
     });
     releaseSettled();
   };
@@ -2061,10 +2110,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (pending?.tail === fromTail) pending.tail = toTail;
     setStream((prev) => retargetStreamTurn(prev, threadId, fromTail, toTail));
   };
-  const markTurnSignal = (threadId: string, event: TurnEvent) => {
+  const markTurnSignal = (threadId: string, event: TurnEvent, bot?: Bot, tail?: string) => {
     setStream((prev) => {
+      const reply = prev.reveal?.[threadId];
       const next = nextStreamState(prev, threadId, event);
-      return next === prev ? prev : next;
+      if (!reply?.cached || bot?.threadId !== threadId || !liveReply(prev, threadId, tail)) return next;
+      const key = cached.state.bots.find((row) => row.threadId === threadId)?.dispatchKey;
+      if (key && bot.dispatchKey && key !== bot.dispatchKey) return next;
+      return { ...prev, signal: next.signal, reveal: { ...prev.reveal, [threadId]: { ...reply, ended: false } } };
     });
   };
   const streamTails = useRef<Record<string, string>>({});
@@ -2242,7 +2295,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const picks = modelPicks.current.get(row.id);
       if (picks && row.modelSelection) picks.taken = row.pendingModelSelection ?? row.modelSelection;
       const waits = row.modelSelection && picks?.waits;
-      return { ...row, ...(picks && row.modelSelection && { modelTaken: picks.taken }), ...(waits && !waits.place?.doneElsewhere?.() && withModelPick(row, waits.selection)), ...botPatchQueue.overlayFor(row.id) };
+      return { ...row, ...(picks && row.modelSelection && { modelTaken: picks.taken }), ...(waits && !waits.place?.doneElsewhere?.() && withModelPick(row, waits.selection)), ...botPatchQueue.overlayFor(row.id, row) };
     },
     group: <Row extends { id: string }>(row: Row): Row => ({ ...row, ...groupPatchQueue.overlayFor(row.id) }),
   }), [botPatchQueue, groupPatchQueue]);
@@ -2688,6 +2741,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       if (dispatched.type === "olderMessages" && prependGroupArchive(dispatched)) return;
       if (dispatched.type === "notificationSwitchPending") {
+        chatChoice.current++;
         const fresh = latest.current;
         if (fresh.hydrated && streamCurrent.current) {
           pendingNotificationSwitch.current = null;
@@ -2943,6 +2997,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 mentionAt: action.mentionAt,
                 deliver: action.after ? "after" : undefined,
                 queueId: action.queueId,
+                cardId: action.cardId,
+                answered: action.cardId && action.text,
                 dispatchKey,
                 actedAt,
                 sendSeq: action.sendSeq,
@@ -3343,9 +3399,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const shown = stateRef.current.bots.find((b) => b.id === selected);
           const shownGroup = stateRef.current.groups.find((g) => g.id === selected);
           if (shown?.unread && (action.opened || !unreadByHand(shown)) && !unseenWakeChat(stateRef.current.routineRuns, shown)) {
-            api(`/api/bots/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
+            readChat(shown);
           } else if (shownGroup?.unread) {
-            api(`/api/groups/${selected}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
+            readChat(shownGroup);
           }
           break;
         }
@@ -3370,9 +3426,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           } else if (!routineChatOnScreen(stateRef.current)) {
             break;
           } else if (bot?.unread && !wake) {
-            api(`/api/bots/${action.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
+            readChat(bot);
           } else if (group?.unread) {
-            api(`/api/groups/${action.id}`, { method: "PATCH", body: JSON.stringify({ unread: false }) }).catch(() => {});
+            readChat(group);
           }
           break;
         }
@@ -3956,12 +4012,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               for (const row of messages) noteCallSend(threadId, row);
             }
             lastStep.current.hydrate(threadId, threadId === bot.threadId ? messages : [], row, turnSteps?.[threadId]);
-            if (!openFirst.isLive(threadId)) markTurnSignal(threadId, "hydrated");
+            if (!openFirst.isLive(threadId)) markTurnSignal(threadId, "hydrated", bot, last);
             updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row, now: Date.now() } });
           } else {
             if (!bot.busy) {
               liveTurns.current = liveTurnIdAfter(liveTurns.current, bot.threadId, { type: "turn.completed" });
-              clearStream(bot.threadId, "completed");
+              const stream = streamRef.current;
+              clearStream(bot.threadId, "completed", Boolean(stream.reveal?.[bot.threadId]?.cached && liveReply(stream, bot.threadId, last)));
             }
             lastStep.current.clear(bot.threadId);
             updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
@@ -4070,7 +4127,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         sameBotReplyThreads.current.delete(chat.threadId);
         if (hydrationTurnThread(chat, latest.current.groups) !== chat.threadId) return;
         for (const row of shown) noteCallSend(chat.threadId, row);
-        markTurnSignal(chat.threadId, "hydrated");
+        markTurnSignal(chat.threadId, "hydrated", chat, shown.at(-1)?.id);
       },
       sent: awaitingEcho.current,
       held: pendingFrames,
@@ -4354,7 +4411,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             updateOrigin({ threadId: event.threadId, event: { type: "completed" } });
             // flush any buffered tail before clearing so no tokens are lost
             flushDeltas();
-            clearStream(event.threadId, "completed", event.ok !== false);
+            clearStream(event.threadId, "completed", event.stopReason === "cancelled" || (event.ok !== false && loadReplyStyle() === "paragraphs"));
             sameBotReplyThreads.current.delete(event.threadId);
             turnCompleted(event.threadId);
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
@@ -4527,7 +4584,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         pendingFrames.splice(0);
         arrivals.clear();
         deltaBuffer.current.clear();
-        replyItems.current.clear();
+        for (const threadId of replyItems.current.keys()) {
+          if (!streamRef.current.reveal?.[threadId]?.cached) replyItems.current.delete(threadId);
+        }
         liveTurns.current = {};
         // A list drawn on this opening is seconds old: its open chat needs no page of its own.
         openFirst.reset(hydrated && !snapshotBoundaries ? undefined : cursor);
@@ -4710,12 +4769,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // Opening a chat settles its fired routines, once that conversation is on screen.
   const chatOnScreen = routineChatOnScreen(state);
-  const chatWasOnScreen = useRef(chatOnScreen);
+  const coveredAt = useRef<number | null>(null);
   useLayoutEffect(() => {
-    const revealed = chatOnScreen && !chatWasOnScreen.current;
-    chatWasOnScreen.current = chatOnScreen;
-    if (revealed && document.visibilityState === "visible" && document.hasFocus()) {
-      dispatch({ type: "windowActivated" });
+    const before = coveredAt.current;
+    coveredAt.current = chatOnScreen ? null : selection.current;
+    if (chatOnScreen && before !== null && document.visibilityState === "visible" && document.hasFocus()) {
+      dispatch({ type: "windowActivated", opened: before !== selection.current });
     }
   }, [chatOnScreen, dispatch]);
   const shownBot = chatOnScreen ? state.bots.find((b) => b.id === state.selectedId) : undefined;
@@ -4759,7 +4818,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const save = () => {
       saveEnds();
-      if (stateRef.current.hydrated) saveSnapshotCache(stateRef.current);
+      if (stateRef.current.hydrated) saveSnapshotCache(stateRef.current, streamRef.current, replyItems.current);
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") save();
@@ -4775,7 +4834,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!state.hydrated) return;
     let idle: number | undefined;
-    const save = () => saveSnapshotCache(stateRef.current);
+    const save = () => saveSnapshotCache(stateRef.current, streamRef.current, replyItems.current);
     // Turning every chat's tail to text can take longer than a frame, so it never runs into a click.
     const timer = setTimeout(() => {
       if (window.requestIdleCallback) idle = window.requestIdleCallback(save);
@@ -4798,7 +4857,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [botPatchQueue],
   );
   const actions = useMemo(
-    () => ({ dispatch, reconnectLive, flushBotPatches, refreshInstances, instancesVersion }),
+    () => ({ dispatch, reconnectLive, flushBotPatches, refreshInstances, instancesVersion, chatChoice }),
     [dispatch, reconnectLive, flushBotPatches, refreshInstances],
   );
   const value = useMemo(() => ({ state, turnOrigin, ...actions }), [state, turnOrigin, actions]);

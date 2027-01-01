@@ -90,6 +90,13 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   expect(host.querySelector(".code-stream")?.textContent).toBe("Git 폴더가 아니에요");
 });
 
+it("explains why changes are unavailable when Git is missing", async () => {
+  await show();
+  const helper = { ...workers[0], git: false, files: [], error: true, gitMissing: true };
+  await emit([helper]);
+  expect(host.querySelector(".code-stream")?.textContent).toContain("Git wasn't installed. Wink works without it.");
+});
+
 it("opens with the changed stream and shows the file list only when Files is pressed", async () => {
   await show();
   expect(filesToggle()?.getAttribute("aria-pressed")).toBe("false");
@@ -785,6 +792,26 @@ it("lets the first live answer choose the helper, and shows another project noth
   expect(pane().getAttribute("aria-busy")).toBeNull();
   await emit([{ ...workers[0], id: "live-a", editedAt: 10 }, { ...workers[1], id: "live-b", editedAt: 9 }]);
   expect(host.querySelector(".code-bar")?.textContent).toContain("BETA");
+});
+
+it.each(["merged", "closed"])("follows a new branch after the previous pull request was %s", async state => {
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  let next = false;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (!String(url).includes("/flow?")) return answer(url, init);
+    return Response.json(next ? flow : { ...flow, branch: "first", commits: [], pr: { ...flow.pr, number: 6, state } });
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  await act(async () => root.render(createElement(CodePane, { botId: `next-${state}` })));
+  await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers }) })); });
+  if (state === "closed") expect(host.querySelector(".code-pr")).toBeNull();
+  else expect(host.querySelector(".code-pr")?.textContent).toContain("#6");
+  next = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(host.querySelector(".code-pr")?.textContent).toContain("#7");
+  await act(async () => { filesToggle()!.click(); });
+  expect(host.querySelector(".code-commits")?.textContent).toContain("Add the code view");
 });
 
 it("drops the last visit's pull request when it can't be read any more", async () => {

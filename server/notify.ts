@@ -13,6 +13,7 @@
 import { botNotifyIconPath, type BotAvatarProfileInput } from "../shared/bot-avatar.ts";
 import { SAFETY_LINE, type SafetyEngine } from "../shared/chat-error.ts";
 import { summarize } from "../shared/summarize.ts";
+import { en, ko } from "../src/lib/i18n-catalog.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 export { summarize };
@@ -29,6 +30,7 @@ export interface Notification {
   botName: string;
   threadId: string;
   title: string;
+  titleKo?: string;
   body: string;
   bodyKo?: string;
   /** Same-origin path to the bot's face; never image bytes, they would not fit a push. */
@@ -51,7 +53,7 @@ export function buildNotification(
   bot: NotifyBot,
   threadId: string,
   detail: string,
-  opts?: { paneNoteTurn?: boolean; safetyRefusal?: SafetyEngine; cardId?: string; replyAt?: number },
+  opts?: { paneNoteTurn?: boolean; safetyRefusal?: SafetyEngine; cardId?: string; replyAt?: number; asker?: string; defaultReason?: boolean },
 ): Notification | null {
   // The toggle means what it says: off is off, including for approvals.
   // A bot whose notifications you turned off can still block waiting for
@@ -64,23 +66,20 @@ export function buildNotification(
   // Redact before the cut: truncation can strip the quote a matcher needs.
   const body = opts?.safetyRefusal ? SAFETY_LINE.replace("{engine}", opts.safetyRefusal)
     : kind === "routine-failed" ? `${bot.name} couldn't finish that.` : summarize(redactSecretsInText(detail));
-  const title =
-    kind === "approval"
-      ? `${bot.name} needs approval`
-      : kind === "question"
-        ? `${bot.name} has a question`
-        : kind === "takeover"
-          ? `${bot.name} needs your hands`
-          : kind === "routine-failed"
-            ? `${bot.name}'s alarm failed`
-            : `${bot.name} finished`;
+  const title = (words: typeof en | typeof ko) => {
+    if (opts?.asker !== undefined) return words["notify.asks"].replace(/{person}|{name}/g, key => key === "{name}" ? bot.name : opts.asker!);
+    if (kind === "question") return words === en ? `${bot.name} has a question` : ko["ask.rowHasQuestion"].replace("{name}", () => bot.name);
+    return words[`notify.${kind === "room" ? "done" : kind}`].replace("{name}", () => bot.name);
+  };
 
   // A "finished" with nothing to say is not worth a notification — the
   // badge in the sidebar already carries that much.
   if (kind === "done" && !body) return null;
 
   return {
-    kind, botId: bot.id, botName: bot.name, threadId, title, body, icon: botNotifyIconPath(bot),
+    kind, botId: bot.id, botName: bot.name, threadId, title: title(en), titleKo: title(ko), body, icon: botNotifyIconPath(bot),
+    ...(kind === "routine-failed" && !opts?.safetyRefusal && { bodyKo: ko["errors.unfinished"].replace("{bot}", () => bot.name) }),
+    ...(opts?.defaultReason && { bodyKo: ko["notify.help"] }),
     ...(opts?.safetyRefusal && { safetyRefusal: opts.safetyRefusal }),
     ...(opts?.cardId && { cardId: opts.cardId }),
     ...(opts?.replyAt !== undefined && { replyAt: opts.replyAt }),

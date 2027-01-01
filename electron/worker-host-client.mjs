@@ -89,7 +89,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
   };
 
   const bind = (id, local, begin) => {
-    const listeners = { detach: new Set(), data: new Set(), exit: new Set(), error: new Set() };
+    const listeners = { detach: new Set(), data: new Set(), size: new Set(), exit: new Set(), error: new Set() };
     let mode = begin.mode;
     let inner = null;
     let seen = begin.seen;
@@ -156,6 +156,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       pid: null,
       onData: (listener) => listeners.data.add(listener),
       onDetach: (listener) => listeners.detach.add(listener),
+      onSize: (listener) => listeners.size.add(listener),
       // The host can finish replay before the app has drained its output and saved the end.
       endSaved(value) {
         saved = value;
@@ -190,6 +191,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       data(seq, text) {
         if (replaying || seq <= seen) return;
         seen = seq;
+        while (entry.sizes?.[0]?.seq <= seq) fire(listeners.size, entry.sizes.shift());
         fire(listeners.data, text);
         if (seq >= last) caughtUp();
       },
@@ -307,7 +309,11 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       const pipe = `\\\\.\\pipe\\wink-worker-${createHash("sha256").update(path.resolve(slot)).digest("hex").slice(0, 16)}-${nonce}`;
       const began = performance.now();
       const launched = await Promise.resolve().then(() => launch({ root: runtimeRoot, executable, ptyModule: ptyModule(), slot, launch: { nonce, secret: randomBytes(32).toString("hex"), pipe, install }, env: { ...terminalEnvironment(env), ELECTRON_RUN_AS_NODE: "1" }, publishMs }))
-        .catch((error) => { throw down("missing", error.message); });
+        .catch(async (error) => {
+          // A shell can end badly right after its host published, before the launcher has looked again.
+          if ((await readRecord(path.join(slot, "host.json")))?.nonce !== nonce) throw down("missing", error.message);
+          return {};
+        });
       for (const deadline = Date.now() + publishMs; Date.now() < deadline; await wait(50)) {
         const record = await readRecord(path.join(slot, "host.json"));
         if (record?.nonce === nonce) return { ...await reach(record), launched: { ms: Math.round(performance.now() - began), staged: launched.staged } };
@@ -370,6 +376,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       const pty = bind(id, null, { mode: "host", seen: fromSeq });
       const entry = handles.get(id);
       const replay = peer.request("attach", [{ id, fromSeq }], 10_000, (reply) => {
+        entry.sizes = reply.sizes;
         entry.started(reply.pid);
         // An exited pane sends its exit after the ring, even when the ring is empty.
         if (reply.exit == null) entry.replays(reply.seq);

@@ -5,7 +5,7 @@ import { request } from "./api-request";
 export type TerminalBridge = NonNullable<NonNullable<Window["ogb"]>["terminal"]>;
 export type WebTerminalBridge = TerminalBridge & { setVisible(visible: boolean): void };
 // done fires once xterm has parsed the chunk; the stream pauses on what is still unparsed.
-export type LiveOutput = { id: string; data: string; seq: number; done?: () => void };
+export type LiveOutput = { id: string; data: string; seq: number; sizes?: { at: number; cols?: number; rows?: number }[]; done?: () => void };
 type Size = { cols: number; rows: number };
 type Waiter = { data: string; resolve: () => void; reject: (cause: unknown) => void };
 
@@ -29,6 +29,7 @@ const snapshotSchema = z.object({
   seq: z.number(),
   cols: z.number().optional(),
   rows: z.number().optional(),
+  sizes: z.array(z.object({ at: z.number(), cols: z.number(), rows: z.number() })).optional(),
   modes: z.array(z.number()).optional(),
   resetModes: z.array(z.number()).optional(),
   exitCode: z.number().nullable(),
@@ -143,7 +144,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
     stream = null;
   };
 
-  const emit = (data: string, seq: number, counted: boolean) => {
+  const emit = (data: string, seq: number, counted: boolean, sizes?: LiveOutput["sizes"]) => {
     if (!attached) return;
     const mine = epoch;
     let pending = counted;
@@ -157,7 +158,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
         resume();
       }
     };
-    const event = { id: attached.sessionId, data, seq: seq + attached.offset, done };
+    const event = { id: attached.sessionId, data, seq: seq + attached.offset, sizes, done };
     for (const cb of dataListeners) cb(event);
     if (!paused && unparsed > PAUSE_BYTES) {
       paused = true;
@@ -274,7 +275,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
         if (!sameSize(size, remote)) owner = false;
         remote = size;
       }
-      if (missed) emit(`\x1bc${snapshot.output}${restoreModes(snapshot)}`, snapshot.seq, false);
+      if (missed) emit(`\x1bc${snapshot.output}${restoreModes(snapshot)}`, snapshot.seq, false, (snapshot.sizes ?? [{ at: 0, cols: snapshot.cols, rows: snapshot.rows }]).map((size) => ({ ...size, at: size.at && size.at + 2 })));
       if (snapshot.exitCode !== null) exit(snapshot.exitCode);
     }).catch((cause) => {
       // A network drop or a server hiccup keeps retrying; a refusal is final.
@@ -432,7 +433,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
         if (mine !== epoch) throw new Error("Terminal open was canceled");
         snapshot = await connect(undefined, adopt);
       }
-      return { id: snapshot.sessionId, cwd: "", shell: "", output: snapshot.output, exitCode: snapshot.exitCode, seq: snapshot.seq, cols: snapshot.cols, rows: snapshot.rows, modes: snapshot.modes, resetModes: snapshot.resetModes };
+      return { id: snapshot.sessionId, cwd: "", shell: "", output: snapshot.output, exitCode: snapshot.exitCode, seq: snapshot.seq, cols: snapshot.cols, rows: snapshot.rows, sizes: snapshot.sizes, modes: snapshot.modes, resetModes: snapshot.resetModes };
     },
     async cancelOpen() {
       detach();

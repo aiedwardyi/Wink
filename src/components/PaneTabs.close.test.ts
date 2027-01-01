@@ -92,6 +92,7 @@ async function seedFour() {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("EventSource", class { close() {} });
   vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 206 })));
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
   host = document.body.appendChild(document.createElement("div"));

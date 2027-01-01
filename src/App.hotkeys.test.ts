@@ -160,7 +160,7 @@ describe("phone drawer menu button", () => {
 
   it("glows while another chat has a question or an open approval", () => {
     expect(menuButtonSource()).toContain('${menuAsking ? " needs-you-glow" : ""}');
-    expect(app).toContain("anyChatNeedsYou(chats, exceptId)");
+    expect(app).toContain("anyChatNeedsYou(chats, exceptId, store.routines)");
     expect(app).toContain("anyRoutineRinging(store.routineRuns, chats, exceptId)");
   });
 

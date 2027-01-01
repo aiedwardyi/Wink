@@ -22,7 +22,7 @@ describe("picker scores stay in sync with the Model Index", () => {
   const rows = pickerRows([
     engine("claudeAgent", STATIC_CLAUDE_MODELS, ["low", "medium", "high", "xhigh", "max"]),
     engine("codex", STATIC_CODEX_MODELS, CODEX_ASTRA_EFFORTS),
-    engine("grokAgent", STATIC_GROK_MODELS, ["low", "medium", "high", "xhigh"]),
+    engine("grokAgent", { ...STATIC_GROK_MODELS, options: [...STATIC_GROK_MODELS.options, { id: "grok-5", label: "Grok 5" }] }, ["low", "medium", "high", "xhigh"]),
     engine("antigravityAgent", STATIC_ANTIGRAVITY_MODELS),
     engine("museAgent", MSP_MUSE_MODELS, MSP_MUSE_EFFORT_LEVELS),
     engine("glimmerAgent", GLIMMER_MODELS, ["low", "medium", "high", "xhigh"]),

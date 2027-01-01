@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { resetFirstInstalls } from "@/lib/first-install";
 import { applyLocale } from "@/lib/i18n";
+import { PHONE_QUERY } from "@/lib/phone-swipe";
 import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { Bot, InstanceInfo } from "@/state/store";
 import App from "./App";
@@ -74,7 +75,7 @@ const write = async (text: string) => {
 const said = () => posts.filter(({ path }) => path.endsWith("/messages")).map(({ text }) => text);
 const picker = () => until(() => expect(card()?.textContent ?? "").toContain("Which AI do you use?"));
 
-async function open(...rows: InstanceInfo[]) {
+async function mount(...rows: InstanceInfo[]) {
   instances = rows;
   root = createRoot(host);
   await act(async () => root.render(createElement(App)));
@@ -82,6 +83,9 @@ async function open(...rows: InstanceInfo[]) {
   await frame({ kind: "hello", resumed: false });
   await answer(...rows);
   await act(async () => { await vi.dynamicImportSettled(); });
+}
+async function open(...rows: InstanceInfo[]) {
+  await mount(...rows);
   await until(() => expect(Boolean(document.querySelector("[data-start-line]"))).toBe(true));
 }
 
@@ -120,6 +124,23 @@ afterEach(async () => {
   host.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("keeps the paired phone's words in the chat until the PC connects", async () => {
+  localStorage.clear();
+  bot = { ...nova, modelSelection: { mode: "automatic", instanceId: "", model: "" } };
+  vi.stubGlobal("ogb", undefined);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone Mobile");
+  const match = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => match(query === PHONE_QUERY ? "all" : query));
+  window.history.replaceState({}, "", "/?bot=nova&thread=nova");
+  await mount(absent);
+  await until(() => expect(document.querySelector("main textarea[data-orbit-composer]")).not.toBeNull());
+  const box = await note();
+  expect(box.value).toBe("Plan a picnic.");
+  expect(said()).toEqual([]);
+  await answer(signedIn);
+  await until(() => expect(said()).toEqual(["Plan a picnic."]));
 });
 
 it("never calls an AI signed out that was never signed in", async () => {

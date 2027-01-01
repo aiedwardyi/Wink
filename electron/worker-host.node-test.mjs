@@ -554,6 +554,79 @@ test("an adopting app finds its pane again and replays the ring from a seq", { .
   await until(() => !alive(pane.pid));
 });
 
+test("a kept pane's old output comes back with the size each piece was written at", { ...windows, timeout: 120_000 }, async (t) => {
+  const f = fixture(t);
+  const before = f.make({ adopt: true });
+  assert.equal(await before.prewarm(), true);
+  const script = "'WIDE=1'; while ([Console]::WindowWidth -ne 48) { [Threading.Thread]::Sleep(20) }; 'NARROW=1'; while (1) { [Threading.Thread]::Sleep(200) }";
+  const pane = before.spawn(f.pane("kept", { args: ["-NoLogo", "-NoProfile", "-Command", script] }), noLocal);
+  const seen = watch(pane);
+  await until(() => seen.text.includes("WIDE=1"));
+  await pane.resize(48, 24);
+  await until(() => seen.text.includes("NARROW=1"));
+  assert.equal(pane.detach(), true);
+  before.close();
+  const after = f.make({ adopt: true });
+  assert.equal(await after.prewarm(), true);
+  const { pty, replayed } = after.attach("kept");
+  let size;
+  const at = {};
+  pty.onSize((next) => { size = next.cols; });
+  pty.onData((text) => { for (const word of ["WIDE=1", "NARROW=1"]) if (text.includes(word)) at[word] = size; });
+  await replayed;
+  assert.deepEqual(at, { "WIDE=1": 80, "NARROW=1": 48 });
+  await pty.terminate();
+});
+
+test("a bot reads a pane taken back at the width each line was written at", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-host-"));
+  const file = path.join(root, "pane-runs.json");
+  const run = { id: "wider", botId: "bot", cwd: root, spawnedAt: Date.now(), worker: { shell: "pwsh" } };
+  createPaneRuns(file).started(run);
+  const runs = createPaneRuns(file);
+  const host = createTerminalHost({ owner: () => ({ id: 7, send() {} }), paneRuns: runs });
+  t.after(async () => { await host.dispose(); await remove(root); });
+  const on = {};
+  const pty = { pid: 4242, hosted: () => true, released: () => false, detach: () => true, endSaved() {}, resize: async () => {}, write: async () => {}, kill: async () => {}, terminate: async () => {} };
+  for (const name of ["Data", "Size", "Exit", "Error", "Detach"]) pty[`on${name}`] = (listener) => { on[name] = listener; };
+  const adopted = host.adoptPane(runs.left()[0], { start: run.spawnedAt, cols: 48, rows: 24 }, { pty, replayed: Promise.resolve() });
+  const wide = `left${"-".repeat(65)}right`;
+  on.Size({ cols: 120, rows: 24 });
+  on.Data(`${wide}\r\n`.repeat(30));
+  on.Size({ cols: 48, rows: 24 });
+  on.Data(wide);
+  await adopted;
+  const read = host.readBot("bot", { sessionId: run.id });
+  assert.equal(read.recentText.split("\n")[0], wide);
+  assert.deepEqual(read.screenText.split("\n").slice(-2), [wide.slice(0, 48), wide.slice(48)]);
+  assert.equal(read.cols, 48);
+});
+
+for (const older of [false, true]) test(`a pane taken back names its sizes (host of an older version: ${older})`, windows, async (t) => {
+  const f = fixture(t);
+  const run = { id: "sized", botId: "bot", cwd: f.root, spawnedAt: Date.now(), worker: { shell: "pwsh" } };
+  const file = path.join(f.root, "pane-runs.json");
+  createPaneRuns(file).started(run);
+  const runs = createPaneRuns(file);
+  const pane = { pid: 4242, seq: 3, exit: null, start: run.spawnedAt, cols: 100, rows: 24 };
+  await fakeHost(f, {
+    list: () => [],
+    attach({ id }, peer) {
+      setImmediate(() => ["wide", "narrow", "er"].forEach((text, n) => peer.data(id, n + 1, Buffer.from(text))));
+      return older ? pane : { ...pane, sizes: [{ seq: 1, cols: 120, rows: 24 }, { seq: 2, cols: 48, rows: 24 }] };
+    },
+  });
+  const client = f.make({ adopt: true });
+  assert.equal(await client.prewarm(), true);
+  const host = createTerminalHost({ owner: () => ({ id: 7, send() {} }), paneRuns: runs });
+  await host.adoptPane(runs.left()[0], pane, createReplayPacer().wrap(client.attach(run.id)));
+  const { snapshot, stop } = host.watchBot("bot", run.id, { send: () => 0, end() {}, drop() {} });
+  stop();
+  assert.equal(snapshot.output, "widenarrower");
+  assert.deepEqual(snapshot.sizes, older ? undefined : [{ at: 0, cols: 120, rows: 24 }, { at: 4, cols: 48, rows: 24 }, { at: 12, cols: 100, rows: 24 }]);
+  await host.dispose();
+});
+
 test("a pane that ended is told as gone to a controller, and an attach hands on its old output before its end", { ...windows, timeout: 120_000 }, async (t) => {
   const f = fixture(t);
   const before = f.make({ adopt: true });

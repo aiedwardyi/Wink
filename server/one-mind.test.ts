@@ -560,6 +560,23 @@ describe("search_my_chats", () => {
     expect(await searchOwnerChats(store, ownerChats(rando, new Set()), "starzum", "Edward")).toContain("Edward: Plan for starzum.com");
   });
 
+  it("ranks a sentence ahead of file extensions and quotes only the displayed names", async () => {
+    const { store, rando, say } = world();
+    const search = (query: string) => searchOwnerChats(store, [rando.threadId], query, "Edward");
+    const line = "Please send the PDF to Jun on Friday.";
+    say(rando.threadId, "user", line);
+    for (let n = 0; n < 70; n++) {
+      say(rando.threadId, "user", `<attached-file path="C:/private/document-${n}.pdf" name="회의록 &amp; notes-${n}.pdf" size="1234" type="application/pdf" />`);
+    }
+    expect((await search("pdf")).split("\n")[1]).toContain(line);
+    const name = "회의록 & notes-35.pdf";
+    const found = await search(name);
+    expect(found.split("\n")[1]).toContain(name);
+    expect(found).not.toContain("private");
+    expect(await search("document-35")).toContain("no match");
+    expect(await search("application/pdf")).toContain("no match");
+  });
+
   it("ranks by words when the phrase never appears together", async () => {
     const { store, rando } = starzum();
     expect(await searchOwnerChats(store, ownerChats(rando, new Set()), "starzum launch plan", "Edward")).toContain("Plan for starzum.com");

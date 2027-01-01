@@ -48,7 +48,7 @@ export type TurnStreamState = {
   reasoning: Record<string, string>;
   signal: TurnSignals;
   /** `peerAt`: the text is another PC's answer, not this PC's turn, and began then. */
-  reveal?: Record<string, { whole: number; ended?: boolean; peerAt?: number; beside?: boolean }>;
+  reveal?: Record<string, { whole: number; ended?: boolean; cached?: boolean; peerAt?: number; beside?: boolean }>;
   /** Other PCs' lines typed while a turn runs here: rows of their own, so the live row leaves their text alone (`reveal.beside`). */
   beside?: Record<string, PeerPreview[]>;
   /** Client wait generation. Bumped when a turn starts before the tail moves. */
@@ -93,6 +93,7 @@ export type ThreadTurn = {
   reasoning?: "";
   replying: boolean;
   ended: boolean;
+  cached?: boolean;
   /** The live row holds another PC's answer, begun then: it says nothing about a turn running here. */
   peerAt?: number;
 };
@@ -109,13 +110,14 @@ export function threadTurn(state: TurnStreamState, threadId: string, lastMessage
     reasoning: live.reasoning === undefined ? undefined : "",
     replying: Boolean(live.streaming),
     ended: state.reveal?.[threadId]?.ended === true,
+    cached: state.reveal?.[threadId]?.cached,
     peerAt,
   };
 }
 
 export function sameThreadTurn(a: ThreadTurn, b: ThreadTurn): boolean {
   return a.signal === b.signal && a.turnId === b.turnId && a.replyTurnId === b.replyTurnId && a.heard === b.heard && a.streaming === b.streaming
-    && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended && a.peerAt === b.peerAt;
+    && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended && a.cached === b.cached && a.peerAt === b.peerAt;
 }
 
 export type LiveReply = { text: string; whole?: number };

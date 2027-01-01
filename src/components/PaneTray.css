@@ -39,7 +39,7 @@
 .show-pane .show-pane-tab[data-selected]::after { content: ""; position: absolute; z-index: -1; inset: auto -8px -1px; height: 9px; background: radial-gradient(circle at .5px .5px, transparent 7.2px, var(--tray-edge) 7.7px 8.3px, var(--tray-face) 8.8px) 0 100% / 9px 9px no-repeat, radial-gradient(circle at 8.5px .5px, transparent 7.2px, var(--tray-edge) 7.7px 8.3px, var(--tray-face) 8.8px) 100% 100% / 9px 9px no-repeat; pointer-events: none; }
 /* The first tab stands on the page's own left edge, so the two are one line. */
 .show-pane .show-pane-tab[data-selected]:first-child::after { left: 0; background: radial-gradient(circle at 8.5px .5px, transparent 7.2px, var(--tray-edge) 7.7px 8.3px, var(--tray-face) 8.8px) 100% 100% / 9px 9px no-repeat; }
-.show-pane:has(.show-pane-tabs:not([data-scrolled]) .show-pane-tab) > .verify-watch-frame { border-top-left-radius: 0; }
+.show-pane:not([data-rail]):has(.show-pane-tabs:not([data-scrolled]) .show-pane-tab) > .verify-watch-frame { border-top-left-radius: 0; }
 /* The desktop pane's tabs run down a rail on its right edge. The open one keeps the deep cut on its side, so its face must match the card where they join. */
 .show-pane[data-rail] { --rail: 42px; }
 .show-pane[data-rail] > :not(.show-pane-head, .show-pane-edge, .pane-rail) { margin-right: var(--rail); }

@@ -22,7 +22,7 @@ export function sameProof(actual, expected) {
 
 /** Adds one output chunk to a pane's ring, dropping the oldest chunks past `limit` bytes but always keeping the newest. */
 export function keepRing(pane, bytes, limit) {
-  pane.ring.push({ seq: ++pane.seq, bytes });
+  pane.ring.push({ seq: ++pane.seq, bytes, cols: pane.cols, rows: pane.rows });
   pane.bytes += bytes.length;
   while (pane.bytes > limit && pane.ring.length - pane.head > 1) {
     pane.bytes -= pane.ring[pane.head].bytes.length;

@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
-import { usageStatsSwitched } from "@/lib/usage-stats";
+import { statsSwitchMoved, usageStatsSwitched } from "@/lib/usage-stats";
 import { AnalyticsRow } from "./AnalyticsRow";
 
 vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof import("@/lib/usage-stats")>()), usageStatsSwitched: vi.fn() }));
@@ -38,6 +38,49 @@ it("starts off, reads the saved choice and writes only on a click", async () => 
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("reads consent again when another screen moves the switch, even with capture off", async () => {
+  let enabled = true;
+  vi.stubGlobal("fetch", async () => Response.json({ enabled, capture: false }));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const shown = () => host.querySelector('[role="switch"]')?.getAttribute("aria-checked");
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(AnalyticsRow))));
+    expect(shown()).toBe("true");
+    enabled = false;
+    await act(async () => statsSwitchMoved(false));
+    expect(shown()).toBe("false");
+    enabled = true;
+    await act(async () => statsSwitchMoved(false));
+    expect(shown()).toBe("true");
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("keeps a press pending when another screen changes the switch", async () => {
+  let finish!: () => void;
+  const save = new Promise<void>((resolve) => { finish = resolve; });
+  let enabled = true;
+  vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      await save;
+      enabled = false;
+    }
+    return Response.json({ enabled, capture: false });
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(AnalyticsRow))));
+    const toggle = host.querySelector("button")!;
+    await act(async () => toggle.click());
+    await act(async () => statsSwitchMoved(false));
+    expect(toggle.disabled).toBe(true);
+    await act(async () => finish());
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  } finally { await act(async () => root.unmount()); }
 });
 
 it("waits for a save still on its way before showing the reopened switch", async () => {

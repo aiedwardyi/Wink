@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { botDraftId } from "@/lib/drafts";
+import { en } from "@/lib/i18n-catalog";
 import { StoreProvider, useStoreSelect, type Bot } from "@/state/store";
 
 import { Composer } from "./Composer";
@@ -96,6 +97,12 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
       }),
     sent,
     uploads,
+    pasteFiles: (...files: File[]) =>
+      act(async () => {
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { files, getData: () => "" } });
+        box.dispatchEvent(event);
+      }),
     host,
     box,
     type: (value: string) =>
@@ -120,6 +127,18 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
 }
 
 const onDisk = ({ name }: File) => `C:\\pics\\${name}`;
+
+it.each(["pasteFiles", "pick"] as const)("%s: demotes an image to a file without the image-support notice", async (way) => {
+  const notice = () => [en["composer.imageUnsupported"], en["composer.imageLoading"]].filter((text) => document.body.textContent!.includes(text));
+  const ui = await mount({ images: false });
+  await ui[way](new File(["map.png"], "map.png", { type: "image/png" }));
+  await vi.waitFor(() => expect(ui.chips()).toEqual(["map.png"]));
+  expect(notice()).toEqual([]);
+  await ui.send();
+  await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringMatching(/<attached-file [^>]*name="map\.png"/)]));
+  expect(ui.sent[0]).not.toContain("<attached-image");
+  expect(notice()).toEqual([]);
+});
 
 describe("a picture still being prepared", () => {
   it("takes the cursor after a drop in a browser without checkVisibility", async () => {

@@ -3,13 +3,11 @@ import { z } from "zod";
 import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { elsewhereOf, linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
+import { isPhone } from "./phone-swipe";
 import { SHORTCUTS } from "./shortcuts";
 import { trackScreen } from "./usage-stats";
 import { isVoiceLine } from "../../shared/live-call";
-import { fileTarget } from "../../shared/markdown-file-target";
-import { markdownPictureTargets } from "../../shared/markdown-pictures";
-import { appMakerPick } from "../../shared/app-maker";
-import { onlyLooks } from "../../shared/tool-verb";
+import { appMakerPick, isAppMakerSend, isUniversePage, madePages } from "../../shared/app-maker";
 
 export { elsewhereOf, elsewhereSrc, linkedFileSrc, localLinks, rowOf, showKind, showName, type ShowKind } from "./chat-media";
 
@@ -105,55 +103,79 @@ const fileTab = z.object({ threadId: z.string(), path: z.string(), kind: z.enum(
 const paneTab = z.union([z.enum(["media", "map", "workers", "timeline"]), fileTab]);
 type PaneTab = z.infer<typeof paneTab>;
 const openedTab = z.union([z.enum(["workers", "media", "check", "map", "timeline"]), fileTab]);
-export type PaneEntry = z.infer<typeof openedTab> | "terminal" | "folders";
+const ownTab = z.enum(["terminal", "folders"]);
+type OwnTab = z.infer<typeof ownTab>;
+const isOwn = (tab: PaneEntry): tab is OwnTab => tab === "terminal" || tab === "folders";
+export type PaneEntry = z.infer<typeof openedTab> | OwnTab;
 export type KeptTab = boolean | -1 | 1;
 export type PaneTool = Exclude<PaneEntry, ShowItem>;
 export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "folders", "timeline", "terminal"];
 // Alt plus the letter opens or shuts the tool. Alt+M, R, T, I and U are taken app-wide and V by Muse's voice input; Terminal keeps Ctrl+`.
 export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: SHORTCUTS.workers[1], media: SHORTCUTS.media[1], check: SHORTCUTS.check[1], map: SHORTCUTS.map[1], folders: SHORTCUTS.folders[1], timeline: SHORTCUTS.timeline[1] };
 export const PANE_TABS_KEY = "omb-pane-tabs";
-export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:${tab.src ?? tab.path}`;
+// An older build drops every chat's saved tabs on a name it does not know, so Terminal and Folders keep their places and their pick apart.
+const OWN_TABS_KEY = "omb-pane-own-tabs";
+const ownTabs = z.object({ at: z.array(z.tuple([ownTab, z.number()])).default([]), on: ownTab.optional() });
+/** The path a link asked for, where the file it opened goes by another one: its line number is no part of the name. */
+function askedPath({ path, src }: ShowItem): string | null {
+  const asked = src && /\/linked-file\?/.test(src) ? new URLSearchParams(src.split("?")[1]).get("path") : null;
+  return asked === path ? null : asked;
+}
+export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab
+  : `file:${askedPath(tab) === null ? tab.src ?? tab.path : elsewhereOf(tab.src) ? tab.src!.replace(/([?&]path=)[^&]*/, (_, name: string) => name + encodeURIComponent(tab.path)) : tab.path}`;
 const opened = new Map<string, PaneEntry[]>();
 const NO_TABS: PaneEntry[] = [];
 
 // A file on another PC opens by a tap alone: its tab is not saved, and no pane comes back on it.
 const farTab = (tab: PaneEntry) => typeof tab !== "string" && elsewhereOf(tab.src) !== null;
 
-function storedTabs(): Record<string, PaneEntry[]> {
+function saved<T>(key: string, kind: z.ZodType<T>): Record<string, T> {
   try {
-    return z.record(z.string(), z.array(openedTab)).catch({}).parse(JSON.parse(globalThis.localStorage?.getItem(PANE_TABS_KEY) ?? "{}"));
+    return z.record(z.string(), kind).catch({}).parse(JSON.parse(globalThis.localStorage?.getItem(key) ?? "{}"));
   } catch {
     return {};
+  }
+}
+
+function save<T>(key: string, kind: z.ZodType<T>, threadId: string, value: T) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify({ ...saved(key, kind), [threadId]: value }));
+  } catch {
+    // Storage blocked: it lasts until the app closes.
   }
 }
 
 /** A chat's open tabs in the order the user left them. */
 export function paneTabs(threadId: string): PaneEntry[] {
   let tabs = opened.get(threadId);
-  if (!tabs) opened.set(threadId, tabs = storedTabs()[threadId] ?? seedTabs(threadId));
+  if (!tabs) {
+    const selected = saved(PANE_TAB_KEY, paneTab)[threadId];
+    const unique = new Map<string, PaneEntry>();
+    for (const tab of saved(PANE_TABS_KEY, z.array(openedTab))[threadId] ?? (selected ? [selected] : NO_TABS)) {
+      const key = tabKey(tab);
+      if (!unique.has(key) || (typeof tab === "object" && typeof selected === "object" && tab.path === selected.path && tab.src === selected.src)) unique.set(key, tab);
+    }
+    tabs = [...unique.values()];
+    for (const [tab, at] of saved(OWN_TABS_KEY, ownTabs)[threadId]?.at ?? []) tabs = tabs.toSpliced(at, 0, tab);
+    opened.set(threadId, tabs);
+  }
   return tabs;
-}
-
-// A chat last seen before tabs keeps the one tab it was on.
-function seedTabs(threadId: string): PaneEntry[] {
-  const tab = picked.get(threadId) ?? picks()[threadId];
-  return tab ? [tab] : NO_TABS;
 }
 
 function keepTabs(threadId: string, tabs: PaneEntry[]) {
   opened.set(threadId, tabs);
-  try {
-    // Terminal and Folders are never saved: an older build drops every chat's saved tabs on a name it does not know.
-    globalThis.localStorage?.setItem(PANE_TABS_KEY, JSON.stringify({ ...storedTabs(), [threadId]: tabs.filter((tab) => tab !== "terminal" && tab !== "folders" && !farTab(tab)) }));
-  } catch {
-    // Storage blocked: the tabs last until the app closes.
-  }
+  const kept = tabs.filter((tab) => !farTab(tab));
+  save(PANE_TABS_KEY, z.array(openedTab), threadId, kept.filter((tab) => !isOwn(tab)));
+  save(OWN_TABS_KEY, ownTabs, threadId, { ...saved(OWN_TABS_KEY, ownTabs)[threadId], at: kept.flatMap((tab, at): [OwnTab, number][] => isOwn(tab) ? [[tab, at]] : []) });
 }
 
 function addTab(threadId: string, tab: PaneEntry): boolean {
   const tabs = paneTabs(threadId);
-  if (tabs.some((entry) => tabKey(entry) === tabKey(tab))) return false;
-  keepTabs(threadId, [...tabs, typeof tab === "string" ? tab : { threadId: tab.threadId, path: tab.path, kind: tab.kind, src: tab.src }]);
+  const at = tabs.findIndex((entry) => tabKey(entry) === tabKey(tab));
+  const was = tabs[at];
+  if (was && (typeof was === "string" || typeof tab === "string" || was.src === tab.src)) return false;
+  const entry = typeof tab === "string" ? tab : { threadId: tab.threadId, path: tab.path, kind: tab.kind, src: tab.src };
+  keepTabs(threadId, at < 0 ? [...tabs, entry] : tabs.with(at, entry));
   return true;
 }
 
@@ -185,7 +207,7 @@ export function closeTab(threadId: string, key: string, next: PaneEntry | null) 
   if (showing?.threadId === threadId && tabKey(showing) === key) showing = null;
   if (checking === threadId && key === "check") checking = null;
   if (was === key && next && next !== "check") {
-    if (next !== "terminal") pick(threadId, next);
+    pick(threadId, next);
     openEntry(threadId, next);
   } else if (was === key) openEntry(threadId, "tools");
   emit();
@@ -202,7 +224,7 @@ export function closeOtherTabs(threadId: string, key: string) {
   keepTabs(threadId, [keep]);
   if (showing?.threadId === threadId && tabKey(showing) !== key) showing = null;
   if (checking === threadId && key !== "check") checking = null;
-  if (keep !== "check" && keep !== "terminal") pick(threadId, keep);
+  if (keep !== "check") pick(threadId, keep);
   if (open && (was !== key || covered)) openEntry(threadId, keep === "check" ? "tools" : keep);
   emit();
 }
@@ -223,25 +245,14 @@ export function closeAllTabs(threadId: string) {
   }
   emit();
 }
-const picked = new Map<string, PaneTab | "folders">();
+const picked = new Map<string, PaneTab | OwnTab>();
+const lastPick = (threadId: string) => picked.get(threadId) ?? saved(OWN_TABS_KEY, ownTabs)[threadId]?.on ?? saved(PANE_TAB_KEY, paneTab)[threadId];
 
-function picks(): Record<string, PaneTab> {
-  try {
-    return z.record(z.string(), paneTab).catch({}).parse(JSON.parse(globalThis.localStorage?.getItem(PANE_TAB_KEY) ?? "{}"));
-  } catch {
-    return {};
-  }
-}
-
-function pick(threadId: string, tab: PaneTab | "folders") {
+function pick(threadId: string, tab: PaneTab | OwnTab) {
   picked.set(threadId, tab);
-  // Like its tab, a Folders pick is never saved.
-  if (tab === "folders" || farTab(tab)) return;
-  try {
-    globalThis.localStorage?.setItem(PANE_TAB_KEY, JSON.stringify({ ...picks(), [threadId]: tab }));
-  } catch {
-    // Storage blocked: the pick lasts until the app closes.
-  }
+  if (farTab(tab)) return;
+  save(OWN_TABS_KEY, ownTabs, threadId, { ...saved(OWN_TABS_KEY, ownTabs)[threadId], on: isOwn(tab) ? tab : undefined });
+  if (!isOwn(tab)) save(PANE_TAB_KEY, paneTab, threadId, tab);
 }
 
 // The pane is in one chat: a tab fronted in another chat lets go of the file this one showed.
@@ -322,7 +333,8 @@ function openItem(next: ShowItem): boolean {
   last.set(next.threadId, next);
   const added = addTab(next.threadId, next);
   const lifted = clearGroupTab(next.threadId);
-  if (!media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && showing?.threadId === next.threadId && showing.path === next.path && showing.src === next.src) {
+  if (!media && !checking && !mapping && !working && !timeline && !tools && !terminal && !folders && showing?.threadId === next.threadId && showing.path === next.path && tabKey(showing) === tabKey(next)) {
+    if (showing.src !== next.src) showing = next;
     if (added || lifted) emit();
     return false;
   }
@@ -352,9 +364,20 @@ export function watchFile(item: ShowItem, refresh: (alone?: boolean) => void) {
   };
 }
 
-/** A file click refreshes its preview and pulses it if already showing. Tab selection does neither. */
+const lines = new Map<string, number>();
+
+/** The line the last click on a link of this file named, once. */
+export function takeLine(item: ShowItem): number | undefined {
+  const line = lines.get(viewKey(item));
+  lines.delete(viewKey(item));
+  return line;
+}
+
+/** A file click refreshes its preview, at its link's line, and pulses it if already showing. Tab selection does neither. */
 export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
+  const line = explicit && next.kind === "text" && /:(\d+)(?::\d+)?$/.exec(askedPath(next) ?? "");
+  if (line && !next.path.endsWith(line[0])) lines.set(viewKey(next), Number(line[1]));
   if (explicit) fileViews.get(viewKey(next))?.();
   if (openItem(next)) return;
   if (explicit && !prefersReducedMotion()) pulses++;
@@ -427,16 +450,17 @@ export function unparkShow(threadId?: string): boolean {
   return true;
 }
 
-export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean };
+export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean; pick?: PaneTab | OwnTab };
 
 /** Where this chat's pane stood before the terminal took it, for endPaneHop; null while it was shut. */
 export function paneHop(threadId: string): PaneHop | null {
   if (!paneOpen(threadId) && checking !== threadId) return null;
-  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab }, terminalTab: paneTabs(threadId).includes("terminal") };
+  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab }, terminalTab: paneTabs(threadId).includes("terminal"), pick: lastPick(threadId) };
 }
 
 /** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
 export function endPaneHop(hop: PaneHop) {
+  if (hop.pick) pick(hop.threadId, hop.pick);
   if (!hop.terminalTab) keepTabs(hop.threadId, paneTabs(hop.threadId).filter((tab) => tab !== "terminal"));
   const { at, threadId } = hop;
   const was = at.showing?.threadId === threadId ? tabKey(at.showing) : at.media === threadId ? "media" : at.checking === threadId ? "check" : at.mapping === threadId ? "map" : at.working === threadId ? "workers" : at.timeline === threadId ? "timeline" : at.folders === threadId ? "folders" : null;
@@ -491,7 +515,7 @@ export function showPane(threadId: string) {
 }
 
 /** Where an open pane lands when it follows a chat switch: the new chat's own tab, else its tool list. `check`: the chat has a check its Check tab can open. */
-const followTab = (threadId: string, map: boolean, check: boolean) => nextTab(threadId, map ? "idle" : undefined, "tab", check);
+const followTab = (threadId: string, map: boolean, check: boolean) => nextTab(threadId, map ? "idle" : undefined, "tab", check, false);
 
 /** On desktop an open pane goes along to a chat it does not show yet: the tab it lands on there, so that chat draws it in the same render and it never shuts in between. */
 export function hopTab(threadId: string, open: readonly (string | null | undefined)[], checking: string | null, map: boolean, check: boolean) {
@@ -522,12 +546,12 @@ export function paneLeadsToMedia(threadId: string, map?: "idle" | "live", worker
   return tab === "media" || tab === "tools";
 }
 
-function nextTab(threadId: string, map?: "idle" | "live", workers?: PaneWorkers, check = false): PaneEntry | "tools" {
+function nextTab(threadId: string, map?: "idle" | "live", workers?: PaneWorkers, check = false, shell = true): PaneEntry | "tools" {
   if (workers === "listed" || activityPicks.has(threadId)) return "workers";
-  // Terminal opens only when asked: a pane coming back on it would start a shell and take the cursor.
-  const usable = (entry: PaneEntry) => typeof entry !== "string" ? !farTab(entry) : entry === "media" || entry !== "terminal" && (entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   const tabs = paneTabs(threadId);
-  const tab = picked.get(threadId) ?? picks()[threadId];
+  const tab = lastPick(threadId);
+  // Terminal starts a shell and takes the cursor: only a chat left on it opens there, and never by a chat switch.
+  const usable = (entry: PaneEntry) => typeof entry !== "string" ? !farTab(entry) : entry === "media" || (entry === "terminal" ? shell && tab === entry && !isPhone() : entry === "workers" ? Boolean(workers) : entry === "check" ? check : Boolean(map));
   return (tab && tabs.find((entry) => tabKey(entry) === tabKey(tab) && usable(entry))) ?? tabs.find(usable) ?? "tools";
 }
 
@@ -674,6 +698,7 @@ export function useFoldersThread(): string | null {
 
 /** Fronts the Terminal tab; the shell itself lives in App, so it runs on with the tab closed. */
 export function showTerminal(threadId: string) {
+  pick(threadId, "terminal");
   addTab(threadId, "terminal");
   const lifted = clearGroupTab(threadId);
   if (terminal === threadId) { if (lifted) emit(); return; }
@@ -733,26 +758,7 @@ export interface AutoShowStep {
 
 const turnOf = (messages: readonly Message[]) => messages.findLast(message => message.role === "user" && !isVoiceLine(message))?.id ?? "";
 
-function firstAppPage(messages: readonly Message[], index: number, folder?: string | null, missedAt?: string) {
-  const start = messages.indexOf(appMakerPick(messages)!);
-  if (start < 0) return;
-  const missed = messages.findIndex((m) => m.id === missedAt);
-  let wrote: string | undefined;
-  let made: boolean | undefined;
-  for (let i = start + 1; i <= index; i++) {
-    const reply = messages[i]!;
-    if (reply.tool) made ||= !onlyLooks(reply.tool.name);
-    if (reply.tool?.ok && reply.tool.name === "Write") wrote ??= reply.tool.writes?.find((path) => showKind(path) === "page");
-    if (i <= missed || made === false || reply.role !== "bot" || reply.kind !== "text" || !reply.text || reply.stopped || reply.replySource === "partial_answer") continue;
-    for (const { href, image } of markdownPictureTargets(reply.text)) {
-      if (image) continue;
-      const target = fileTarget(href, folder, true);
-      if (target !== "web" && target.path && showKind(target.path) === "page") return i === index ? target.path : undefined;
-    }
-    // An engine's short version of a line can leave its link out.
-    if (reply.replySource === "summary" && wrote) return i === index ? wrote : undefined;
-  }
-}
+const appPages = (messages: readonly Message[], folder?: string | null, idea = appMakerPick(messages)) => idea ? madePages(messages.slice(messages.indexOf(idea)), folder) : [];
 
 /** Only the newest PDF or App maker's first page opens on arrival. */
 export function autoShowStep(state: AutoShow, threadId: string, messages: readonly Message[], closed: boolean, folder?: string | null): AutoShowStep {
@@ -760,13 +766,15 @@ export function autoShowStep(state: AutoShow, threadId: string, messages: readon
   if (closed) state = { ...state, closedTurn: turnOf(messages), missedAt: undefined };
   if (!state.seen) return { state: messages.length ? { ...state, seen: new Set(messages.map(message => message.id)) } : state, item: null };
   const seen = new Set(state.seen);
+  const missed = messages.findIndex((m) => m.id === state.missedAt);
+  const first = appPages(messages, folder).find(({ id }) => messages.findIndex((m) => m.id === id) > missed);
   let path: string | undefined;
   // Older pages load above the seen ones, so only the tail past the last seen message is new.
   for (let i = messages.length - 1; i >= 0 && !state.seen.has(messages[i]!.id); i--) {
     const message = messages[i]!;
     seen.add(message.id);
     if (path || message.role !== "bot" || message.kind !== "text" || !message.text) continue;
-    if (message.text.includes("]") || message.replySource === "summary") path = firstAppPage(messages, i, folder, state.missedAt);
+    if (message.id === first?.id) path = first.path;
     path ??= showableLinks(message.text).findLast((link) => showKind(link) === "pdf");
   }
   const next = { ...state, seen };
@@ -797,11 +805,14 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
     const back = state.current.threadId !== threadId || !state.current.seen;
     const step = autoShowStep(state.current, threadId, messages, closed, folder);
     state.current = step.state;
-    const item = step.item;
+    // The page linked last is the finished one: it takes the place of an earlier one that opened by itself and nobody used.
+    const front = shown?.kind === "page" && shown.threadId === threadId && automatic.current === turn ? shown : undefined;
+    const last = front && appPages(messages, folder).at(-1)?.path;
+    const item: ShowItem | null = last && last !== front.path ? { threadId, path: last, kind: "page" } : step.item;
     // Until it opens, also while another chat was in front: the next line that names the page tries again.
     if (item?.kind === "page" || (back && busy && idea && !seenApps.current.has(idea.id))) state.current = { ...step.state, missedAt: messages.at(-1)?.id };
     // A file this PC can't serve would open a dead pane; its link still opens it in the browser.
-    if (item && free && ready && (item.kind === "page" ? !shown : !narrow)) {
+    if (item && free && ready && (item.kind === "page" ? !shown || shown === front : !narrow)) {
       probe.current?.abort();
       const { signal } = probe.current = new AbortController();
       const page = item.kind === "page";
@@ -809,7 +820,7 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
       if (opening) app.current = opening;
       fetch(linkedFileSrc(item.threadId, item.path), { headers: page ? undefined : { Range: "bytes=0-0" }, signal })
         .then(async (res) => {
-          if (page && (!res.ok || Number.parseInt(res.headers.get("x-file-mark") ?? "") < (idea!.card?.answeredAt ?? idea!.at))) return;
+          if (page && (!res.ok || res.headers.has("x-sends-next") || Number.parseInt(res.headers.get("x-file-mark") ?? "") < (idea!.card?.answeredAt ?? idea!.at))) return;
           if (opening) opening.text = await res.text();
           if (signal.aborted || !available() || !(res.ok || res.status === 416)) return;
           // Nobody tapped, so a tap still waiting for its answer keeps its turn.
@@ -823,7 +834,13 @@ export function useAutoShow(threadId: string | undefined, messages: readonly Mes
   }, [threadId, messages, shown, free, ready, folder, narrow]);
   // Its mark is a write's time, so a page written again unchanged is told by its text.
   useEffect(() => {
-    if (busy || !app.current || app.current.item.threadId !== threadId) return;
+    if (busy || !threadId) return;
+    if (!app.current || app.current.item.threadId !== threadId) {
+      if (shown && isUniversePage(shown.path) && shown.threadId === threadId) fileViews.get(viewKey(shown))?.();
+      // The person is at the phone: what it orders later shows on this page too.
+      if (shown?.kind === "page" && shown.threadId === threadId && messages.some((row) => isAppMakerSend(row) && /^app-maker-(?:phone|scan)-/.test(row.sendId!))) fileViews.get(viewKey(shown))?.(true);
+      return;
+    }
     const { item, text } = app.current;
     app.current = undefined;
     fetch(linkedFileSrc(item.threadId, item.path)).then(async (res) => {

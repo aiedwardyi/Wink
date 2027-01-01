@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement, Fragment } from "react";
-import { readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Window as DomWindow } from "happy-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -183,6 +183,17 @@ it("fits an image in the pane", async () => {
   expect(host.querySelector(".show-frame-name")?.textContent).toBe("signups.png");
 });
 
+it.each(["", "&sha=0123456"])("refreshes a reopened drawing only for a live file (%s)", async (pin) => {
+  const file = { ...item("lake.svg", "image"), src: "/api/bots/b/map/raw?worker=w&path=lake.svg" + pin };
+  await act(async () => showItem(file));
+  await render({ item: file, hidden: false });
+  const image = () => host.querySelector(".show-stage img")!.getAttribute("src");
+  const before = image();
+  await act(async () => showItem(file));
+  expect(image() === before).toBe(Boolean(pin));
+  if (pin) expect(image()).toBe(file.src);
+});
+
 it("shows a text file as text", async () => {
   vi.mocked(fetch).mockResolvedValue(new Response("test4\n<b>line two</b>", { status: 200 }));
   await render({ item: item("C:\\w\\test.txt", "text"), hidden: false });
@@ -228,6 +239,109 @@ it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.txt"])("refreshes a 
   expect(host.querySelector("pre")?.textContent).toBe("second version");
   expect(read).toHaveBeenCalledTimes(2);
   expect(paneTabs("t1")).toHaveLength(2);
+});
+
+/** The pane's open lines, which a test speaks through. */
+class Line {
+  static open: Line[] = [];
+  onmessage?: (event: { data: string }) => void;
+  onerror?: () => void;
+  readyState = 1;
+  constructor(readonly url: string) { Line.open.push(this); }
+  close() { Line.open = Line.open.filter((line) => line !== this); }
+  static tell = (mark: string | null) => act(async () => { for (const line of Line.open) line.onmessage?.({ data: JSON.stringify(mark) }); });
+}
+
+/** A text file on the PC, open in the pane. */
+async function openText(first: string, file: ShowItem = item("C:\\w\\plan.md", "text")) {
+  Line.open = [];
+  vi.stubGlobal("EventSource", Line);
+  const disk = { text: first as string | null, mark: "1-1", reads: 0 };
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    if (String(url) !== (file.src ?? src(file.path))) return Response.json([]);
+    disk.reads++;
+    return disk.text === null ? Response.json({ error: "not found" }, { status: 404, headers: { "x-file-gone": "1" } }) : new Response(disk.text, { headers: { "x-file-mark": disk.mark } });
+  });
+  await act(async () => showItem(file));
+  await render({ item: file, source, hidden: false });
+  await until(() => Boolean(host.querySelector("pre")));
+  const change = async (text: string | null, mark: string | null) => {
+    Object.assign(disk, { text, mark });
+    await Line.tell(mark);
+  };
+  return { disk, change };
+}
+
+it.each([undefined, "/api/bots/b/map/raw?worker=w&path=plan.md"])("shows the new text of an open file by itself, with what was marked still marked (%s)", async (url) => {
+  const { disk, change } = await openText("one\ntwo\nthree\n", { ...item("C:\\w\\plan.md", "text"), src: url });
+  expect(Line.open.map((line) => line.url)).toEqual([url ?? src("C:\\w\\plan.md")]);
+  await Line.tell("1-1");
+  expect(disk.reads).toBe(1);
+  const pre = host.querySelector("pre")!;
+  onTestFinished(() => getSelection()!.removeAllRanges());
+  getSelection()!.setBaseAndExtent(pre.firstChild!, 4, pre.firstChild!, 7);
+  expect(String(getSelection())).toBe("two");
+  await change("zero\none\ntwo\nthree\nfour\n", "2-2");
+  expect(pre.textContent).toBe("zero\none\ntwo\nthree\nfour\n");
+  expect(String(getSelection())).toBe("two");
+  expect(disk.reads).toBe(2);
+  expect(host.querySelector("pre")).toBe(pre);
+});
+
+it.each([["en", "plan.md is empty."], ["ko", "plan.md 파일이 비어 있어요."]] as const)("names an empty text file in %s and shows new content when it arrives", async (locale, message) => {
+  applyLocale(locale);
+  const { change } = await openText("one");
+  await change("", "2-0");
+  expect(host.querySelector(".show-frame-name")?.textContent).toBe("plan.md");
+  expect(host.querySelector(".show-stage [role=status]")?.textContent).toContain(message);
+  expect(host.querySelector("[data-show-fallback]")?.textContent).toBe(translate(locale, "show.open"));
+  await change("two", "3-3");
+  expect(host.querySelector("pre")?.textContent).toBe("two");
+});
+
+it("says that an open file was deleted, and shows it again once it is back", async () => {
+  const { change } = await openText("one");
+  await change(null, null);
+  expect(host.querySelector(".show-stage")!.textContent).toBe("That file no longer exists");
+  await change("one, again", "3-3");
+  expect(host.querySelector(".show-stage")!.textContent).toBe("one, again");
+});
+
+it("reads once more for a change that came while it was reading, and never twice for one", async () => {
+  const { disk, change } = await openText("one");
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  vi.mocked(fetch).mockImplementation(async (...ask) => {
+    const got = await answer(...ask);
+    await gate;
+    return got;
+  });
+  await change("two", "2-2");
+  await change("three", "3-3");
+  await change("four", "4-4");
+  expect(disk.reads).toBe(2);
+  await act(async () => release());
+  await until(() => host.querySelector("pre")!.textContent === "four");
+  expect(disk.reads).toBe(3);
+});
+
+it("asks for changes only in the tab in front, never for a commit's text or a file of another PC", async () => {
+  await openText("one");
+  await act(async () => showMedia("t1"));
+  await render({ item: item("C:\\w\\plan.md", "text"), source, hidden: false, media: true });
+  expect(Line.open).toEqual([]);
+  for (const url of ["/api/bots/b/map/raw?worker=w&path=plan.md&sha=0123456", `${src("C:\\w\\plan.md")}&elsewhere=laptop`]) {
+    await openText("one", { ...item("C:\\w\\plan.md", "text"), src: url });
+    expect(Line.open).toEqual([]);
+  }
+});
+
+it("keeps the text it has when a read that came by itself gets no answer", async () => {
+  await openText("one");
+  vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+  await Line.tell("2-2");
+  expect(host.querySelector(".show-stage")!.textContent).toBe("one");
 });
 
 it("loads an open page again on a click on its link once its file changed, else keeps its place", async () => {
@@ -2418,6 +2532,17 @@ it("lights the open rail item on its outer edge, as the top tab is lit on top, s
   const css = readFileSync("src/components/PaneTray.css", "utf8");
   const face = css.match(/\.pane-rail-item\[data-selected\]::before \{([^}]*)\}/)![1];
   expect(face).toContain("box-shadow: inset -1px 0 0 var(--tray-hi);");
+});
+
+it("looks through the whole pane only for the tabs a pane without the rail has, so a row that moves restyles nothing", () => {
+  const css = ["VerifyWatch", "ShowPane", "PaneTray"].map((name) => readFileSync(`src/components/${name}.css`, "utf8")).join("\n");
+  const deep = css.match(/^\s*[^\s{}]*\.(?:show-pane|verify-watch)(?![\w-])[^\s{}]*:has\((?!>)[^{}]*(?=\{)/gm)!;
+  expect(deep.map((selector) => selector.trim().split(":has(")[0])).toEqual([".show-pane:not([data-rail])"]);
+});
+
+it("names no plain button under a :has(), since then every :has() in the app restyles all buttons below it", () => {
+  const sheets = globSync("src/**/*.css").map((file) => readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""));
+  expect(sheets.flatMap((css) => css.match(/[^{}]*:has\([^{}~+]*\)[^{}~+,]*[ >]\s*(?::is\()?button(?:\[type[^{}]*)?(?=[\s{,)])[^{}]*(?=\{)/g) ?? []).map((rule) => rule.trim())).toEqual([]);
 });
 
 const cssRule = (css: string, selector: string) => Object.fromEntries(css.match(new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`, "m"))![1]!.split(";").map((d) => d.trim().split(/:\s*/)).filter(([k]) => k));

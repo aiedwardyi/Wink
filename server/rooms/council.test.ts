@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { textUsageError } from "../drivers/rate-limits.ts";
 import { COUNCIL_SYSTEM, councilPrompt, quickTextFor, readVerdict, shortAnswer, verdictPrompt } from "./council.ts";
+import { readVote } from "./verdict.ts";
 
 const engine = (generateText: ProviderInstance["generateText"], driverKind = "claudeAgent") => {
   const keepText = vi.fn();
@@ -45,6 +46,14 @@ describe("a short answer", () => {
     const answer = await shortAnswer(engine(async (_prompt, opts) => { opts?.onModel?.(`small ${key}`); return "**Bus**\n\nCheap."; }).instance, "big", "?", open);
     expect(answer).toMatchObject({ model: expect.stringContaining("small") });
     expect(JSON.stringify(answer)).not.toContain(key);
+  });
+
+  it.each([
+    ["기차가 나아, 버스가 나아?", "뚜렷한 선택 없음", "둘 다 좋아요."],
+    ["Train or bus?", "No clear pick", "Both work."],
+  ])("gives a bot with no preference an answer that counts as no vote: %s", (question, label, reason) => {
+    expect(councilPrompt("Juno", "", "Sam: @everyone " + question)).toContain(`**${label}**`);
+    expect(readVote([`**${label}**\n\n${reason}`], question)).toEqual({});
   });
 
   it("tells the bot who it is, what was said and how to answer, in that order", () => {

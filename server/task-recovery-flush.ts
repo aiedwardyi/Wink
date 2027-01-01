@@ -166,16 +166,24 @@ export function unsettledLines<Line extends RequestLine>(
 ): Line[] {
   // a settled packet reads no lines: a long chat's path is not copied for it
   if (!packet?.instructionId || packet.instructionId === packet.settledInstructionId) return [];
-  const lines = messages.filter((message) =>
-    message.role === "user" && (message.kind === undefined || message.kind === "text") && message.text?.trim() && !isVoiceLine(message) &&
-    !takenBack(message) && !message.queued && !message.steerRead && !skipIds?.has(message.id));
-  const index = lines.findIndex((line) => line.id === packet.instructionId);
-  // Each local send records its instruction, so a later unsteered line synced in from another device.
-  if (index < 0 || lines.slice(index + 1).some((line) => !line.steered)) return [];
-  const settled = lines.findIndex((line) => line.id === packet.settledInstructionId);
-  let start = settled < 0 ? index : settled + 1;
-  while (start < index && lines[start]!.steered) start++;
-  return lines.slice(start);
+  const lines: Line[] = [];
+  let request = -1;
+  let settled = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const line = messages[i]!;
+    if (line.role !== "user" || (line.kind !== undefined && line.kind !== "text") || !line.text?.trim() || isVoiceLine(line) ||
+      takenBack(line) || line.queued || line.steerRead || skipIds?.has(line.id)) continue;
+    if (line.id === packet.instructionId) request = lines.length;
+    // Each local send records its instruction, so a later unsteered line synced in from another device.
+    if (request < 0 && !line.steered) return [];
+    if (line.id === packet.settledInstructionId) settled = lines.length;
+    lines.push(line);
+    if (request >= 0 && (packet.settledInstructionId === undefined || settled >= 0)) break;
+  }
+  if (request < 0) return [];
+  let end = settled < 0 ? request + 1 : settled;
+  while (end > request + 1 && lines[end - 1]!.steered) end--;
+  return lines.slice(0, end).reverse();
 }
 
 /** What a look back for the last line a turn took goes past: the rows left out and the lines no turn settled. */

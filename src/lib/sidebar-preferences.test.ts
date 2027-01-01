@@ -56,6 +56,16 @@ describe("sidebar side preferences", () => {
 });
 
 describe("sidebar order preferences", () => {
+  it("keeps a move below row 100 after reload", () => {
+    const saved = new Map<string, string>();
+    const storage = { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => void saved.set(key, value) };
+    const rows = Array.from({ length: 100 }, (_, i) => "bot:" + (i + 1));
+    rows.push("bot:102", "bot:101");
+    const order = { sectionOrder: ["unassigned"], itemOrder: { unassigned: rows }, pinnedOrder: ["bot:1"] };
+    saveSidebarOrder(order, storage);
+    expect(loadSidebarOrder(storage)).toStrictEqual(order);
+  });
+
   it("migrates the old section list and round-trips mixed item keys", () => {
     expect(loadSidebarOrder({ getItem: (key) => key === SIDEBAR_SECTION_ORDER_KEY ? JSON.stringify(["section:Work"]) : null })).toEqual({
       sectionOrder: ["section:Work"],
@@ -125,6 +135,11 @@ describe("sidebar width preferences", () => {
     // below 768 the sidebar is a drawer over the chat, so it never squeezes the column
     expect(fitSidebarWidth(SIDEBAR_MAX_WIDTH, 600)).toBe(SIDEBAR_MAX_WIDTH);
     expect(fitSidebarWidth(SIDEBAR_MAX_WIDTH, Number.NaN)).toBe(SIDEBAR_MAX_WIDTH);
+  });
+
+  it.each([[320, 260], [420, 360]])("fits a %i px saved drawer into %i px", (saved, width) => {
+    expect(fitSidebarWidth(saved, width)).toBeLessThanOrEqual(width);
+    expect(fitSidebarWidth(saved, 600)).toBe(saved);
   });
 
   it("counts a docked details panel in the width it budgets for the chat", () => {

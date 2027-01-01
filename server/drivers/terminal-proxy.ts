@@ -13,6 +13,7 @@ import { parseWorkerLabel } from "../../src/lib/worker-runs.ts";
 import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { isGrok5 } from "../../shared/model-effort.ts";
 import { TERMINAL_KEYS, type TerminalKey } from "../terminal-keys.ts";
 import { mayUseTool, toolList, toolRole, type ToolRole } from "../tool-access.ts";
 import { grokSupport, STATIC_GROK_MODELS } from "./acp/grok.ts";
@@ -503,10 +504,11 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
   });
   const payload: unknown = await response.json().catch(() => ({}));
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- JSON response is narrowed to the documented text envelope before reading it.
-  const text = payload && typeof payload === "object" ? (payload as { text?: unknown }).text : undefined;
+  const { text, grok5 } = payload && typeof payload === "object" ? payload as { text?: unknown; grok5?: string } : {};
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The field is checked as a string before the model sees it.
   if (!response.ok || typeof text !== "string" || !text) throw new Error(`worker playbook: HTTP ${response.status}`);
-  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n${CARD_RULES_TEXT}`;
+  const extra = grok5 && isGrok5(grok5) ? ` Grok 5 = ${grok5} on this login: grok -m ${grok5} --effort high --always-approve --trust '<prompt>'.` : "";
+  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}${extra}\n\n${CARD_RULES_TEXT}`;
 }
 
 const role = toolRole(process.env.OMB_TOOL_ROLE);

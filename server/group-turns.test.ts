@@ -376,13 +376,13 @@ describe("a reply to a member's line", () => {
     const client = "../src/lib/activity-runs.ts", words = "../src/lib/error-text.ts";
     const { activityVisibleInChat }: { activityVisibleInChat(row: Message, showToolCalls: boolean): boolean } = await import(client);
     const { chatErrorText }: { chatErrorText(line: string, bot: string, translate: (key: string, vars?: object) => string): { text: string } } = await import(words);
-    store.patchBot(ray.id, { name: "Quill", hidden: true });
+    store.patchBot(ray.id, { hidden: true });
     store.patchGroup(group.id, { defaultResponder: rule.kind === "member" ? { kind: "member", botId: ray.id } : rule });
     const { start, ran } = groupTurn();
-    expect(await ran(() => start(group.id, tagged ? "@Quill take this" : "take this"))).toEqual([]);
+    expect(await ran(() => start(group.id, tagged ? `@${ray.name} take this` : "take this"))).toEqual([]);
     const row = store.messagesFor(group.threadId).at(-1)!;
     expect(activityVisibleInChat(row, false)).toBe(true);
-    expect(chatErrorText(row.tool!.name, "", (key, vars) => JSON.stringify([key, vars])).text).toBe('["errors.mentionArchived",{"engine":"","name":"Quill"}]');
+    expect(chatErrorText(row.tool!.name, "", (key, vars) => JSON.stringify([key, vars])).text).toBe(JSON.stringify(["errors.mentionArchived", { engine: "", name: ray.name }]));
   });
 
   it("wakes no lead or everyone for a reply to an archived member", async () => {

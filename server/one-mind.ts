@@ -19,7 +19,7 @@ import { isNotesThread } from "./notes-thread.ts";
 import { clean, cleanExcerpt, loneNoun, searchNoun, searchWord, withNouns } from "./recall-row.ts";
 import { askedOwnerLine, chainShutLine, guestShutLine } from "./owner-search.ts";
 import { redactRoomMemory } from "./redact.ts";
-import { typedByHost } from "./replies.ts";
+import { drawnWords, typedByHost } from "./replies.ts";
 import { standingSummary, TYPED_VALUES_HEADER } from "./typed-values.ts";
 import { roomEntry } from "./rooms/db.ts";
 import { strikeEcho } from "./rooms/joined.ts";
@@ -155,6 +155,11 @@ import { localDay } from "./memory-desk.ts";
 /** The matching lines of the bot's groups, "" for none, and how far back a read out of time got; null when it is in no group. */
 export type GroupSearch = (words: { query: string; phrase: string; terms: string[]; until: number; from?: number }, owner: string) => Promise<{ text: string; through: number } | null>;
 
+function chatWords(row: Message) {
+  const text = shownAnswer(row);
+  return row.role === "user" && text.includes("<attached-") ? drawnWords(text) : text;
+}
+
 /** Search results: the owner's chats with the bot under a private header, then what `groups` finds; in `before`'s chat only rows older than the ask that searches. */
 export async function searchOwnerChats(store: RecallStore, threads: readonly string[], query: string, owner: string, before?: { threadId: string; id: string }, groups?: GroupSearch, readOn?: ReadOn): Promise<string> {
   const saving = messageTransactionEnd();
@@ -171,10 +176,11 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
     ({ threadId, ...await recallInChat(threadId, { phrase, terms, branch: store.recallBranch?.(threadId), limit: from + LINES, before: before?.threadId === threadId ? before.id : undefined, until }) })));
   // asked for after the 1:1's chats, so on the one clock the 1:1 is read first
   const inGroups = readOn?.word === "more" ? undefined : groups?.({ query: q, phrase, terms, until, from: readOn?.from }, owner).catch((error) => {
-    console.error("group search failed; the answer holds the 1:1 only", error);
-    return null;
+    console.error("group search failed", error);
+    return undefined;
   });
   const [reads, found] = await Promise.all([chats, inGroups]);
+  if (readOn?.word === "more-groups" && found === undefined) return "Could not search the next page of group messages.";
   const line = await foundLines(store, reads.flatMap(({ threadId, hits }) => hits.map((hit) => ({ threadId, ids: [hit.messageId, hit.cardId, hit.replyId] }))));
   // a chat out of time was read back to its stop: past the latest stop no chat is read whole, so a miss there is never "no match"
   const through = Math.max(...reads.map((read) => read.through ?? -Infinity));
@@ -192,7 +198,7 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
     if (row && card && question) {
       // Older cards kept the answer only on the card. A tap on a staying card has its own row.
       const recorded = !card.card!.staysOpen && !card.card!.answeredBy && !hit.linked ? card.card!.answered : undefined;
-      const answer = row.id !== card.id ? shownAnswer(row) : recorded;
+      const answer = row.id !== card.id ? chatWords(row) : recorded;
       const lower = question.toLowerCase();
       const heard = answer && clean(answer).toLowerCase();
       // the searched words stand in the answer, maybe past its first ones: show that part
@@ -205,7 +211,7 @@ export async function searchOwnerChats(store: RecallStore, threads: readonly str
       ].join("\n")) });
       continue;
     }
-    const text = row?.text && cleanExcerpt(saidWords(shownAnswer(row)));
+    const text = row?.text && cleanExcerpt(saidWords(chatWords(row)));
     // the row as it stands now: one edited since the scan may have lost the words
     const lower = text ? text.toLowerCase() : "";
     const needle = lower.includes(phrase) ? q : terms.find((term) => lower.includes(term));

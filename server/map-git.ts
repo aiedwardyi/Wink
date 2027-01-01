@@ -42,7 +42,10 @@ export async function mapHead(cwd: string): Promise<string | null> {
   try {
     const head = (await mapGit(cwd, ["rev-parse", "HEAD"])).trim();
     return /^[a-f0-9]{40,64}$/.test(head) ? head : null;
-  } catch { return mapEmptyTree((await mapGit(cwd, ["rev-parse", "--show-object-format"]).catch(() => "")).trim()); }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") throw error;
+    return mapEmptyTree((await mapGit(cwd, ["rev-parse", "--show-object-format"]).catch(() => "")).trim());
+  }
 }
 
 async function fileText(cwd: string, path: string): Promise<{ text: string; capped: boolean; binary: boolean }> {
@@ -111,10 +114,10 @@ export async function mapTrunkFork(cwd: string): Promise<string | null> {
   return /^[a-f0-9]{40,64}$/.test(fork) ? fork : head;
 }
 
-export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number; repoRevision?: string }> {
+export async function mapFiles(cwd: string, base: string, common?: string, writes?: readonly string[]): Promise<{ files: MapFile[]; more: number; repoRevision: string }> {
   const [numstat, changes, { ranges }] = await Promise.all([
     mapGit(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", base, "--"]),
-    mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z", ...writes ? ["--deleted", "-t"] : []], LIST_LIMIT),
+    mapGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--deleted", "-t"], LIST_LIMIT),
     mapRanges(cwd, [base], RANGE_LIMIT),
   ]);
   // Workers launched at different commits compare on one: each range moves onto the common launch commit's lines.
@@ -125,7 +128,7 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
   const own = writes && new Set(writes.map(key));
   const include = (path: string) => !own || own.has(key(path));
   // ls-files tags unstaged deletions, but staged removals have left the index.
-  const pathHash = own && createHash("sha256").update(base).update(changes).update("\0");
+  const pathHash = createHash("sha256").update(base).update(changes).update("\0");
   const files: MapFile[] = [];
   for (const line of numstat.split("\0").filter(Boolean)) {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
@@ -133,7 +136,7 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
     const path = match[3];
     const added = Number(match[1]) || 0;
     const deleted = !added && await lstat(resolve(cwd, path)).then(() => false, () => true);
-    pathHash?.update(deleted ? "D " : "M ").update(path).update("\0");
+    pathHash.update(deleted ? "D " : "M ").update(path).update("\0");
     if (include(path)) {
       const file: MapFile = { path, added, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
@@ -147,8 +150,8 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
   }
   const fresh: string[] = [];
   for (const entry of changes.split("\0")) {
-    if (!entry || (own && !entry.startsWith("? "))) continue;
-    const path = own ? entry.slice(2) : entry;
+    if (!entry.startsWith("? ")) continue;
+    const path = entry.slice(2);
     if (include(path)) fresh.push(path);
   }
   let shown = 0;
@@ -161,7 +164,7 @@ export async function mapFiles(cwd: string, base: string, common?: string, write
       files.push(file);
     } catch {}
   }
-  return { files, more: fresh.length - shown, repoRevision: pathHash?.digest("hex") };
+  return { files, more: fresh.length - shown, repoRevision: pathHash.digest("hex") };
 }
 
 type Hunk = [start: number, count: number, at: number, length: number];
@@ -223,11 +226,9 @@ export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<{ p
   return seen > limit || queue.length ? { paths, partial: true } : { paths };
 }
 
-export async function mapRepoFiles(cwd: string, workingTree = false): Promise<string[]> {
-  const args = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
-  if (workingTree) args.push("--deleted", "-t");
+export async function mapRepoFiles(cwd: string): Promise<string[]> {
+  const args = ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--deleted", "-t"];
   const entries = (await mapGit(cwd, args, LIST_LIMIT)).split("\0").filter(Boolean);
-  if (!workingTree) return [...new Set(entries)];
   // Git emits both the cached entry and an R entry for an unstaged deletion.
   const paths = new Set<string>();
   for (const entry of entries) {
@@ -286,10 +287,12 @@ export function mapDiffLines(patch: string, totalLines?: number, limit = MAP_LIN
   return { lines, capped, binary: /^(?:Binary files |GIT binary patch)/m.test(patch) };
 }
 
+const COMMIT_DIFF = ["diff-tree", "--root", "--diff-merges=first-parent", "--no-commit-id", "--no-renames"];
+
 export async function mapCommitFiles(cwd: string, sha: string): Promise<MapFile[]> {
   const [numstat, gone] = await Promise.all([
-    mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--numstat", "-z", sha, "--"]),
-    mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--diff-filter=D", "--name-only", "-z", sha, "--"]),
+    mapGit(cwd, [...COMMIT_DIFF, "-r", "--numstat", "-z", sha, "--"]),
+    mapGit(cwd, [...COMMIT_DIFF, "-r", "--diff-filter=D", "--name-only", "-z", sha, "--"]),
   ]);
   const deleted = new Set(gone.split("\0"));
   return numstat.split("\0").filter(Boolean).flatMap(line => {
@@ -305,7 +308,7 @@ export async function mapCommitBlob(cwd: string, sha: string, path: string): Pro
 const lineLimit = (lines = MAP_LINE_LIMIT) => Math.min(WHOLE_LIMIT, Math.max(MAP_LINE_LIMIT, lines));
 
 export async function mapCommitDiff(cwd: string, sha: string, path: string, upTo?: number): Promise<MapDiff> {
-  const patch = await mapGit(cwd, ["diff-tree", "-p", "--root", "--no-commit-id", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", sha, "--", path]);
+  const patch = await mapGit(cwd, [...COMMIT_DIFF, "-p", "--no-color", "--no-ext-diff", "--no-textconv", sha, "--", path]);
   return mapDiffLines(patch.split("\ndiff --git ", 1)[0], undefined, lineLimit(upTo));
 }
 

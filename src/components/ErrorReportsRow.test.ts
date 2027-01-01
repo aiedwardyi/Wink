@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
-import { usageStatsSwitched } from "@/lib/usage-stats";
+import { statsSwitchMoved, usageStatsSwitched } from "@/lib/usage-stats";
 import { ErrorReportsRow } from "./ErrorReportsRow";
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
@@ -20,6 +20,24 @@ it.each([undefined, {}])("renders and asks nothing without the native consent AP
     await act(async () => root.render(createElement(I18nProvider, null, createElement(ErrorReportsRow))));
     expect(host.innerHTML).toBe("");
     expect(request).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("shows both consents turning off on another screen while General is open", async () => {
+  let enabled = true;
+  request.mockImplementation(async () => ({ enabled }));
+  const setErrorReportConsent = vi.fn();
+  Object.defineProperty(window, "ogb", { value: { errorReportConsent: async () => enabled, setErrorReportConsent }, configurable: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(ErrorReportsRow))));
+    const toggle = host.querySelector("button")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    enabled = false;
+    await act(async () => statsSwitchMoved(false));
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(setErrorReportConsent).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); }
 });
 

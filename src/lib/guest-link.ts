@@ -23,6 +23,10 @@ export const readGuestLink = (roomId: string, joined: boolean) => ask((joined ? 
 export const endGuestLink = (roomId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "DELETE");
 export const removeGuest = (roomId: string, guestId: string, joined: boolean) => ask((joined ? joinedRoomBase : hostRoomBase)(roomId), "DELETE", `/${guestId}`);
 
+/** Whose press on the start page made a group's link: only the last one, left behind, may end it. Nobody's once the link is used. */
+export const linking = new Map<string, () => boolean>();
+export const keepGuestLink = (groupId: string) => void linking.delete(groupId);
+
 /** A group nobody was invited to yet is shared first, as Invite does. Whoever `left` meanwhile gets no link. */
 export async function makeGuestLink(group: Group | { joined: string }, onShared: (group: Group) => void, name?: string, left?: () => boolean): Promise<GuestLinkAnswer> {
   if ("joined" in group) return ask(joinedRoomBase(group.joined), "POST", "", name);

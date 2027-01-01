@@ -8,7 +8,7 @@ import { previewPane } from "./guest-project.mjs";
 import { maskMailboxGrants, postPaneNote, terminalPaneEnv } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { hostRefusal, remoteSlot, startingPanes } from "./terminal-remote.mjs";
-import { answers, BRACKETED_PASTE_MODE, claudeState, lineReceipt, standing, typeLine } from "./terminal-line.mjs";
+import { answers, BRACKETED_PASTE_MODE, claudeState, lineReceipt, sameWords, standing, typeLine } from "./terminal-line.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
 import { managedWorkerCommand, unroutedWorkerCommand } from "./terminal-worker.mjs";
 import { createWorkerSession, captureWorkerSession, engineStatusLine } from "./worker-session.mjs";
@@ -39,6 +39,8 @@ export function createOutputHistory() {
   let length = 0;
   let tail = [];
   let tailLength = 0;
+  let written = 0;
+  let sizes = [];
   const seal = () => {
     blocks.push(tail.length === 1 ? tail[0] : tail.join(""));
     tail = [];
@@ -50,6 +52,8 @@ export function createOutputHistory() {
       const truncated = length + data.length > OUTPUT_LIMIT;
       const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
       length += chunk.length;
+      written += chunk.length;
+      while (sizes[1]?.at <= written - OUTPUT_LIMIT) sizes.shift();
       let rest = chunk;
       while (tailLength + rest.length >= OUTPUT_BLOCK) {
         const take = OUTPUT_BLOCK - tailLength;
@@ -79,6 +83,11 @@ export function createOutputHistory() {
       return parts.join("");
     },
     stored: () => length,
+    resize(cols, rows) {
+      sizes = sizes.filter(({ at }) => at < written);
+      if (sizes.at(-1)?.cols !== cols || sizes.at(-1).rows !== rows) sizes.push({ at: written, cols, rows });
+    },
+    sizes: (lead) => sizes.length > 1 ? { sizes: sizes.map((size, n) => ({ ...size, at: n && size.at - written + Math.min(length, OUTPUT_LIMIT) + lead })) } : {},
   };
 }
 
@@ -106,6 +115,8 @@ const REPORT_WRAP_MS = 60_000;
 const JOBS_HOLD_MS = 30 * 60_000;
 // Claude ends a background shell by 2 h and wakes its worker on each monitor line or timeout, so either wait holds STALLED that long plus slack.
 const WAIT_HOLD_MS = 125 * 60_000;
+// Gemini's screen does not say whether it waits for its command or is done beside it.
+const AGY_HOLD_MS = 20 * 60_000;
 // Long enough for an agent woken by its finished job to show busy and drop the note.
 const JOBS_QUIET_MS = 30_000;
 const JOBS_FOOTER_LINES = 4;
@@ -138,7 +149,13 @@ const stallSignature = (screenText) => AGENT_BUSY_RE.test(screenText) ? screenTe
 const agentJobsRunning = (screenText, waitsOnly = false) => AGENTS_RUNNING_RE.test(screenText) || screenText.split("\n").filter((line) => line.trim()).slice(-JOBS_FOOTER_LINES).some((line) => AGENT_JOBS_RE.test(line) && (!waitsOnly || /\b[1-9]\d* (?:shells?|monitors?)\b/u.test(line)));
 // Codex counts its background commands in a line of its own. Only what closes a helper reads it; STALLED and LIMIT do not.
 const CODEX_JOBS_RE = /^\s*\d+ background terminals? running\b/mu;
-const jobsShown = (screenText) => agentJobsRunning(screenText) || CODEX_JOBS_RE.test(screenText);
+const agyBox = (lines) => lines.findLastIndex((line, i) => /^\s*>/u.test(line) && /^─+$/u.test(lines[i - 1] ?? ""));
+// Gemini counts its own in the last row, "· 1 task(s) · /tasks", which ends where the rule over its box ends; a printed one does not.
+function agyJobs(screenText) {
+  const lines = screenText.trimEnd().split("\n");
+  return lines[agyBox(lines) - 1]?.length === lines.at(-1).length && /· [1-9]\d* (?:task|subagent)(?:\(s\)|s)?(?: ·|$)/iu.test(lines.at(-1));
+}
+const jobsShown = (screenText, engine) => agentJobsRunning(screenText) || CODEX_JOBS_RE.test(screenText) || (engine === "agy" && agyJobs(screenText));
 const INPUT_ECHO_LIMIT = 4_096;
 const BOT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 // Exited panes stay readable until this many terminals are open.
@@ -277,7 +294,7 @@ const CLAUDE_MODEL_LIMIT_RE = /^\s*(?:⎿\s+)?You['’]ve (?:hit|reached) your (
 
 // Grok, Gemini and Muse print the limit as a line of its own, in their CLIs' own words; Grok's sits in its "│" box, Muse's wraps onto its reset.
 const GROK_LIMIT_RE = /^\s*(?:│\s*)?(?:You hit your (?:weekly|free usage) limit\.|You['’]ve reached your free Grok Build usage limit for now\. .*|You['’]ve hit the credit limit for your plan\.)$/u;
-const AGY_LIMIT_RE = /^\s*(?:You['’]ve reached your quota limit\.(?: Resets (.+)\.)?|You have exhausted your quota on this model\.|(?:5-hour (?:third-party )?)?[Uu]sage limit reached)$/u;
+const AGY_LIMIT_RE = /^\s*(?:You['’]ve reached your quota limit\.(?: Resets (.+)\.)?|You have exhausted your quota on this model\.|(?:5-hour (?:third-party )?)?[Uu]sage limit reached)$/iu;
 const MUSE_LIMIT_RE = /^\s*subscription_quota_exceeded$|^\s*♦ Usage limit reached · \/upgrade \(.*\) for increased limits, or wait\s*for usage to reset at (.+)$/u;
 const LIMIT_READERS = { claude: CLAUDE_LIMIT_RE, codex: CODEX_LIMIT_RE, grok: GROK_LIMIT_RE, agy: AGY_LIMIT_RE, muse: MUSE_LIMIT_RE };
 const LIMIT_ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok", agy: "Gemini", muse: "Muse" };
@@ -296,6 +313,14 @@ const PLAN_START = {
   agy: /^\s*(?:PERMISSION_DENIED \(code 403\): (?:This model|Model |Permission )|Permission 'aiplatform\.endpoints\.predict')/u,
   muse: /^\s*(?:(?:♦\s*|run ended with Failed: )(?:This model|Model )|model_not_found$)/u,
 };
+// Gemini's own messages start at the left edge, what its model writes is indented.
+const AGY_STOPPED_RE = /^(?![●○▸…─])\S|^\s*(?:⚠|error:)|↑\/↓|[?？]["'”’)\]*_`]*(?:\s|$)/iu;
+function agyWaits(screenText) {
+  const lines = screenText.trimEnd().split("\n");
+  const box = agyBox(lines);
+  const said = lines.slice(lines.findLastIndex((line, i) => i < box && /^[●○▸…]/u.test(line)) + 1, Math.max(0, box - 1));
+  return box < 1 || !/^\s*\? for shortcuts\b/iu.test(lines.at(-1)) || said.some((line) => [AGY_STOPPED_RE, AGY_LIMIT_RE, PLAN_START.agy].some((re) => re.test(line))) ? false : agyJobs(screenText);
+}
 function planModelLine(text, engine) {
   if (!PLAN_START[engine]?.test(text)) return false;
   const line = text.replace(/\s+/g, "");
@@ -477,14 +502,11 @@ function claudeOnboardingScreen(screenText) {
 function folderTrustKeys(screenText, engine) {
   const lines = screenText.split("\n").map((line) => line.trim()).filter(Boolean);
   if (engine === "agy") {
-    const footer = lines.findLastIndex((line) => line === "↑/↓ Navigate · enter Confirm");
+    const footer = lines.findLastIndex((line) => sameWords(line, "↑/↓ Navigate · enter Confirm"));
     if (footer < 5 || !lines.slice(footer + 1).every(engineStatusLine)) return null;
-    const title = lines.lastIndexOf("Accessing workspace:", footer - 5);
-    const [question, permission, yes, no] = lines.slice(footer - 4, footer);
-    if (title < 0 || question !== "Do you trust the contents of this project?"
-      || permission !== "Antigravity CLI requires permission to read, edit, and execute files here."
-      || yes !== "> Yes, I trust this folder" || no !== "No, exit") return null;
-    return "\r";
+    const menu = ["Do you trust the contents of this project?", "Antigravity CLI requires permission to read, edit, and execute files here.", "> Yes, I trust this folder", "No, exit"];
+    const titled = lines.slice(0, footer - 4).some((line) => sameWords(line, "Accessing workspace:"));
+    return titled && menu.every((text, i) => sameWords(lines[footer - 4 + i], text)) ? "\r" : null;
   }
   if (engine !== "claude") return null;
   const text = lines.join(" ");
@@ -895,6 +917,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   };
   const snapshot = (session) => {
     const screen = session.screen.snapshot();
+    Object.assign(screen, session.output.sizes(session.truncated && screen.alternate ? "\x1b[?1049h".length : 0));
     const output = session.output.read();
     const result = {
       id: session.id,
@@ -923,7 +946,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const record = session.workerSession?.activity;
     if (record?.recorded && activity === record.value) summary.workerRecorded = true;
     if (session.remote) summary.host = session.remote.host;
-    if (livePane(session) && session.doneReported && !session.personTyped && !session.script && session.rows >= FINISHED_ROWS && !looksAt(session) && !AGENT_BUSY_RE.test(session.screen.text()) && !jobsShown(session.screen.text()) && activity?.state !== "waiting" && !atQuestion(session)) summary.finished = true;
+    if (livePane(session) && session.doneReported && !session.personTyped && !session.script && session.rows >= FINISHED_ROWS && !looksAt(session) && !AGENT_BUSY_RE.test(session.screen.text()) && !jobsShown(session.screen.text(), session.engine) && activity?.state !== "waiting" && !atQuestion(session)) summary.finished = true;
     return summary;
   };
   const windows = platform === "win32";
@@ -1208,7 +1231,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const limitKey = limit ? limitNoticeKey(limit, session.stallArmedAt) : null;
       if (session.stallDirty) {
         session.stallDirty = false;
-        const signature = limitKey ?? stallSignature(text);
+        const signature = limitKey ?? stallSignature(session.engine === "agy" ? text.replace(/(?<=\d[hm])(?=\d)/gu, " ") : text);
         if (signature !== session.stallText && !session.idleCompacting) {
           session.stallText = signature;
           session.stallReceipt = null;
@@ -1234,8 +1257,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       }
       if (!waiting && !limit && nudgeApiBlip(session, text, at, AGENT_BUSY_RE.test(text), (data) => typeIntoPane(session, data))) continue;
       const capacity = !waiting && session.engine === "codex" && codexCapacity(session.screen.snapshot({ maxScrollbackChars: 0 }));
-      const held = !limit && (!session.agentSeen || session.engine === "claude" && agentJobsRunning(text, true));
-      const threshold = capacity ? CODEX_CAPACITY_WAIT_MS : !held ? stallMs : session.agentSeen && !AGENTS_RUNNING_RE.test(text) ? WAIT_HOLD_MS : JOBS_HOLD_MS;
+      const own = session.engine === "agy" ? agyWaits(text) : session.engine === "claude" && agentJobsRunning(text, true);
+      const threshold = capacity ? CODEX_CAPACITY_WAIT_MS : limit || session.agentSeen && !own ? stallMs : session.agentSeen && session.engine === "agy" ? AGY_HOLD_MS : session.agentSeen && !AGENTS_RUNNING_RE.test(text) ? WAIT_HOLD_MS : JOBS_HOLD_MS;
       if (session.stallFired && (limit || capacity || AGENT_BUSY_RE.test(text) || session.stallPosts > STALL_REPEATS || at <= session.stallRepeatAt)) continue;
       if (at - session.stallChangedAt < threshold || at < session.stallRetryAt) continue;
       // Typed input can sit in the PTY before the screen echoes it
@@ -1303,7 +1326,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   const finishedScreen = (session) => {
     if (disposed || looksAt(session) || !session.done || session.remote || session.adopting || !livePane(session) || session.permissions?.pending.length) return null;
     const text = session.screen.text();
-    if (AGENT_BUSY_RE.test(text) || jobsShown(text) || text.split("\n").some((line) => PANE_MENU_RE.test(line))) return null;
+    if (AGENT_BUSY_RE.test(text) || jobsShown(text, session.engine) || text.split("\n").some((line) => PANE_MENU_RE.test(line))) return null;
     return workerActivity(session)?.state === "ended" ? stallSignature(text) : null;
   };
   const nothingRunning = async (session) => {
@@ -1670,6 +1693,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           if (startup) startup.active = false;
           session.claudeTrustAnswered = true;
         }
+        // The folder question comes before the first box and the first step; later it is a quote.
+        if (engine === "agy" && (agyBox(screenText.split("\n")) > 0 || /^[●○▸…]/mu.test(screenText))) session.claudeTrustAnswered = true;
         const onboarding = startup?.active ? claudeOnboardingScreen(screenText) : null;
         const trustKeys = session.claudeTrust && !session.claudeTrustAnswered ? folderTrustKeys(screenText, engine) : null;
         if (onboarding || trustKeys) session.claudeStartupScreen = screenText;
@@ -1965,6 +1990,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.commandUserInput = false;
     });
     if (botPane) watchNotes();
+    session.output.resize(session.cols, session.rows);
     session.generation = moved?.generation ?? (generations.get(key) ?? 0) + 1;
     if (botPane && workerLaunch) {
       let shared = { state: "working", at: 0 };
@@ -2321,6 +2347,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     session.stood = standing(session);
     const result = session.pty.resize(cols, rows);
     session.screen.resize(cols, rows);
+    session.output.resize(cols, rows);
     session.cols = cols;
     session.rows = rows;
     if (session.viewers.size) fanOut(session, { cols, rows });
@@ -2679,9 +2706,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const live = botSessions(botId);
       const session = sessionId ? resolveBotSession(live, sessionId).session : live.find((candidate) => !candidate.botPane) ?? live[0];
       if (!session) throw new Error(sessionId ? "Unknown terminal" : "No active terminal for this bot");
-      const { generation, output, seq, cols, rows, modes, resetModes, exitCode } = snapshot(session);
+      const { generation, output, seq, cols, rows, sizes, modes, resetModes, exitCode } = snapshot(session);
       if (exitCode === null) session.viewers.add(viewer);
-      return { snapshot: { sessionId: session.id, generation, output, seq, cols, rows, modes, resetModes, exitCode }, stop: () => { session.viewers.delete(viewer); session.viewedAt = now(); } };
+      return { snapshot: { sessionId: session.id, generation, output, seq, cols, rows, sizes, modes, resetModes, exitCode }, stop: () => { session.viewers.delete(viewer); session.viewedAt = now(); } };
     },
     inputBot(botId, input) {
       return writeInput(inputSession(botId, input), input.data);
@@ -3003,8 +3030,14 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       Object.assign(session, { operation: run.operation, generation: (run.generation ?? 1) + 1, adopting: true, respawned: true, exitReported: true, startedAt: pane.start, spawnedAt: run.spawnedAt, label: run.label ?? undefined, resizedAt: Infinity, reportAt: Infinity });
       if (session.workerSession) session.workerSession.run.generation = session.generation;
       if (run.remote) session.remote = run.remote;
+      const setSize = ({ cols, rows }) => {
+        session.screen.resize(cols, rows);
+        session.output.resize(cols, rows);
+      };
+      pty.onSize?.(setSize);
       return replayed.then(() => {
         if (session.retired) return null;
+        setSize(pane);
         const at = now();
         // The listed mark is older than the replay, so it only stands in when the replay had none.
         const mark = pane.mark?.value.startsWith(`${run.id};`) ? pane.mark : null;

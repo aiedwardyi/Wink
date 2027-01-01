@@ -60,8 +60,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  vi.unstubAllGlobals();
   await act(async () => root?.unmount());
+  vi.unstubAllGlobals();
   root = null;
   endCall();
   mock.settingsOpen = false;
@@ -196,4 +196,24 @@ describe("a question answered aloud on a group call", () => {
     await say("Europe");
     expect(sent().at(-1)).toMatchObject({ requestId: "r1", behavior: "answer", message: "Europe" });
   });
+});
+
+it.each(["bot", "group"] as const)("%s call stays quiet when a question scrolls in", async (overlay) => {
+  const speak = vi.spyOn(speaker, "speak").mockResolvedValue(undefined);
+  try {
+    await mount(overlay, false);
+    const page: Pick<Bot, "messages" | "pageHead"> = {
+      pageHead: "tail",
+      messages: [
+        { id: "q", role: "bot", kind: "options", at: 1, card: { title: "Question", subtitle: "Which?", requestId: "r", options: [] } },
+        { id: "tail", role: "user", kind: "text", text: "Next", at: 2 },
+      ],
+    };
+    await act(async () => root!.render(createElement(I18nProvider, null, overlay === "bot"
+      ? createElement(CallOverlay, { bot: { ...bot, ...page } })
+      : createElement(GroupCallOverlay, { group: { ...group, ...page }, members: [] }))));
+    expect(speak).not.toHaveBeenCalled();
+  } finally {
+    speak.mockRestore();
+  }
 });

@@ -128,7 +128,7 @@ function placeQuickPopover(anchor: HTMLElement | null, labs: number): Spot {
   const winW = globalThis.window?.innerWidth ?? 1440;
   const winH = globalThis.window?.innerHeight ?? 900;
   const margin = winW <= 420 ? 8 : 12;
-  const width = Math.min(labs > 5 ? 508 : 416, Math.max(280, winW - margin * 2));
+  const width = Math.min(labs > 5 ? 508 : 416, winW - margin * 2);
   const rect = anchor?.getBoundingClientRect();
   const hasRect = Boolean(rect && (rect.width > 0 || rect.height > 0));
   const top = hasRect && rect ? Math.max(8, Math.round(rect.bottom + 8)) : 56;

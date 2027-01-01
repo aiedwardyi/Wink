@@ -1,6 +1,7 @@
 // Box agent contract tests against a scripted fake of ascii.dev's box HTTP
 // API. The driver polls events + prompt status; the fake advances one poll
 // per GET so we can assert message → tool → message order without sleeping.
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ensureDirs } from "../config.ts";
@@ -75,6 +76,26 @@ describe("BoxAgentDriver turns (fake API)", () => {
     await instance?.dispose();
     restoreFetch?.();
     restoreFetch = undefined;
+  });
+
+  it.each([undefined, "점검을 마쳤어요."])("keeps an alarm's status out of its answer with result %s", async (result) => {
+    restoreFetch = installFakeBox([{ events: [], status: { promptRun: { status: "finished", result } } }]);
+    await create();
+    const text = buildResumeFallback({ text: "점검하고 새 소식이 없으면 조용히 끝내 주세요.", transcript: [{ role: "user", text: "Hello" }] });
+    await instance.adapter.sendTurn({ threadId: "alarm", text, integrations: { computer } });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(recorder.events.flatMap(e => e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : [])).toEqual(result ? [result] : []);
+  });
+
+  it("keeps the recorded English answer to a Korean alarm when the completed run has no result field", async () => {
+    const { reply } = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/codex/generate-text.json", import.meta.url), "utf8"));
+    const turn = reply.events.at(-1).params.turn;
+    restoreFetch = installFakeBox([{ events: turn.items, status: { promptRun: turn } }]);
+    await create();
+    await instance.adapter.sendTurn({ threadId: "alarm", model: "gpt-5.4", text: "점검 결과를 알려 주세요.", integrations: { computer } });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(recorder.events.flatMap(e => e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : []))
+      .toEqual([reply.events[0].params.item.text]);
   });
 
   it("flushes prefix-grown text before a tool, then the tail at settle", async () => {

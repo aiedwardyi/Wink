@@ -71,6 +71,7 @@ vi.mock("@/state/store", async (importOriginal) => {
       return {};
     }),
     useStoreRead: () => () => mockState,
+    useStoreSource: () => ({ get: () => mockState, subscribe: () => () => {} }),
     useStoreSelect: (select: (state: unknown) => unknown) => select(mockState),
     useStore: () => ({
       state: { ...mockState },

@@ -11,7 +11,7 @@ function turnRunsIn(bot: Pick<BotRecord, "busy" | "activeThreadId"> | null | und
   return Boolean(bot?.busy) && bot?.activeThreadId === threadId;
 }
 
-type Held = { botId: string; threadId: string; question?: string; forum: boolean; post: () => void; timer: ReturnType<typeof setTimeout> };
+type Held = { botId: string; threadId: string; question?: string; forum: boolean; at: number; post: (askedAt?: number) => void; timer: ReturnType<typeof setTimeout> };
 
 export class AskHold {
   private held: Held[] = [];
@@ -24,15 +24,16 @@ export class AskHold {
   }
 
   /** Runs `post` now unless the asker's turn in that thread is running. `forum`: a card the Forum held back. */
-  whenSettled(botId: string, threadId: string, post: () => void, question?: string, forum = false): void {
+  whenSettled(botId: string, threadId: string, post: (askedAt?: number) => void, question?: string, forum = false): void {
     if (!this.running(botId, threadId)) return post();
-    const entry: Held = { botId, threadId, question, forum, post, timer: setTimeout(() => this.release((h) => h === entry), this.capMs) };
+    const entry: Held = { botId, threadId, question, forum, at: Date.now(), post, timer: setTimeout(() => this.release((h) => h === entry), this.capMs) };
     entry.timer.unref?.();
     this.held.push(entry);
   }
 
   /** A card is waiting for this thread's turn to end. */
   waiting = (threadId: string) => this.held.some((h) => h.threadId === threadId);
+  latest = (threadId: string, botId?: string) => this.held.findLast((h) => h.threadId === threadId && (!botId || h.botId === botId))?.at;
 
   cancel(botId: string, threadId: string, question: string, forumOnly = false): boolean {
     const due = this.held.filter((h) => h.botId === botId && h.threadId === threadId && h.question === question && (h.forum || !forumOnly));
@@ -62,7 +63,7 @@ export class AskHold {
     this.held = this.held.filter((h) => !due.includes(h));
     for (const h of due) {
       clearTimeout(h.timer);
-      h.post();
+      h.post(h.at);
     }
   }
 }

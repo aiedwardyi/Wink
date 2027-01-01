@@ -17,12 +17,19 @@ function rowText(line) {
   return line.text ??= line.chars.join("").trimEnd();
 }
 
+// The second cell of a wide letter is "". An edit that parts the two leaves a blank in both.
+function part(line, ...cuts) {
+  for (const x of cuts) if (line.chars[x] === "") line.chars[x - 1] = line.chars[x] = " ";
+}
+
 function spliceBlank(line, start, deleteCount, insertCount) {
+  part(line, start, start + deleteCount);
   line.chars.splice(start, deleteCount, ...Array(insertCount).fill(" "));
   line.styles.splice(start, deleteCount, ...Array(insertCount).fill(null));
 }
 
 function truncateRow(line, cols) {
+  part(line, cols);
   line.chars.length = cols;
   line.styles.length = cols;
 }
@@ -246,6 +253,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
 
   function eraseLine(start, end) {
     const current = editRow();
+    part(current, start, end);
     for (let x = clamp(start, 0, width); x < clamp(end, 0, width); x += 1) {
       current.chars[x] = " ";
       current.styles[x] = null;
@@ -302,7 +310,8 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     const widthOfChar = charWidth(char);
     if (widthOfChar === 0) {
       const { chars } = editRow();
-      if (cursorX > 0 && chars[cursorX - 1].length < MAX_CELL_TEXT) chars[cursorX - 1] += char;
+      const x = chars[cursorX - 1] === "" ? cursorX - 2 : cursorX - 1;
+      if (x >= 0 && chars[x].length < MAX_CELL_TEXT) chars[x] += char;
       return;
     }
     if (wrapPending) {
@@ -316,10 +325,11 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     }
     const line = editRow();
     if (insertMode) spliceBlank(line, cursorX, 0, widthOfChar);
+    part(line, cursorX, cursorX + widthOfChar);
     line.chars[cursorX] = char;
     line.styles[cursorX] = pen;
     if (widthOfChar === 2 && cursorX + 1 < width) {
-      line.chars[cursorX + 1] = " ";
+      line.chars[cursorX + 1] = "";
       line.styles[cursorX + 1] = pen;
     }
     if (insertMode) truncateRow(line, width);
@@ -488,6 +498,7 @@ export function createTerminalScreen({ cols = DEFAULT_COLS, rows = DEFAULT_ROWS,
     cachedText = undefined;
     const resizeBuffer = (buffer) => {
       const rows = buffer.rows.slice(0, newHeight).map((line) => {
+        part(line, newWidth);
         const pad = Math.max(0, newWidth - line.chars.length);
         return { chars: [...line.chars.slice(0, newWidth), ...Array(pad).fill(" ")], styles: [...line.styles.slice(0, newWidth), ...Array(pad).fill(null)] };
       });

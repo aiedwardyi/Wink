@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { useStore } from "@/state/store";
@@ -259,6 +260,25 @@ describe("Phone navigation", () => {
     } finally {
       await view.unmount();
       forgetJoinedRoom("r9");
+    }
+  });
+
+  it.each(["scrim", "current chat"])("closes the opening list from the %s without leaving a Back entry", async (where) => {
+    const view = await mountPhone("b1");
+    const menu = view.host.querySelector<HTMLButtonElement>("[data-phone-menu]")!;
+    try {
+      await act(async () => {
+        flushSync(() => menu.click());
+        expect(menu.getAttribute("aria-expanded")).toBe("true");
+        expect(view.entries).toEqual([{ orbitBack: "drawer", depth: 1 }]);
+        if (where === "scrim") view.host.querySelector("[data-phone-drawer-scrim]")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        else view.host.querySelector<HTMLElement>('[data-sidebar-row-id="b1"] [role=button]')!.click();
+      });
+      expect(menu.getAttribute("aria-expanded")).toBe("false");
+      expect(view.entries).toEqual([]);
+      expect(store.state!.workspaceOpen).toBe(false);
+    } finally {
+      await view.unmount();
     }
   });
 

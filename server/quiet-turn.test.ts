@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AskHold, ASK_HOLD_CAP_MS } from "./ask-hold.ts";
+import { postAskUser } from "./ask-user.ts";
 import type { RuntimeEvent } from "./contracts.ts";
+import { createQuietEnd } from "./quiet-end.ts";
 import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
 import { stoppedReplies } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
@@ -96,6 +99,119 @@ describe("quiet turns", () => {
     text("Already answered: `no_reply_needed` was called.");
     publish({ type: "turn.completed", ok: true });
     expect(chat).toEqual([]);
+  });
+
+  it.each([
+    ["ends the user's own turn with its question card up", ["ask_user", "no_reply_needed"], 1],
+    ["ends with a question queued for the end of the turn", ["ask_user held", "no_reply_needed"], 1],
+    ["waits after a queued question was closed", ["ask_user held", "ask_user close", "no_reply_needed"], 0],
+    ["waits when closing an old card after new words", ["ask_user", "typed", "ask_user close", "no_reply_needed"], 0],
+    ["waits for a reply with no card", ["no_reply_needed"], 0],
+    ["waits for a reply when the card failed", ["ask_user failed", "no_reply_needed"], 0],
+    ["waits for a reply to words typed after the card", ["ask_user", "typed", "no_reply_needed"], 0],
+    ["leaves the end to an AI that never calls it", ["ask_user", "said"], 0],
+  ])("no_reply_needed %s", (_what, steps, ends) => {
+    const endTurn = vi.fn(async () => {});
+    const hold = new AskHold(() => true);
+    const quietEnd = createQuietEnd((id) => store.messagesFor(id), () => ({ endTurn }), (id) => hold.latest(id));
+    const hides = createQuietTurns((id) => store.messagesFor(id));
+    const send = (patch: Record<string, unknown>) => {
+      const event = { provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId, turnId: "t1", ...patch } as RuntimeEvent;
+      quietEnd(event);
+      return hides(event);
+    };
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Pitch: our coffee" });
+    vi.advanceTimersByTime(1);
+    send({ type: "turn.started" });
+    for (const step of steps) {
+      vi.advanceTimersByTime(1);
+      const [name, action] = step.split(" ");
+      if (step === "typed") store.appendMessage(threadId, { role: "user", kind: "text", text: "Wait, tea too" });
+      else if (step === "said") expect(send({ type: "item.completed", itemType: "assistant_text", itemId: "said", text: "One question first." })).toBe(false);
+      else {
+        send({ type: "item.started", itemType: "tool", itemId: name, title: `mcp__agents__${name}` });
+        const post = () => store.appendMessage(threadId, { role: "bot", kind: "options", card: { title: "Question", subtitle: "Where?", options: [], askUser: true } });
+        if (step === "ask_user") post();
+        if (action === "held") hold.whenSettled("bot", threadId, post, "Where?");
+        if (action === "close") hold.cancel("bot", threadId, "Where?");
+        send({ type: "item.completed", itemType: "tool", itemId: name, title: `mcp__agents__${name}`, ok: action !== "failed" });
+      }
+    }
+    hold.flush();
+    expect(endTurn).toHaveBeenCalledTimes(ends);
+  });
+
+  it.each(["close", "closed", "failure", "later message", "no card"])("preserves a typed turn without a new question (%s)", (scenario) => {
+    const bot = store.createBot({}, { seedMessages: false });
+    const endTurn = vi.fn(async () => {});
+    const observe = createQuietEnd((id) => store.messagesFor(id), () => ({ endTurn }));
+    const emit = (patch: Record<string, unknown>) => {
+      vi.advanceTimersByTime(1);
+      observe({ provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: bot.threadId, turnId: "t1", ...patch } as RuntimeEvent);
+    };
+    const call = (name: string, ok = true) => {
+      emit({ type: "item.started", itemType: "tool", itemId: name, title: `mcp__agents__${name}` });
+      emit({ type: "item.completed", itemType: "tool", itemId: name, ok });
+    };
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Friday. What time does the train leave?" });
+    emit({ type: "turn.started" });
+    if (scenario !== "no card") {
+      const closed = scenario === "closed";
+      const result = postAskUser({
+        bot: () => bot, conversation: () => ({}), activePath: store.activePath.bind(store),
+        patchMessage: store.patchMessage.bind(store), appendMessage: store.appendMessage.bind(store),
+        cancelHeld: () => closed, alertThread: () => bot.threadId, notifyQuestion: vi.fn(), whenSettled: vi.fn(),
+      }, { fromBotId: bot.id, fromThreadId: bot.threadId, question: "Which day?", close: true, choices: [] });
+      expect(result).toEqual({ status: 200, body: { closed } });
+      call("ask_user", scenario !== "failure");
+    }
+    if (scenario === "later message") store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "From Busan.", steered: true });
+    call("no_reply_needed");
+    expect(store.messagesFor(bot.threadId).some((m) => m.card)).toBe(false);
+    store.flushSaves();
+    expect(endTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(["posted", "held", "after", "own", "own held", "released", "cancelled"])("only the asking member can go quiet (%s)", (order) => {
+    const [ada, bea] = ["Ada", "Bea"].map((name) => store.createBot({ name }, { seedMessages: false }));
+    threadId = store.createGroup("Trip", [ada!.id, bea!.id]).threadId;
+    const hold = new AskHold(() => true);
+    const endTurn = vi.fn(async () => {});
+    const observe = createQuietEnd(() => store.messagesFor(threadId), () => ({ endTurn }), (_, id) => hold.latest(threadId, id), () => ada!.id);
+    const emit = (patch: Record<string, unknown>) => {
+      vi.advanceTimersByTime(1);
+      observe({ provider: "claude", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: "slot", turnId: "t1", ...patch } as RuntimeEvent);
+    };
+    const ask = (fromBotId: string, question: string, held = false, close = false) => postAskUser({
+      bot: (id) => store.bot(id), conversation: (id, t) => store.conversationForBot(id, t),
+      activePath: store.activePath.bind(store), appendMessage: store.appendMessage.bind(store), patchMessage: store.patchMessage.bind(store),
+      cancelHeld: hold.cancel.bind(hold), whenSettled: held ? hold.whenSettled.bind(hold) : (_, __, post) => post(),
+      alertThread: (_, t) => t, notifyQuestion: vi.fn(),
+    }, { fromBotId, fromThreadId: threadId, question, choices: ["Yes", "No"], close, answer: close ? "Friday" : undefined });
+    const call = (name: string, run?: () => void) => {
+      emit({ type: "item.started", itemType: "tool", itemId: name, title: name });
+      run?.();
+      emit({ type: "item.completed", itemType: "tool", itemId: name, ok: true });
+    };
+    ask(ada!.id, "Which date?");
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "Friday. Ada, what time is the last train? Bea, arrange drinks." });
+    emit({ type: "turn.started" });
+    if (order === "posted" || order === "held") ask(bea!.id, "Tea?", order === "held");
+    if (order.startsWith("own") || order === "released" || order === "cancelled") call("ask_user", () => ask(ada!.id, "Train?", order !== "own"));
+    if (order === "released" || order === "cancelled") {
+      store.appendMessage(threadId, { role: "user", kind: "text", text: "Also tell me the price." });
+      vi.advanceTimersByTime(ASK_HOLD_CAP_MS + 1);
+      hold.flush();
+    }
+    if (order === "cancelled") {
+      call("ask_user", () => ask(ada!.id, "Bus?", true));
+      call("ask_user", () => expect(hold.cancel(ada!.id, threadId, "Bus?")).toBe(true));
+    }
+    call("ask_user", () => expect(ask(ada!.id, "Which date?", false, true).body).toEqual({ closed: true }));
+    if (order === "after") ask(bea!.id, "Tea?");
+    call("no_reply_needed");
+    hold.flush();
+    expect(endTurn).toHaveBeenCalledTimes(order.startsWith("own") ? 1 : 0);
   });
 
   it("keeps the text when the user wrote during the turn", () => {

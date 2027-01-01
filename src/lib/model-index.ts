@@ -1,6 +1,7 @@
 import type { InstanceInfo } from "@/state/store";
 import { MODEL_INDEX_ENTRIES, type ModelIndexEntry, type ModelIndexKey, type ModelPrice, type ModelRates } from "../../shared/model-index-data.ts";
 import { GLIMMER_NAME } from "../../shared/local-models.ts";
+import { isGrok5 } from "../../shared/model-effort.ts";
 import { isHandPickedEngineKind } from "../../shared/model-selection.ts";
 import { PICKER_MODEL_IDS, pickerModels, pickerRows } from "./cross-model-picker";
 
@@ -64,8 +65,10 @@ export function priceOn(price: ModelPrice, today: string): ModelPrice {
   return { ...rest, input, cachedInput, output };
 }
 
+export const indexId = (model: string) => isGrok5(model) ? "grok-5" : model.replace(/^(gemini-.+)-(xhigh|high|medium|low)$/, "$1");
+
 export function pickerPrice(model: string, today = modelIndexToday()): string | undefined {
-  const id = model.replace(/^(gemini-.+)-(xhigh|high|medium|low)$/, "$1");
+  const id = indexId(model);
   const price = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "cost" && entry.model === id)?.price;
   return price ? formatPrice(priceOn(price, today)) : undefined;
 }
@@ -94,7 +97,7 @@ export function winkCatalog(instances: InstanceInfo[]): CatalogModel[] {
     const option = cell.options[0];
     // Contributor shares its base model's scores; only its price differs.
     if (!option || option.id.endsWith("-contributor")) return [];
-    const model = instance.driverKind === "antigravityAgent" ? option.id.replace(/-(xhigh|high|medium|low)$/, "") : option.id;
+    const model = indexId(option.id);
     if (seen.has(model)) return [];
     seen.add(model);
     return [{ provider: DRIVER_PROVIDER[instance.driverKind] ?? "other", model, label: cell.label }];

@@ -75,6 +75,7 @@ interface BotPatchQueueEntry<Row, Patch> {
   /** In the order the person made them; a bot's edits that follow one another wait as one. */
   pending: Array<LaneStep<Patch>>;
   inFlight: Partial<Patch>;
+  confirmedDescription?: boolean;
   /** The lines on their way. */
   lines: Set<LaneStep<Patch>>;
   timer: ReturnType<typeof setTimeout> | null;
@@ -111,7 +112,7 @@ export interface BotPatchQueue<Row = BotAnnouncement, Patch = BotUpdatePatch> {
   dropCorrections: (botId?: string, messageId?: string) => void;
   /** The line joined a running turn or Stop was confirmed. Later work can leave before the receipt. */
   release: (botId: string, line: string) => void;
-  overlayFor: (botId: string) => Partial<Patch>;
+  overlayFor: (botId: string, row?: Pick<QueuedEdit, "description">) => Partial<Patch>;
   /** What is on its way now; aborting it with an Error fails a save like any other and lets what waits behind a line go. */
   requests: () => AbortController[];
   cancel: (botId: string) => void;
@@ -161,6 +162,11 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
 
   const laterEdits = (entry: Entry): Partial<Patch> => stateOverlay(Object.assign({}, ...entry.pending.map(({ patch, place }) => place?.doneElsewhere?.() ? undefined : patch)));
   const openEdits = (entry: Entry): Partial<Patch> => ({ ...stateOverlay(entry.inFlight), ...laterEdits(entry) });
+  const unconfirmed = (entry: Entry) => {
+    const edit = stateOverlay(entry.inFlight);
+    if (entry.confirmedDescription) delete edit.description;
+    return edit;
+  };
 
   const settleIfIdle = (entry: Entry) => {
     if (entry.running || entry.lines.size || entry.timer !== null || entry.pending.length) return;
@@ -212,7 +218,8 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
       if (disposed || entry.cancelled) return;
       if (bot) {
         entry.fallback = bot;
-        options.onAuthoritative(editedFields(bot, stateOverlay(patch)), laterEdits(entry));
+        const remaining = unconfirmed(entry);
+        if (!entry.confirmedDescription || Object.keys(remaining).length) options.onAuthoritative(editedFields(bot, remaining), laterEdits(entry));
       }
       setDescriptionSaveStatus(entry.botId, patch, "saved", laterEdits(entry));
     } catch (caught) {
@@ -247,6 +254,7 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
       if (entry.controller) sending.delete(entry.controller);
       entry.controller = null;
       entry.inFlight = {};
+      entry.confirmedDescription = false;
       for (const onEnd of ended) onEnd();
     }
   };
@@ -361,9 +369,11 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
       for (const step of entries.get(botId)?.lines ?? []) if (step.line === line) step.release?.();
     },
 
-    overlayFor(botId) {
+    overlayFor(botId, row) {
       const entry = entries.get(botId);
-      return entry ? openEdits(entry) : {};
+      if (!entry) return {};
+      if (row?.description !== undefined && row.description === entry.inFlight.description) entry.confirmedDescription = true;
+      return { ...unconfirmed(entry), ...laterEdits(entry) };
     },
 
     requests: () => [...sending],

@@ -70,17 +70,18 @@ const go = (from: Element | null, to: Element) => act(async () => {
   to.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", pointerId: 1, relatedTarget: from }));
 });
 
+const data = { effectAllowed: "all", dropEffect: "none", types: [] as string[], setData() {}, getData: () => "", setDragImage() {} };
+const drag = (type: string, target: Element, relatedTarget: Element | null = null) => act(async () => {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperties(event, { dataTransfer: { value: data }, relatedTarget: { value: relatedTarget } });
+  target.dispatchEvent(event);
+});
+
 it("offers Unassigned as soon as a bot is picked up, so the last bot of a section can be dragged out of it", async () => {
   const { host, saved } = await mount();
   const row = host.querySelector<HTMLElement>('[data-sidebar-row-id="b2"]')!;
   expect(host.querySelector('[data-sidebar-section-id="unassigned"]')).toBeNull();
   await go(null, row);
-  const data = { effectAllowed: "all", dropEffect: "none", types: [] as string[], setData() {}, getData: () => "", setDragImage() {} };
-  const drag = (type: string, target: Element) => act(async () => {
-    const event = new Event(type, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "dataTransfer", { value: data });
-    target.dispatchEvent(event);
-  });
   await drag("dragstart", row);
   // the way down from the last row of the last section meets no other row
   await drag("dragover", row);
@@ -91,4 +92,45 @@ it("offers Unassigned as soon as a bot is picked up, so the last bot of a sectio
   await drag("drop", place!);
   await drag("dragend", row);
   await vi.waitFor(() => expect(saved.mock.calls.some(([path, init]) => String(path).endsWith("/b2") && init?.method === "PATCH" && JSON.parse(String(init.body)).section === "")).toBe(true));
+});
+
+it("draws the line where a dropped chat lands, and none where a drop is not taken", async () => {
+  const { host, chat, dispatch } = await mount();
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(0), pinned: true } }));
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(1), section: "Field" } }));
+  const row = (id: string) => host.querySelector<HTMLElement>(`[data-sidebar-row-id="${id}"]`)!;
+  const field = host.querySelector<HTMLElement>('[data-sidebar-section-id="section:Field"]')!;
+  const line = () => host.querySelector("[data-sidebar-bot-drop-marker]");
+  await drag("dragstart", row("b2"));
+  for (const refused of [row("b0"), host.querySelector("[data-sidebar-list]")!]) {
+    await drag("dragover", field.querySelector("[data-section]")!);
+    expect(row("b1").compareDocumentPosition(line()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await drag("dragover", refused);
+    expect(line()).toBeNull();
+  }
+  await drag("dragover", field.querySelector("[data-section]")!);
+  await drag("dragleave", field, chat);
+  expect(line()).toBeNull();
+  await drag("dragover", field.querySelector("[data-section]")!);
+  await drag("drop", field.querySelector("[data-section]")!);
+  expect([...field.querySelectorAll<HTMLElement>("[data-sidebar-row]")].map((each) => each.dataset.sidebarRowId)).toEqual(["b1", "b2"]);
+});
+
+it("leaves no empty space under a folded last section once a drag ends over the chat", async () => {
+  const { host, dispatch } = await mount();
+  await act(async () => dispatch({ type: "botPatched", bot: { ...bot(2), section: "Zoo" } }));
+  const list = host.querySelector<HTMLElement>("[data-sidebar-list]")!;
+  Object.defineProperty(list, "clientHeight", { value: 500 });
+  const height = () => (list.firstElementChild as HTMLElement).style.minHeight;
+  const heading = host.querySelector<HTMLElement>('[data-section="Zoo"] button')!;
+  const row = (id: string) => host.querySelector<HTMLElement>(`[data-sidebar-row-id="${id}"]`)!;
+  await go(null, heading);
+  await act(async () => heading.click());
+  expect(height()).toBe("500px");
+  await go(heading, row("b0"));
+  await drag("dragstart", row("b0"));
+  await act(async () => row("b0").dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "mouse", pointerId: 1 })));
+  await drag("dragover", row("b1"));
+  await drag("dragend", row("b0"));
+  expect(height()).toBe("");
 });

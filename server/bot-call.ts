@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 
 import { ringAsk } from "../shared/ring-ask.ts";
+import { en, ko } from "../src/lib/i18n-catalog.ts";
 import { buildNotification, type NotifyBot } from "./notify.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { TaskResumePacket } from "./task-state.ts";
@@ -37,17 +38,20 @@ export type BotCallDeps = {
 const calls = (blocker: Blocker) => blocker.kind === "login" || blocker.kind === "engine";
 const keyOf = (blocker: Blocker) => `${blocker.kind}\n${blocker.note}`;
 
-/** `ring` 1..CALL_RINGS is the call; past that it is the plain alert left behind on the same tag. */
-function botCallPayload(bot: NotifyBot, threadId: string, note: string, call: { id: string; ring: number }, at = Date.now()): PushPayload | null {
+function botCallPayload(bot: NotifyBot, threadId: string, note: string, call: { id: string; state: "ring" | "missed" | "plain" }): PushPayload | null {
   const alert = buildNotification("question", bot, threadId, note);
   if (!alert) return null;
-  const base = pushPayload({ title: alert.title, message: alert.body, icon: alert.icon }, { botId: bot.id, threadId }, undefined, at);
+  const base = pushPayload({ title: alert.title, message: alert.body, icon: alert.icon }, { botId: bot.id, threadId });
   const tag = `wink-call:${bot.id}`;
-  if (call.ring > CALL_RINGS) return { ...base, title: `${bot.name} needs you`, tag };
+  const key = call.state === "ring" ? "notify.call" : "notify.needsYou";
+  base.title = en[key].replace("{name}", () => bot.name);
+  base.titleKo = ko[key].replace("{name}", () => bot.name);
+  if (call.state === "missed") base.bodyKo = ringAsk(note, "ko");
+  if (call.state !== "ring") return { ...base, tag };
   const url = new URL(base.url, "http://wink");
   url.searchParams.set("call", base.body);
   url.searchParams.set("ring", call.id);
-  return { ...base, title: `${bot.name} is calling`, tag, url: `${url.pathname}${url.search}`, call: call.id, askKo: ringAsk(note, "ko") };
+  return { ...base, tag, url: `${url.pathname}${url.search}`, call: call.id, askKo: ringAsk(note, "ko"), actionsKo: [ko["notify.answer"], ko["connector.notNow"]] };
 }
 
 export function createBotCalls(deps: BotCallDeps) {
@@ -77,7 +81,8 @@ export function createBotCalls(deps: BotCallDeps) {
     if (n > 1 && !deps.current(threadId).some((held) => keyOf(held) === key)) return forget(threadId, key);
     const calling = rings && n <= CALL_RINGS;
     const line = ringing.line ??= ringAsk(redactSecretsInText(blocker.note), "en", blocker.kind);
-    const payload = botCallPayload(bot, threadId, calling || ringing.pending ? line : blocker.note, { id: ringing.id, ring: rings ? n : CALL_RINGS + 1 });
+    const state = calling ? "ring" : ringing.pending ? "missed" : "plain";
+    const payload = botCallPayload(bot, threadId, state === "plain" ? blocker.note : line, { id: ringing.id, state });
     if (!payload) return stop(ringing);
     if (calling) {
       finish(ringing);

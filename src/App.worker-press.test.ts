@@ -13,6 +13,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   options = {};
   cols = 80;
   rows = 24;
+  buffer = { active: { viewportY: 0, baseY: 0 } };
   loadAddon() {}
   open() {}
   focus() {}
@@ -23,6 +24,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   onData() { return { dispose() {} }; }
   onBinary() { return { dispose() {} }; }
   attachCustomKeyEventHandler() {}
+  getSelectionPosition() {}
 } }));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Sizing needs a browser.
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));

@@ -526,6 +526,18 @@ describe("Quick picker style", () => {
     }
   });
 
+  it("keeps the card inside 390 px at 150 percent", async () => {
+    setTestViewport(260, 563);
+    try {
+      await mountPicker(atHigh, [claude, codex]);
+      await act(async () => triggerBtn().click());
+      const { width, right } = document.querySelector<HTMLElement>("[data-quick-model-picker]")!.style;
+      expect(parseFloat(width) + parseFloat(right)).toBeLessThanOrEqual(260);
+    } finally {
+      setTestViewport(1024, 768);
+    }
+  });
+
   it("keeps six names whole by moving a lock out of their line", async () => {
     const labs = [["grok", "grokAgent"], ["antigravity", "antigravityAgent"], ["muse", "museAgent"], ["glimmer", "glimmerAgent"]]
       .map(([id, kind]) => ({ ...makeInstance(id!, kind!, [{ id: id!, label: id! }]), snapshot: { state: "unavailable" as const } }));

@@ -12,6 +12,8 @@ main[data-scene] .\@container\/chathead button.text-ink {
   text-shadow: 0 0 2px var(--scene-veil), 0 0 4px var(--scene-veil), 0 0 10px var(--scene-veil);
 }
 main[data-scene] .thinking-sheen { text-shadow: none; }
+/* A halo thins out between the letters, so a name in a group gets a solid face. */
+main[data-scene] [data-room-speaker] { border-radius: 3px; background-color: var(--scene-veil); box-shadow: 0 0 3px 2px var(--scene-veil); }
 /* The model chip is see-through; over a scene it needs a solid face. */
 main[data-scene] .\@container\/chathead button:has([data-model-label]) { background-color: var(--color-raised); }
 /* The phone menu button floats beside main, so it finds the scene by what follows it, except over the Forum, where the chat is still there but hidden. No box: its lines carry a soft shadow to read over the scene. */

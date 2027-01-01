@@ -20,9 +20,11 @@ import { byteRange } from "./byte-range.ts";
 import { steadyNow } from "../shared/steady-time.ts";
 import { afterDoctype, PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
 import { openSite, sitePage } from "./page-site.ts";
+import { asksStream, fileMark, streamFile } from "./file-watch.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 import { roomTaskThreads } from "./rooms/joined.ts";
 import { secretName } from "./secret-files.ts";
+import { waitingSends } from "./steer-queue.ts";
 
 const MEDIA = {
   png: "image/png",
@@ -724,6 +726,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     // Named only when that PC would take another bot's file for it, so one file keeps one tab.
     const same = far.filter(({ writer }) => writer === hit?.writer);
     const line = same[0]?.by === hit?.by ? undefined : same.find(({ by }) => by === hit?.by)?.id;
+    if (!hit) res.setHeader("x-file-gone", "1");
     sendJson(res, 404, { error: "not found", deviceId: hit?.writer, row: line });
     return;
   }
@@ -775,10 +778,15 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
       return;
     }
     size = stat.size;
-    res.setHeader("x-file-mark", `${Math.round(stat.mtimeMs)}-${size}`);
+    res.setHeader("x-file-mark", fileMark(stat));
+    if (waitingSends()[options.threadId]) res.setHeader("x-sends-next", "1");
   } catch {
     sendJson(res, 404, { error: "not found" });
     return;
+  }
+  if (!scoped && asksStream(req.headers.accept)) {
+    const root = roots.find((each) => insideRoot(real, [each]));
+    return streamFile(res, real, root ? realpathSync.native(root) : dirname(real));
   }
   if (html && !scoped) {
     res.writeHead(302, { location: `${prefix}${encodeURIComponent(asked)}/${peer?.grant ?? grant(options.threadId, asked, options.who.from === "phone" ? options.who.id : PC_HOLDER)}/${pageBase(real).at.split("/").map(encodeURIComponent).join("/")}`, "cache-control": "private, no-store" });

@@ -13,6 +13,7 @@
 // is never a security contract). session/load REPLAYS history as ordinary
 // session/update notifications, so updates are double-gated: nothing emits
 // before the prompt is sent, and `_meta.isReplay` updates are dropped.
+import { createHash } from "node:crypto";
 import os, { homedir } from "node:os";
 import { z } from "zod";
 import { acpConnection } from "./connection.ts";
@@ -182,6 +183,9 @@ export interface AcpSupport {
     environment: Record<string, string | undefined>,
     config: AcpConfig,
   ): ModelCatalog | Promise<ModelCatalog>;
+  discoverModels?(env: NodeJS.ProcessEnv, cli: string, catalog: ModelCatalog): Promise<ModelCatalog | undefined>;
+  restoreModels?(local: ModelCatalog, saved: ModelCatalog): ModelCatalog;
+  sessionModels?(catalog: ModelCatalog, state: unknown): ModelCatalog;
   /** Native-protocol log label, e.g. "grok.acp". */
   nativeSource: string;
   /** Whether models behind this ACP harness can consume a referenced image.
@@ -279,6 +283,7 @@ export interface AcpSupport {
      * the wire (grok's reasoning effort); drivers tolerate a missing or
      * foreign shape themselves — core never interprets it. */
     sessionResult?: unknown;
+    modelState?: unknown;
   }): Promise<void>;
   /** One-shot text for summaries, outside any ACP session. */
   text?(ctx: CliTextContext): CliText;
@@ -406,15 +411,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       };
       let admitted = !input.account;
       let accountBlocked = false;
-      let models = support.models;
+      let models: ModelCatalog = support.models;
+      let disposed = false;
+      let catalogChanged: (() => void) | undefined;
+      let discovering: Promise<void> | undefined;
+      let revision = 0;
+      const localModels = () => support.resolveModels?.(childEnv(LOCAL_HOST_KEY_ENVS), config) ?? support.models;
+      const publish = (next: ModelCatalog) => {
+        if (disposed || !next.options.length || JSON.stringify(next) === JSON.stringify(models)) return;
+        models = next;
+        catalogChanged?.();
+      };
       const refreshModels = async () => {
-        if (!support.resolveModels) return;
-        try {
-          const resolved = await support.resolveModels(childEnv(LOCAL_HOST_KEY_ENVS), config);
-          if (resolved.options.length) models = resolved;
-        } catch {
-          // Keep the last usable catalog when an optional discovery source is down.
-        }
+        try { publish(await localModels()); } catch {}
       };
       // Shared by snapshot() and the pre-spawn path: resolves (and
       // remembers) the WSL fallback, so a first turn that never saw a
@@ -449,6 +458,38 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       };
 
       await refreshModels();
+      const discover = support.discoverModels;
+      const modelIdentity = () => {
+        if (!discover) return;
+        const login = support.warmSessionIdentity?.(childEnv());
+        return login ? createHash("sha256").update(JSON.stringify([DRIVER_KIND, instanceId, login])).digest("hex") : null;
+      };
+      let owner = modelIdentity();
+      let local = models;
+      if (owner && input.cachedModels?.key === owner && support.restoreModels) models = support.restoreModels(local, input.cachedModels.models);
+      const refreshLive = (initial?: ModelCatalog) => {
+        if (!discover || disposed || !input.enabled) return Promise.resolve();
+        const account = modelIdentity();
+        if (owner !== account) {
+          owner = account;
+          discovering = undefined;
+          publish(local);
+        }
+        if (discovering) return discovering;
+        const started = ++revision;
+        const pending = (async () => {
+          const next = initial ?? await localModels();
+          if (started !== revision) return;
+          const catalog = await discover(childEnv(), effectiveCli(), next);
+          if (started !== revision || account !== modelIdentity()) return;
+          local = next;
+          publish(catalog ?? support.restoreModels?.(local, models) ?? local);
+        })().catch(() => {}).finally(() => { if (discovering === pending) discovering = undefined; });
+        discovering = pending;
+        return pending;
+      };
+      // Startup and sends await modelsReady. Optional subscription models arrive independently.
+      if (discover && input.enabled) void Promise.resolve(input.deferCatalog).catch(() => {}).then(() => refreshLive(local));
       const text = support.text?.({ version: () => cliVersion ?? (async () => (await ensureCli(childEnv()))?.version), cli: async () => effectiveCli(), env: () => childEnv() });
       const listeners = new Set<RuntimeEventListener>();
       type SteerResult = { taken: boolean; afterReply?: boolean };
@@ -495,7 +536,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const entries = new WeakMap<Lease, WarmEntry>();
       const preparing = new Set<Promise<void>>();
       const borrowedHandshakes = new Set<string>();
-      let disposed = false;
       const alive = (entry: WarmEntry) => entry.connection.healthy
         && entry.connection.child.signalCode == null && !entry.connection.child.stdout.destroyed
         && !entry.connection.child.stdout.readableEnded;
@@ -664,6 +704,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               catch { check(); if (support.authFailure === "fail") throw new SignInRequired(support.loginNote); }
               check();
             } else if (support.authFailure === "fail") throw new SignInRequired(support.loginNote);
+            if (support.sessionModels && entry.init?._meta?.modelState) {
+              const account = modelIdentity();
+              const base = account === owner ? models : local;
+              owner = account;
+              publish(support.sessionModels(base, entry.init._meta.modelState));
+              revision++;
+            }
           }
         }
         if (handshakeOnly || entry.sessionId) return;
@@ -699,7 +746,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
         }
         if (support.configureSession) {
-          await support.configureSession({ request, sessionId: entry.sessionId, config, turn, sessionResult });
+          await support.configureSession({ request, sessionId: entry.sessionId, config, turn, sessionResult, modelState: entry.init?._meta?.modelState });
           check();
           if (!entry.model && turn.model) entry.model = turn.model;
         }
@@ -1603,6 +1650,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const snapshot = async (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
         withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
           const env = childEnv();
+          if (owner !== modelIdentity()) void refreshLive();
           const gated = usesWsl && !await wslProbeAllowed();
           const misses: { err: Error; cli: string }[] = [];
           const probed = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
@@ -1627,7 +1675,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         get models() {
           return models;
         },
-        refreshModels: support.resolveModels ? refreshModels : undefined,
+        get modelCacheKey() { return owner; },
+        onServerChanged: discover ? listener => { catalogChanged = listener; } : undefined,
+        refreshModels: discover ? () => refreshLive() : support.resolveModels ? refreshModels : undefined,
         snapshot,
         loginConfig: () => ({ cli: effectiveCli(), env: childEnv() }),
         ...(input.account ? { account: input.account, invalidateAccount: () => { admitted = false; listeners.clear(); }, accountBusy: () => active.size > 0 } : {}),

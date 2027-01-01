@@ -114,7 +114,12 @@ describe("glasses chat after a failed turn", () => {
   });
 
   it("keeps Working while the turn still runs", async () => {
-    await mount(failed(true, "stream disconnected before completion"), [ready]);
+    const running = failed(true, "stream disconnected before completion");
+    await mount(running, [ready]);
+    // the saved copy cannot know who is at work, only the PC can
+    expect(shown()).toMatchObject({ time: expect.not.stringContaining("Working"), caret: false });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.startsWith("/api/bots?") ? Response.json({ bots: [running], groups: [], cursor: "s:1" }) : new Response("{}", { status: 404 })));
+    await act(async () => FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "s:1" }), lastEventId: "" }));
     expect(shown()).toMatchObject({ time: "Working…", caret: true, you: "and now?" });
   });
 });
@@ -135,6 +140,31 @@ describe("glasses keys", () => {
       expect(field.value).toBe("");
       expect(document.querySelector('[data-glass="send"]')).not.toBeNull();
     }
+  });
+
+  it.each(["deleted", "task changed"])("holds dictated words for the original chat after %s", async (change) => {
+    const first = atlas();
+    const bots = [first, atlas({ id: "other", threadId: "other", name: "Other" })];
+    await mount(first, [ready]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? "GET" });
+      return url.startsWith("/api/bots?") ? Response.json({ bots, groups: [], cursor: "s:1" }) : new Promise<Response>(() => {});
+    }));
+    const frame = (data: object) => act(async () => FakeEventSource.last?.onmessage?.({ data: JSON.stringify(data), lastEventId: "" }));
+    await frame({ kind: "hello", resumed: false, cursor: "s:1" });
+    focus("speak");
+    document.querySelector<HTMLInputElement>('[data-glass="speak"]')!.value = "only for Atlas";
+    await press("Enter");
+    await frame(change === "deleted" ? { kind: "bot.deleted", botId: first.id } : { kind: "bot", bot: { ...first, threadId: "next" } });
+    focus("send");
+    await press("Enter");
+    expect(posts(/\/messages/)).toHaveLength(0);
+    expect(document.querySelector(".glass-back strong")?.textContent).toBe("Atlas");
+    expect(document.querySelector(".glass-dtext")?.textContent).toBe("only for Atlas");
+    await frame({ kind: "bot", bot: first });
+    focus("send");
+    await press("Enter");
+    expect(posts(/\/messages/)).toEqual([{ url: "/api/bots/atlas/messages", method: "POST" }]);
   });
 
   it("two fast Enters on Send send once and stay on the chat", async () => {

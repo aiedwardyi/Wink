@@ -40,8 +40,8 @@ export const pushTestSchema = pushEndpointSchema.extend({ botId: z.string().opti
 export type VapidKeys = z.infer<typeof vapidKeysSchema>;
 export type PushSubscriptionRecord = z.infer<typeof storedSubscriptionSchema>;
 /** `call` marks a ringing call alert by its call id. */
-export type PushPayload = { title: string; body: string; bodyKo?: string; tag: string; url: string; icon: string; chat?: string; group?: true; guest?: true; at?: number; call?: string; askKo?: string };
-export type PushTarget = Pick<Notification, "botId" | "threadId" | "cardId" | "replyAt">;
+export type PushPayload = { title: string; titleKo?: string; body: string; bodyKo?: string; tag: string; url: string; icon: string; chat?: string; group?: true; guest?: true; at?: number; call?: string; askKo?: string; actionsKo?: [string, string] };
+export type PushTarget = Pick<Notification, "botId" | "threadId" | "cardId" | "replyAt" | "titleKo" | "bodyKo">;
 export type WebPushResult = { ok: true } | { ok: false; gone: boolean; error: string };
 
 const fromB64url = (value: string) => Buffer.from(value, "base64url");
@@ -129,11 +129,15 @@ export function pushPayload(ping: PhonePing, target: PushTarget, group?: string,
   const room = target.threadId.startsWith("joined:") ? target.threadId.slice("joined:".length) : null;
   if (room) group = target.threadId;
   const query = room ? new URLSearchParams({ room }) : new URLSearchParams({ bot: target.botId, thread: target.threadId });
+  const titleKo = ping.titleKo ?? target.titleKo;
+  const bodyKo = ping.messageKo ?? target.bodyKo;
   const payload: PushPayload = {
     title: redactSecretsInText(ping.title),
+    ...(titleKo && { titleKo: redactSecretsInText(titleKo) }),
     body: redactSecretsInText(ping.message),
+    ...(ping.guest && { guest: ping.guest }),
     ...(ping.safetyRefusal ? { bodyKo: SAFETY_LINE_KO.replace("{engine}", ping.safetyRefusal) }
-      : ping.messageKo && { guest: true as const, bodyKo: redactSecretsInText(ping.messageKo) }),
+      : bodyKo && { bodyKo: redactSecretsInText(bodyKo) }),
     tag: `openmausbot:${target.botId}`,
     url: `/?${query}`,
     icon: ping.icon,

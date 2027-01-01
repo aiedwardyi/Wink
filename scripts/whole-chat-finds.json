@@ -1,7 +1,6 @@
 {
   "server/ask-user.ts": {
-    "postAskUser": 1,
-    "watchSkippedQuestions": 2
+    "postAskUser": 1
   },
   "server/bot-chat-routes.ts": {
     "deliverBusy": 1,

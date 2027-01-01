@@ -343,6 +343,7 @@ type Received = { ok: true; bytes: number; sha256: string; type: string } | { ok
 
 /** Streams the body into `file`, cut at the first byte past a limit. Never buffered whole. */
 function receive(req: Readable, file: string, roomId: string, base: number, counted: { bytes: number }, media: boolean, any: boolean, only: Upload["only"]): Promise<Received> {
+  if (req.destroyed || req.readableEnded) return Promise.resolve({ ok: false, status: 400, error: "upload aborted" });
   return new Promise((resolve) => {
     const hash = createHash("sha256");
     let head: Buffer[] | null = [];

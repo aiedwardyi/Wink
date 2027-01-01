@@ -189,9 +189,41 @@ it.each([
   ["Train or bus?", "Yes, on it.\n\nOne moment.", undefined],
   ["Train or bus?", "**No clear pick**\n\nBoth are fine.", undefined],
   ["기차, 버스?", "**뚜렷한 선택 없음**\n\n둘 다 좋아요.", undefined],
+  ["기차, 버스?", "**뚜렷한 선택이 없음**\n\n둘 다 좋아요.", undefined],
+  ["기차, 버스?", "**선택 없음**\n\n둘 다 좋아요.", undefined],
+  ["기차, 버스?", "**기권**\n\n둘 다 좋아요.", undefined],
+  ["기차, 버스?", "**없음**\n\n둘 다 싫어요.", undefined],
+  ["기차, 버스?", "**없음**", undefined],
+  ["기차, 버스, 없음?", "", undefined],
+  ["찬성, 반대, 기권?", "기권\n\n둘 다 좋아요.", "기권"],
+  ["Train, bus or abstain?", "**Abstain**\n\nBoth are fine.", "Abstain"],
+  ["Train or bus?", "**Abstain**\n\nBoth are fine.", undefined],
   ["Which key?", "**sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789**\n\nIt works.", undefined],
 ])("reads %s %s as %s", (question, reply, decision) => {
   expect(readVote([reply], question).decision).toBe(decision);
+});
+
+it("counts an explicit Korean option even when the option is no topping", () => {
+  const question = "피자에 추가할 토핑은? 치즈, 버섯, 없음 중 하나만 골라 주세요.";
+  const answers = ["없음", "없음", "치즈"].map((pick, i) => ({
+    botId: String(i), text: "**" + pick + "**\n\n" + (i === 2 ? "치즈가 맛있어요." : "기본 피자가 가장 맛있어요."),
+  }));
+  const seats = answers.map(({ botId }) => ({ botId, name: botId }));
+  const rows = answers.map(({ botId, text }) => ({ id: botId, turnLineId: "q", from: { botId }, vote: readVote([text], question) }));
+  const verdict = readVerdict("VERDICT: 없음\nAGREE: 1, 2", question, answers);
+  const view = councilView("q", { seats, verdict }, rows);
+  expect([view.decided, view.sides[0]?.decision, view.percent]).toEqual([true, "없음", 67]);
+});
+
+it.each(["없음", "**없음**", "치즈", "**치즈**"])("counts the offered name %s alone, including on a recount", (label) => {
+  const question = "추가 토핑은 치즈, 버섯, 없음 중 어느 것? 이유 없이 이름만.";
+  const winner = label.replaceAll("*", "");
+  const other = winner === "치즈" ? "**없음**\n\n기본 피자가 좋아요." : "**치즈**\n\n맛있어요.";
+  const answers = [label, label, other].map((text, i) => ({ botId: String(i), text }));
+  const verdict = readVerdict(`VERDICT: ${winner}\nAGREE: 1, 2`, question, answers);
+  expect(verdict?.agree).toEqual(["0", "1"]);
+  const view = asked(question, [label], [label], [other]);
+  expect([view.decided, view.sides[0]?.decision, view.percent]).toEqual([true, winner, 67]);
 });
 
 it("sends a pick to the windows as it is, so two of the same length stay apart", () => {

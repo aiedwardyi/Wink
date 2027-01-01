@@ -25,7 +25,7 @@ test("models cursor movement, erase, resize, and wrapped text", () => {
 test("reuses screen text for repeated reads and refreshes it after screen changes", (t) => {
   const screen = createTerminalScreen({ cols: 8, rows: 2 });
   screen.consume("한🙂e\u0301");
-  assert.equal(screen.text(), "한 🙂 e\u0301\n");
+  assert.equal(screen.text(), "한🙂e\u0301\n");
   const replace = String.prototype.replace;
   let trims = 0;
   const spy = t.mock.method(String.prototype, "replace", function (pattern, replacement) {
@@ -41,10 +41,41 @@ test("reuses screen text for repeated reads and refreshes it after screen change
   screen.consume("\x1b[?1049h界");
   assert.equal(screen.text(), "界\n");
   screen.consume("\x1b[?1049l");
-  assert.equal(screen.text(), "한 🙂 e\u0301\n");
+  assert.equal(screen.text(), "한🙂e\u0301\n");
   screen.resize(4, 3);
-  assert.equal(screen.text(), "한 🙂\n\n");
+  assert.equal(screen.text(), "한🙂\n\n");
   assert.equal(trims, 0);
+});
+
+test("reads wide letters as written and keeps their columns", () => {
+  for (const [data, text, col] of [
+    ["서울日本🙂!", "서울日本🙂!", 11],
+    ["서울\x1b[1;5Hab", "서울ab", 6],
+    ["서울\x1b[1;1Ha", "a 울", 1],
+    ["서울\x1b[1;2Ha", " a울", 2],
+    ["서울\x1b[1;2H日", " 日 ", 3],
+    ["서울\x1b[1;2H\x1b[X", "  울", 1],
+    ["서울\x1b[1;4H\x1b[K", "서", 3],
+    ["서울ab\x1b[1;2H\x1b[2P", "  ab", 1],
+    ["서울ab\x1b[1;3H\x1b[2P", "서ab", 2],
+    ["서울ab\x1b[1;3H\x1b[2@", "서  울ab", 2],
+    ["12345678서울\x1b[1;1H\x1b[@", " 12345678서", 0],
+    ["서울\x1b[1;3H\x1b[4h日\x1b[4l", "서日울", 4],
+    ["서\u0301울", "서\u0301울", 4],
+  ]) {
+    const screen = createTerminalScreen({ cols: 12, rows: 2 });
+    screen.consume(data);
+    const { screenText, screenRuns, cursor } = screen.snapshot();
+    const [row] = screenText.split("\n");
+    assert.deepEqual([row, screenRuns[0].map((run) => run.t).join("").trimEnd()], [text.trimEnd(), text.trimEnd()], JSON.stringify(data));
+    assert.equal(cursor.col, col, JSON.stringify(data));
+  }
+  const edge = createTerminalScreen({ cols: 5, rows: 3 });
+  edge.consume("\x1b[31m서울日本");
+  assert.equal(edge.text(), "서울\n日本\n");
+  assert.deepEqual(edge.snapshot().screenRuns[0], [{ t: "서울", fg: 1 }]);
+  edge.resize(3, 3);
+  assert.equal(edge.text(), "서\n日\n");
 });
 
 test("a status redraw rebuilds only its row, even as other rows move to scrollback", () => {

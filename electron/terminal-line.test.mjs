@@ -124,7 +124,7 @@ describe("a line typed into a pane", () => {
     ["Grok", (work, command) => `    ♦ file… ${work}   2.5s ↓11 [↓][stop]\n\n  │\n  │  >  file\n  │  │ ${command}\n  │\n  │  1 (○) Always allow\n  │  3 (•) Yes, proceed`],
   ];
 
-  // A space is part of a name, and the pane's screen holds one more behind every wide letter.
+  // A space is part of a name.
   const NAMES = [["draft 1.txt", "draft1.txt "], ["draft  1.txt", "draft 1.txt "], ["보 고 서  1.txt", "보 고 서 1.txt "]];
 
   it.each(QUESTIONS)("gets no Enter in the next question of %s, even when that offers the same choices", async (_name, asks) => {

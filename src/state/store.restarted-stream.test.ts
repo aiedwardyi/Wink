@@ -6,7 +6,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import * as questions from "@/lib/open-question";
 import { liveReply } from "@/lib/turn-stage";
+import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
 import { StoreProvider, useStore, useStreaming, visibleMessages, type Bot, type Group } from "./store";
 
 class FakeEventSource {
@@ -126,6 +128,100 @@ it.each([["private", "t1"], ["group", "t2"]] as const)("the screen when I press 
   await emit(event(threadId, { type: "turn.completed", ok: false }));
   const after = await shown(threadId);
   expect({ before, after }).toEqual({ before: "~Pear Plum", after: "Pear Plum" });
+});
+
+it.each([true, false])("skips archived chat histories on the first offline render, live reply %s", async (live) => {
+  const bots = Array.from({ length: 300 }, (_, i) => {
+    const messages = Array.from({ length: i ? 30 : 50 }, (_, n) => ({
+      ...asked, id: "m" + n, at: n + 1, parentId: n ? "m" + (n - 1) : null, text: "메모 " + n,
+    }));
+    return { ...bot(false), id: "b" + i, threadId: "t" + i, hidden: i > 0, activeLeafId: messages.at(-1)!.id, messages };
+  });
+  localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots, groups: [], selectedId: "b0", live: live ? { t0: "Half" } : undefined }));
+  vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+  const walk = vi.spyOn(questions, "walkVisible");
+  let first: number | undefined;
+  function List() {
+    store = useStore();
+    visibleMessages(store.state.bots[0]!);
+    first ??= walk.mock.calls.length;
+    return null;
+  }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(List))));
+  expect(store.state.bots.length).toBe(300);
+  expect(store.state.bots.every((b) => b.messages.length === (b.hidden ? 30 : 50))).toBe(true);
+  expect(first).toBeLessThanOrEqual(1);
+});
+
+it("keeps the same stored history on offline reopen when only the live draft exceeds quota", async () => {
+  const chats = ["b1", "b2"].map((id, i) => ({
+    ...bot(!i), id, threadId: "t" + (i + 1), activeLeafId: "m49",
+    messages: Array.from({ length: 50 }, (_, n) => ({
+      ...asked, id: "m" + n, at: n + 1, role: n ? "bot" : "user", parentId: n ? "m" + (n - 1) : null, text: "메모 " + n,
+    })),
+  }));
+  const mount = async () => {
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(StoreProvider, null, createElement(Probe))));
+  };
+  const save = () => act(async () => { window.dispatchEvent(new Event("pagehide")); });
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+  vi.stubGlobal("fetch", async (path: string) => path.startsWith("/api/bots?")
+    ? Response.json({ bots: chats, groups: [], cursor: "s:0", computerControl: {} })
+    : Response.json({ instances: [], routines: [], runs: [] }));
+  await mount();
+  await emit({ kind: "hello", resumed: false, cursor: "s:0" });
+  await save();
+  const quota = localStorage.getItem(SNAPSHOT_CACHE_KEY)!.length + 1024;
+  const set = localStorage.setItem.bind(localStorage);
+  vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === SNAPSHOT_CACHE_KEY && value.length > quota) throw new DOMException("Full", "QuotaExceededError");
+    set(key, value);
+  });
+  await emit(event("t1", { type: "turn.started" }));
+  const delta = "train ".repeat(1000);
+  await emit(text("t1", "one", delta));
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  await vi.waitFor(() => expect(liveReply(stream, "t1", "m49")?.text.length).toBe(delta.length));
+  await save();
+  await act(async () => root.unmount());
+  vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+  await mount();
+  expect(store.state.hydrated).toBe(false);
+  expect(store.state.bots.map((b) => b.messages.length)).toEqual([50, 50]);
+});
+
+async function reopen(busy: boolean) {
+  await open(true);
+  await emit(text("t1", "piece", "The sky is"));
+  expect(await shown("t1")).toBe("~The sky is");
+  await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+  await act(async () => root.unmount());
+  await open(busy);
+  expect(store.state.hydrated).toBe(true);
+}
+
+it("keeps a cut reply until the saved row reaches the reopened chat", async () => {
+  await reopen(false);
+  expect(await shown("t1")).toBe("~The sky is");
+  await emit(saved("t1", "The sky is", true));
+  expect(await shown("t1")).toBe("The sky is");
+});
+
+it("continues the same reply after reload until the saved answer arrives", async () => {
+  await reopen(true);
+  expect(await shown("t1")).toBe("~The sky is");
+  await emit(text("t1", "piece", " blue."));
+  expect(await shown("t1")).toBe("~The sky is blue.");
+  await emit(saved("t1", "The sky is blue."));
+  expect(await shown("t1")).toBe("The sky is blue.");
+});
+
+it("starts fresh when a different reply replaces the one on screen before reload", async () => {
+  await reopen(true);
+  await emit(text("t1", "replacement", "Rain"));
+  expect(await shown("t1")).toBe("~Rain");
 });
 
 it.each([["after Ban", ["Pear", " Plum"]], ["after Pear", [" Plum"]]] as const)("the screen of a window opened %s", async (_when, later) => {

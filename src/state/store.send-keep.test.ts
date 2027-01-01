@@ -175,6 +175,14 @@ for (const send of sends) {
   });
 }
 
+it("still answers its question when the page died before the PC answered", async () => {
+  const lost = await page(never);
+  await lost.act(async () => lost.store().dispatch({ ...sends[0].action, cardId: "asked", onError: vi.fn() } as never));
+  const back = await page(receipt(bot.threadId));
+  await vi.waitFor(() => expect(back.posts).toHaveLength(1));
+  expect(back.posts[0]!.body).toMatchObject({ sendId: "s1", cardId: "asked", answered: "hello" });
+});
+
 it("does not send again a message that reached the PC before the page died", async () => {
   const lost = await page(never);
   await lost.act(async () => lost.store().dispatch({ ...sends[0].action, onError: vi.fn() } as never));

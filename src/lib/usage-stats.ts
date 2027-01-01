@@ -299,10 +299,17 @@ export function usageStatsSwitched(capture: boolean, id?: unknown, answered = tr
   } else if (on && answered) flush();
 }
 
+const switchListeners = new Set<() => void>();
+export function watchStatsSwitch(changed: () => void) {
+  switchListeners.add(changed);
+  return () => { switchListeners.delete(changed); };
+}
+
 /** The PC's switch was moved on some screen. */
 export function statsSwitchMoved(capture: boolean): void {
   if (!capture) usageStatsSwitched(false);
   else if (on === false && !firstRun) void learn();
+  for (const changed of switchListeners) changed();
 }
 
 /** Asks the PC for its switch. True when its answer was taken. */

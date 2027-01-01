@@ -10,7 +10,7 @@ import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 
 import { createBotChatRoutes } from "../../bot-chat-routes.ts";
 import { ensureDirs } from "../../config.ts";
@@ -164,7 +164,11 @@ describe("MSP turns (fake host)", () => {
   ])("serves %s with %j", async (version, argv) => {
     const dump = join(scratch, "muse-serve-args.json");
     process.env.FAKE_MSP_DUMP = dump;
-    process.env.FAKE_MSP_VERSION = version;
+    const probe = vi.spyOn(procs, "execCli").mockImplementation((cli, args, _opts, reply) => {
+      expect([cli, args]).toEqual([FAKE_CLI, ["--version"]]);
+      reply(null, version);
+    });
+    onTestFinished(() => { probe.mockRestore(); });
     await create();
     await instance.adapter.sendTurn({ threadId: "t-serve-args", text: "hi" });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });

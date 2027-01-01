@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
-import type { Bot, Task, TaskResumePacket } from "@/state/store";
+import { initialState, reducer, type Bot, type Task, type TaskResumePacket } from "@/state/store";
 
 const { mockDispatch, mockConfig } = vi.hoisted(() => ({ mockDispatch: vi.fn(), mockConfig: { current: {} as { features?: { memoryNotes?: boolean } } } }));
 const chrome = vi.hoisted(() => ({ voiceAndStartupSettings: false }));
@@ -323,6 +323,15 @@ describe("SettingsPanel bot name", () => {
     expect(document.activeElement).not.toBe(name());
   });
 
+  it.each([false, true])("Escape keeps a phone rename before local typing (%s)", async (typed) => {
+    await act(async () => name().focus());
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, name: "Maple" } }))));
+    if (typed) await typeName("Nova");
+    await act(async () => name().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(name().value).toBe("Maple");
+    expect(names()).toEqual(typed ? ["Nova", "Maple"] : []);
+  });
+
   it("ignores Enter while a Korean syllable is composing", async () => {
     await act(async () => name().focus());
     await act(async () => name().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })));
@@ -348,6 +357,21 @@ describe("SettingsPanel memory and order", () => {
     root.unmount();
     host.remove();
     vi.unstubAllGlobals();
+  });
+
+  it("a folder save leaves the latest name and instructions alone", async () => {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: claudeBot }))));
+    const folder = host.querySelector<HTMLInputElement>('input[aria-label="Project Folder"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(folder, "/garden");
+      folder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    mockDispatch.mockClear();
+    vi.stubGlobal("fetch", async () => Response.json({ bot: { ...claudeBot, cwd: "/garden" } }));
+    await act(async () => folder.form!.querySelector("button")!.click());
+    const latest = { ...claudeBot, name: "Pear", description: "Phone" };
+    const next = reducer({ ...initialState, bots: [latest] }, mockDispatch.mock.calls[0]![0]);
+    expect(next.bots[0]).toMatchObject({ name: "Pear", description: "Phone", cwd: "/garden" });
   });
 
   it("loads memory on mount and shows the editor on tap", async () => {

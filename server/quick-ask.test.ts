@@ -25,7 +25,7 @@ import { SendSequencer } from "./send-idempotency.ts";
 import { drainSteeredMessages, foldQueuedSends, initializeSteerQueue, queueMark, waitingSends, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
-import { turnAddedMessage } from "./turn-reply.ts";
+import { turnAddedMessage, turnSummaries } from "./turn-reply.ts";
 import { turnLeftovers } from "./turn-leftovers.ts";
 
 const queueFails = vi.hoisted(() => ({ on: false }));
@@ -806,6 +806,33 @@ describe("quick route", () => {
     expect(h.steer).toHaveBeenCalledTimes(1);
     expect(h.steer.mock.calls[0]![1]).toMatch(/^\[Wink note, automated, not from the person\.[\s\S]*Q: what port[\s\S]*A: Port 8787\.$/);
     expect(h.rows().at(-1)?.quick?.noted).toBe(taken ? true : undefined);
+  });
+
+  it.each(["answer", "final_answer", "new word", "new question", "quoted question", "new turn", "unread"] as const)("folds a fast answer only under its own question: %s", async (scenario) => {
+    const h = harness({ consumed: true, taken: scenario !== "unread" });
+    const { threadId, id: botId } = h.bot;
+    const start = (id: string) => {
+      turnRegistry.start(id, { botId, threadId, depth: 0, owner: "user" });
+      onTestFinished(() => { turnRegistry.settle(id); });
+    };
+    start("first");
+    await h.send({ text: QUESTION });
+    h.release();
+    await vi.waitFor(() => expect(h.steer).toHaveBeenCalledOnce());
+    const fast = h.rows().at(-1)!;
+    expect(fast.quick?.state).toBe("answer");
+    if (scenario === "new question") h.store.appendMessage(threadId, { role: "user", kind: "text", text: "And the client?" });
+    if (scenario === "new turn") start("second");
+    const line = h.store.row(threadId, h.store.lastTypedId(threadId)!)!;
+    const text = scenario === "new word" ? "Port 8787 only." : scenario === "final_answer" ? "Port 8787.\nNorth is clear." : "Port 8787.";
+    const replyToId = scenario === "quoted question" ? h.rows()[0]!.id : undefined;
+    const message = h.store.appendMessage(threadId, { role: "bot", kind: "text", text, replyToId, replySource: scenario === "answer" ? "answer" : "final_answer" });
+    const hidden: string[] = [];
+    const summaries = turnSummaries((_, ids) => hidden.push(...ids));
+    const turn = turnRegistry.current(threadId)!.turnId;
+    summaries.note(threadId, turn, message.id, text, false, message, line);
+    summaries.settle(threadId, turn);
+    expect(hidden).toEqual(scenario === "answer" || scenario === "final_answer" ? [fast.id] : []);
   });
 
   it("words the live note and the block as the bot's own earlier reply", async () => {

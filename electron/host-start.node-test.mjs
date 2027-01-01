@@ -96,6 +96,10 @@ function fixture(t, mode) {
     const { launchWorkerHost } = await import("./worker-host-runtime.mjs");
     if (!mode || starts.length > 1) return launchWorkerHost(input);
     if (mode === "refused") return launchWorkerHost({ ...input, launch: { ...input.launch, install: input.root } });
+    if (mode === "misread") {
+      await launchWorkerHost(input);
+      throw new Error("Worker host start failed: exit 7");
+    }
     if (mode === "busy") {
       const delay = path.join(root, "busy.cjs");
       fs.writeFileSync(delay, [
@@ -187,6 +191,14 @@ function cases() {
       if (mode === "others") assert.ok(f.siblings().every(alive));
     });
   }
+
+  test("a published host opens a helper even when the launcher reports a failed start", windows, async (t) => {
+    const f = fixture(t, "misread");
+    const client = f.make();
+    await f.open(client);
+    assert.equal(client.state().host.pid, f.host());
+    assert.equal(f.starts.length, 1);
+  });
 
   for (const [mode, name] of [["failed", "the launcher fails"], ["refused", "the host exits before publishing"]]) {
     test("the very next helper can start a host after " + name, windows, async (t) => {

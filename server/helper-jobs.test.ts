@@ -36,6 +36,7 @@ it("reopens without replaying a claim and measures initialization and ordinary r
     const start = performance.now();
     const jobs = helperJobs(db, access);
     const init = performance.now() - start;
+    db.exec("BEGIN");
     for (let i = 0; i < 25; i++) {
       const id = "r" + i;
       jobs.reserve(host, id, "Home");
@@ -43,6 +44,7 @@ it("reopens without replaying a claim and measures initialization and ordinary r
       jobs.started(host, id);
       jobs.exited(host, id, 0);
     }
+    db.exec("COMMIT");
     jobs.reserve(host, "active", "Home");
     jobs.take(host, "active", "run");
     jobs.receipt("pixel", "pane", "run", "start");

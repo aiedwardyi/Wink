@@ -13,6 +13,7 @@ for (const driver of BUILT_IN_DRIVERS) {
     const instance = await fake.driver.create(input);
     const { emit } = fake.created.get(input.instanceId)!;
     instance.snapshot = async () => ({ state: "available", authenticated: true });
+    instance.adapter.capabilities.images = Boolean(process.env.TEST_READS_PICTURES);
     instance.adapter.sendTurn = async ({ threadId, cwd, text }) => {
       const turnId = randomUUID();
       const send = (event: RuntimeEvent) => emit({

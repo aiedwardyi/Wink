@@ -3,6 +3,7 @@ import { FolderOpen, Loader2 } from "lucide-react";
 
 import { nextWinkAvatar } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+import { unusedName } from "../../shared/unused-name";
 import { api, useStore, useStoreRead, type Bot } from "@/state/store";
 import { isImeKey } from "@/lib/composer-enter";
 import { defaultModelSelection } from "@/lib/default-engine";
@@ -41,7 +42,7 @@ export function CreateBotSheet({
   onClose?: () => void;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch, chatChoice } = useStore();
   const readStore = useStoreRead();
   const botName = useSubmittedField(`create:${initialSection ?? ""}:name`);
   const name = botName.draft ?? "";
@@ -105,7 +106,10 @@ export function CreateBotSheet({
     if (!closing) (saving ? typedRef : inputRef).current?.focus();
   }, [closing, saving]);
 
-  const normalized = name.trim() || t("createBot.namePlaceholder");
+  // Sent as it was shown: while it saves, the new bot itself already holds the name.
+  const suggested = useRef("");
+  if (!saving) suggested.current = unusedName(t("createBot.namePlaceholder"), state.bots.map((bot) => bot.name));
+  const normalized = name.trim() || suggested.current;
   const handOver = useEffectEvent(() => {
     const bot = made.current ?? (required ? readStore().bots.find((each) => each.name === normalized) : undefined);
     if (!saving || !bot || onCreated) return;
@@ -162,6 +166,7 @@ export function CreateBotSheet({
     if (saving || needsChoice) return;
     const done = botName.begin();
     if (!done) return;
+    const asked = chatChoice.current;
     const nameSaved = botName.receipt();
     const folderSaved = folderName.receipt();
     setSaving(true);
@@ -191,7 +196,7 @@ export function CreateBotSheet({
       folderSaved();
       trackFeature("bot.create");
       if (typed.current && !onCreated) restoreComposerDraft(botDraftId(result.bot.id, result.bot.threadId), { text: typed.current, attachments: [] });
-      dispatch({ type: "botAdded", bot: result.bot, focusComposer: !onCreated, activate: !onCreated });
+      dispatch({ type: "botAdded", bot: result.bot, focusComposer: !onCreated, activate: !onCreated && asked === chatChoice.current });
       onCreated?.(result.bot);
     } catch (cause) {
       setError(folderProblem(cause, t));
@@ -266,7 +271,7 @@ export function CreateBotSheet({
                   void submit();
                 }
               }}
-              placeholder={t("createBot.namePlaceholder")}
+              placeholder={suggested.current}
               className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[15px] text-ink placeholder:text-ink-secondary focus:border-accent/70 focus:outline-none"
             />
             {providerKind && (choices.length === 0 ? (

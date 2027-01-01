@@ -1,6 +1,6 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { accountReady, needsSignIn, signInAs, usageAccount } from "./accounts";
-import { currentModelEffort, defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
+import { currentModelEffort, defaultModelEffort, isEffortOffered, isGrok5, offeredEffortLevels } from "../../shared/model-effort.ts";
 import { isRetiredEngineKind, needsPaidPlan, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { CODEX_ASTRA, currentModel, currentPinnedModel, PREVIOUS_CODEX_ASTRA } from "../../shared/replaced-models.ts";
 
@@ -21,12 +21,12 @@ const ENGINES = [
 const MODELS = new Map<string, string[]>(Object.entries({
   claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
   codex: [CODEX_ASTRA.id, "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
-  grokAgent: ["grok-4.7"],
+  grokAgent: ["grok-4.7", "grok-5"],
   museAgent: ["muse-ember-1.1"],
   glimmerAgent: ["glimmer-1.5"],
 }));
 /** Shown in the newer one's place while no sign-in lists that one. */
-const STAND_INS = new Map<string, string>([[CODEX_ASTRA.id, PREVIOUS_CODEX_ASTRA.id]]);
+const STAND_INS = new Map<string, string>([[CODEX_ASTRA.id, PREVIOUS_CODEX_ASTRA.id], ["grok-5", "grok-5-beta"]]);
 const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-helium", "Gemini Helium"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
 /** Every model the picker grid offers; Gemini ids drop their -high/-medium/-low suffix. */
@@ -106,6 +106,7 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
       if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === selection.model))) continue;
       if (currentPinnedModel(instance.driverKind, selection.model) !== selection.model) continue;
       const listed = instance.models.options.find((option) => option.id === selection.model);
+      if (!listed && instance.driverKind === "grokAgent" && isGrok5(selection.model)) continue;
       if (!listed && instance.pickerModels && [...PICKER_MODEL_IDS, ...STAND_INS.values()].includes(selection.model.replace(/-(xhigh|high|medium|low)$/, ""))) continue;
       const option = listed ?? { id: selection.model, label: selection.model };
       const family = instance.driverKind === "antigravityAgent" ? option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/)?.[1] : undefined;
@@ -134,9 +135,7 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
       .filter((option) => option.id.endsWith(`-${tier}`))
       .map((option) => ({ id: option.id, label: tier, model: option.id })));
   }
-  const levels = row.instance.capabilities?.effortLevels ?? [];
-  // Effort options belong to this cell's model: Grok xhigh is 4.6-only, so
-  // the 4.5 cell never offers it even though the engine declares it.
+  const levels = cell.options[0]?.effortLevels ?? row.instance.capabilities?.effortLevels ?? [];
   const model = cell.options[0]?.id ?? "";
   return offeredEffortLevels(row.instance.driverKind, model, levels).map((effort) => ({ id: effort, label: effort, effort }));
 }
@@ -144,8 +143,9 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
   if (!instance) return selection;
   const model = currentPinnedModel(instance.driverKind, selection.model);
+  const levels = instance.models.options.find(option => option.id === model)?.effortLevels ?? instance.capabilities?.effortLevels;
   const effort = currentModelEffort(instance.driverKind, selection.effort)
-    ?? defaultModelEffort(instance.driverKind, model, instance.capabilities?.effortLevels);
+    ?? defaultModelEffort(instance.driverKind, model, levels);
   return model === selection.model && effort === selection.effort ? selection : { ...selection, model, effort };
 }
 
@@ -158,6 +158,7 @@ export function selectPickerEffort(current: ModelSelection, option: PickerEffort
 export function selectPickerModel(instance: InstanceInfo, model: string, previous: ModelSelection): ModelSelection {
   if (previous.instanceId === instance.instanceId && previous.model === model) return withPickerEffort(instance, previous);
   const next: ModelSelection = { instanceId: instance.instanceId, model, mode: "pinned" };
+  if (instance.driverKind === "grokAgent" && isGrok5(model)) return withPickerEffort(instance, next);
   // Keep the effort when the target engine supports it, even across engines:
   // changing effort keeps the model list, so jumping models must keep the
   // effort instead of snapping the plane back to the edge. The check is

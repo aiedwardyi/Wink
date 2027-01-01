@@ -2,6 +2,35 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.369] - 2027-01-01
+
+### Added
+- Grok 5: in the model picker for Grok logins that have it, and in the Model Index with its scores for everyone.
+- After a phone scans the code on the start page, the bot speaks first there: one question, then three ideas. The page you pick opens on the phone and on the PC.
+- A universe of your own is one of the first ideas, with the names and wishes you type.
+- Words typed under an open question answer it, also after a reload.
+
+### Changed
+- Folders shows by itself what a bot or another program makes, renames or deletes, and a folder with thousands of files answers at once.
+- A text file open beside the chat shows its changes by itself and keeps your place.
+- Large photos show right away and sharpen. Videos, audio and CSV files open from their chat rows.
+- Alerts and repeat calls come in the language of each device.
+- An open message search follows edits and deletions, and finds older sentences ahead of files.
+
+### Fixed
+- Old requests no longer come back as open when you scroll up; each waits at its place in the chat, with its buttons.
+- A stopped answer stays in its place, and a bot cut off by a restart shows its words.
+- A long message at the end of a chat opens at its first line, and turning the phone keeps the line you read.
+- ChatGPT bots no longer say their quick reply again when you write while they work.
+- A no to the file names holds in its chat, also after a new scan, and own words in Korean count like English ones.
+- Renaming, moving or restoring a file keeps what somebody saves in the same moment, and two uploads at once both arrive whole.
+- Settings keep the newest name, picture and switch when an older reply comes late.
+- Folded sections, dragged chats and the side pane stay where you left them, and dictated words go to the chat they were said in.
+- A terminal reads as it was left after its window got another width, and Korean in it has no gaps.
+- Daily backups leave your own folders alone, and Clean up counts only what it can free.
+- The chat list, the usage bars and the model picker fit a small or zoomed phone, and deleted code stays readable in every theme.
+- Other chats no longer wait while a question opens or closes.
+
 ## [1.0.368] - 2027-01-01
 
 ### Added

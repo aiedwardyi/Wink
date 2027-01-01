@@ -11,11 +11,14 @@ type Words = {
   goOn: string;
   menu: string;
   close: string;
+  addPhoto: string;
   /** What the pictures in the glass show. */
   cafe: string;
   paper: string;
   /** The card a line leads to: what it asks, and its one button. */
   steps: Record<"fetch" | "phone" | "friend" | "duo" | "model" | "point" | "photo" | "ai", { title: string; note?: string; go?: string; open?: string }>;
+  /** A phone straight from the scan is asked this; the PC sends its person there. */
+  landed: { title: string; pc: string };
   /** The code to scan: what the card says while it stands, ran out, was used. */
   code: Record<"scan" | "expired" | "phoneIn" | "digits" | "once" | "left" | "nobody" | "fresh" | "cancel" | "isIn", string>;
   /** {0} is the AI. */
@@ -38,6 +41,7 @@ const en = (player: string): Words => ({
   goOn: "Go on",
   menu: "Menu",
   close: "Close",
+  addPhoto: "Add a photo",
   cafe: "Harbor Cafe",
   paper: "The Harbor Post",
   steps: {
@@ -50,6 +54,7 @@ const en = (player: string): Words => ({
     photo: { title: "Show me a picture.", go: "Choose a photo" },
     ai: { title: "Which AI do you use?" },
   },
+  landed: { title: "I'm on your PC now. May I look at the file names?", pc: "Look at your phone." },
   code: { scan: "Scan with your phone.", expired: "This code ran out.", phoneIn: "One chat, both screens.", digits: "Or enter these digits", once: "One use", left: "left", nobody: "No phone yet", fresh: "New code", cancel: "Cancel", isIn: "Your phone is in." },
   signIn: { ask: "Use your {0} plan in Wink?", allow: "Allow", cancel: "Cancel", away: "Sign in to {0} on your PC.", awayNote: "Then I go on right here." },
 });
@@ -70,6 +75,7 @@ const ko = (player: string): Words => ({
   goOn: "이어서",
   menu: "메뉴",
   close: "닫기",
+  addPhoto: "사진 추가",
   cafe: "하버 카페",
   paper: "하버 신문",
   steps: {
@@ -82,6 +88,7 @@ const ko = (player: string): Words => ({
     photo: { title: "사진을 하나 보여 주세요.", go: "사진 고르기" },
     ai: { title: "쓰시는 AI를 골라 주세요." },
   },
+  landed: { title: "저 지금 PC에 있어요. 파일 이름만 봐도 될까요?", pc: "이제 폰을 봐 주세요." },
   code: { scan: "폰 카메라로 찍어 주세요.", expired: "코드 시간이 다 됐어요.", phoneIn: "대화는 하나, 화면은 둘이에요.", digits: "번호를 입력해도 돼요", once: "한 번만 사용", left: "남음", nobody: "아직 폰이 없어요", fresh: "새 코드", cancel: "취소", isIn: "폰이 연결됐어요." },
   signIn: { ask: "Wink에서 {0} 요금제를 쓸까요?", allow: "허용", cancel: "취소", away: "PC에서 {0}에 로그인해 주세요.", awayNote: "그러면 여기서 바로 이어서 할게요." },
 });

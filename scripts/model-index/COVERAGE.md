@@ -1,3 +1,17 @@
+# Grok 5, 2026-12-31 UTC
+
+The public refresh found 13 rows on four of eight charts. Both CLI ids share these measurements. No benchmark changed edition. The Legal Research board advanced to December 31 with unchanged scores and costs.
+
+| Source | Low | Medium | High | Max |
+| --- | ---: | ---: | ---: | ---: |
+| [Intelligence Index 5.1.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index) | 47.72 | 56.77 | 59.78 | 59.64 |
+| [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0) | 40.88% | 45.16% | 47.83% | 44.75% |
+| [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1) | 47.98% | 63.64% | 68.18% | 67.68% |
+
+[Vendor list prices](https://docs.x.ai/developers/pricing) per million input, cached input and output tokens are $2 / $0.20 / $6 below 256k tokens and $4 / $0.40 / $12 from 256k. The temporary beta discount is excluded.
+
+No result yet on [Rams Index 0.6.4](https://www.rams.ai/index), [CyberBench 1.1](https://www.vals.ai/benchmarks/cyber), [GDPval-AA 2.1](https://artificialanalysis.ai/evaluations/gdpval-aa) or [Legal Research Bench v2](https://www.vals.ai/benchmarks/legal_research).
+
 # Jennova and Model Index refresh, 2026-12-25 04:45 UTC
 
 Mapped `glimmer-1.5`, the AI that runs on the user's own PC. Its scores are those of the full-size [Muse Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) it is built on. No bill comes for it, so its run cost is 0, not what the sources say renting it costs.

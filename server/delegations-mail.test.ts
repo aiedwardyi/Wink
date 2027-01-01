@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { sortRows } from "../shared/path-rows.ts";
 import { DATA_DIR } from "./config.ts";
 import { noteOlderRows } from "./cold-thread.ts";
 import type { CommsBus } from "./comms-visibility.ts";
@@ -61,6 +62,19 @@ it.each([true, false])("keeps the source turn's attendance when a handoff waits 
   } finally {
     turnRegistry.settle("later");
   }
+});
+
+it("lists the newest five handoffs with one look at each receipt", () => {
+  const { store, from, target, bus } = setup();
+  const ids = Array.from({ length: 8 }, (_, at) => queueDelegation(bus, from, { toBotId: target.id, message: `work ${at}`, depth: 0 }, 1).id!);
+  sortRows(store.messagesFor(from.threadId), 0);
+  let reads = 0;
+  for (const row of store.messagesFor(from.threadId)) {
+    const { comm } = row;
+    if (comm?.taskId) Object.defineProperty(row, "comm", { configurable: true, enumerable: true, get: () => (reads++, comm) });
+  }
+  expect(recentDelegations(store, from.id, from.threadId).map(row => row.id)).toEqual(ids.slice(-5).reverse().map(id => id.slice(0, 8)));
+  expect(reads).toBeLessThanOrEqual(ids.length);
 });
 
 it("keeps ready work through more than three busy settles", async () => {
