@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -33,6 +33,7 @@ const { startEngine } = await import("./StartSignIn");
 const { default: InstallTiles, INSTALL_TILES } = await import("./InstallTiles");
 
 const DIR = "src/assets/install-tiles";
+const CSS = "src/components/WhatsNewCard.css";
 
 it("opens start and install tiles without loading the release notes", () => {
   expect(loadedNews).toBe(false);
@@ -105,14 +106,14 @@ describe("install tiles", () => {
     expect(play.mock.contexts).toEqual([shown()]);
     expect(title()).toBe("Pick any model");
     expect(sub()).toBe("Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions");
-    for (const [index, next] of ["Your phone runs your PCs", "Hotkeys", "See every code change", "Pick any model"].entries()) {
+    for (const [index, next] of ["Your phone runs your PCs", "Hotkeys", "See every code change", "One line makes an app", "Pick any model"].entries()) {
       act(() => shown()!.dispatchEvent(new Event("ended")));
       expect(title()).toBe(next);
-      expect(sub()).toBe(index === 3 ? "Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions" : undefined);
-      expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 4].clip.en);
+      expect(sub()).toBe(index === 4 ? "Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions" : undefined);
+      expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 5].clip.en);
     }
-    expect(play).toHaveBeenCalledTimes(5);
-    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false", "false"]);
+    expect(play).toHaveBeenCalledTimes(6);
+    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false", "false", "false"]);
   });
 
   it("says the picker tile uses your own subscription, in Korean too, and keeps its row on the other tiles", () => {
@@ -159,21 +160,35 @@ describe("install tiles", () => {
     for (const label of dots().map((dot) => dot.getAttribute("aria-label") ?? "")) expect(label.length, `"${label}" wraps in the 174 px caption box at 390 px; shorten it`).toBeLessThanOrEqual(most);
   });
 
+  it("keeps the pressed line of the last film whole in the lowest frame, 96 px beside four more rows", () => {
+    const y = Number(/\.install-tiles-layer:last-child > \.install-tiles-film \{ object-position: 50% (\d+)%/.exec(readFileSync(CSS, "utf8"))?.[1] ?? 50) / 100;
+    const visible = 96 / (364 / 1.6);
+    const top = y * (1 - visible);
+    expect(top, "the line starts 26% down the film").toBeLessThan(0.26);
+    expect(top + visible, "and ends at 37%").toBeGreaterThan(0.37);
+  });
+
+  it("gives the dots at 390 px no more room than four had, so no title wraps", () => {
+    const narrow = readFileSync(CSS, "utf8").split("@media (max-width: 767px)")[1];
+    const width = Number(/\.install-tiles-dots button \{ width: (\d+)px/.exec(narrow)?.[1] ?? 18);
+    expect(INSTALL_TILES.length * (width + 2), "the phone title wraps and the card grows; narrow the dots").toBeLessThanOrEqual(4 * 20);
+  });
+
   it("jumps to a tile from its dot", () => {
     render();
     see();
     act(() => dots()[3].click());
     expect(title()).toBe("See every code change");
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[3].clip.en);
-    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "false", "true"]);
-    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Pick any model", "Your phone runs your PCs", "Hotkeys", "See every code change"]);
+    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "false", "true", "false"]);
+    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Pick any model", "Your phone runs your PCs", "Hotkeys", "See every code change", "One line makes an app"]);
   });
 
   it("loads no clip until the card is on screen", () => {
     render();
     expect(host.querySelector("[data-install-tiles] video")).toBeNull();
     see();
-    expect(host.querySelectorAll("video")).toHaveLength(4);
+    expect(host.querySelectorAll("video")).toHaveLength(5);
   });
 
   it("plays the light clips on a light skin", () => {
@@ -188,17 +203,17 @@ describe("install tiles", () => {
     document.documentElement.dataset.skin = skin;
     render();
     see();
-    expect(clips()).toEqual(["picker", "phone", "hotkeys", "code"].map((name) => `${name}-ko${suffix}.mp4`));
+    expect(clips()).toEqual([...["picker", "phone", "hotkeys", "code"].map((name) => `${name}-ko${suffix}.mp4`), "line.mp4"]);
     expect(title()).toBe("원하는 모델 고르기");
   });
 
   it("restarts the shown tile with the new language's clip", () => {
     render();
     see();
-    expect(clips()).toEqual(["picker.mp4", "phone.mp4", "hotkeys.mp4", "code.mp4"]);
+    expect(clips()).toEqual(["picker.mp4", "phone.mp4", "hotkeys.mp4", "code.mp4", "line.mp4"]);
     applyLocale("ko");
     render();
-    expect(clips()).toEqual(["picker-ko.mp4", "phone-ko.mp4", "hotkeys-ko.mp4", "code-ko.mp4"]);
+    expect(clips()).toEqual(["picker-ko.mp4", "phone-ko.mp4", "hotkeys-ko.mp4", "code-ko.mp4", "line.mp4"]);
     expect(play).toHaveBeenCalledTimes(2);
   });
 
@@ -234,21 +249,40 @@ describe("install tiles", () => {
     render();
     see();
     expect(host.querySelector("video")).toBeNull();
-    expect(host.querySelectorAll(".install-tiles-layer canvas")).toHaveLength(4);
+    expect(host.querySelectorAll(".install-tiles-layer canvas")).toHaveLength(5);
     expect(play).not.toHaveBeenCalled();
+  });
+
+  it("ends on one dark film for both languages and both looks, short enough for an install", () => {
+    const line = INSTALL_TILES[4];
+    expect(new Set([...Object.values(line.clip), ...Object.values(line.lightClip)]).size).toBe(1);
+    const facts = clipFacts(join(DIR, "line.mp4"));
+    const seconds = (facts?.durations ?? []).reduce((sum, ms) => sum + ms, 0) / 1000;
+    expect(facts?.width).toBe(1056);
+    expect(seconds).toBeGreaterThanOrEqual(11);
+    expect(seconds).toBeLessThanOrEqual(12.5);
+    expect(statSync(join(DIR, "line.mp4")).size).toBeLessThan(900_000);
+  });
+
+  it("says the last tile in Korean", () => {
+    applyLocale("ko");
+    render();
+    see();
+    act(() => dots()[4].click());
+    expect(title()).toBe("한 줄이면 앱이 돼요");
   });
 
   it("ships a dark and a light clip per tile and language, 60 fps, sharp on a 2x screen and within the size budget together", () => {
     const files = readdirSync(DIR);
     const sets = INSTALL_TILES.flatMap((tile) => (tile.option ? [tile, tile.option] : [tile]));
-    expect(files.sort()).toEqual(sets.flatMap((set) => [...Object.values(set.clip), ...Object.values(set.lightClip)]).map((clip) => clip.split("/").pop()).sort());
+    expect(files.sort()).toEqual([...new Set(sets.flatMap((set) => [...Object.values(set.clip), ...Object.values(set.lightClip)]).map((clip) => clip.split("/").pop()))].sort());
     for (const file of files) {
       const facts = clipFacts(join(DIR, file));
       expect(facts?.width ?? 0, `${file}: capture at deviceScaleFactor 2`).toBeGreaterThanOrEqual(2 * 524);
       expect(Math.max(...(facts?.durations ?? [Infinity])), `${file}: every frame 1/60 s`).toBeLessThanOrEqual(1000 / 59);
     }
-    expect(files.reduce((sum, file) => sum + statSync(join(DIR, file)).size, 0), "2 MiB plus the 8 hotkey clips as measured and 10%; shrink a clip before raising this").toBeLessThan(
-      2 * 1024 * 1024 + Math.ceil(1.1 * 2_410_671),
+    expect(files.reduce((sum, file) => sum + statSync(join(DIR, file)).size, 0), "2 MiB plus the 8 hotkey clips as measured and 10%, plus 900 kB for the one line film; shrink a clip before raising this").toBeLessThan(
+      2 * 1024 * 1024 + Math.ceil(1.1 * 2_410_671) + 900_000,
     );
   });
 });

@@ -81,7 +81,8 @@ import type { CallPrefs } from "../shared/live-call.ts";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import { isCompactionRow, readContextCompaction, rowCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
 import { isFallbackSummary, planCompaction } from "./context-compaction.ts";
-import { standingSummary, summaryWithValues, TYPED_VALUES_HEADER, typedValueLines } from "./typed-values.ts";
+import { inPieces } from "./context-steps.ts";
+import { standingSteps, standingSummary, summaryWithValues, TYPED_VALUES_HEADER, typedValueLines } from "./typed-values.ts";
 import { withoutTags } from "../shared/turn-index.ts";
 
 export type MausColor =
@@ -440,6 +441,7 @@ export interface RoomNotice {
 export type OpenCard = { threadId: string; card: Message; group?: string; title?: string };
 
 export interface GroupRecord {
+  friend?: { lead: string; threadId: string; locale: "en" | "ko" };
   duo?: { lead: string; threadId: string };
   picture?: string;
   notice?: RoomNotice;
@@ -1609,6 +1611,7 @@ export class Store {
       bulletin?: string;
       defaultResponder?: GroupDefaultResponder;
       completed?: boolean;
+      friend?: "en" | "ko";
       duo?: { lead: string; id: string; cwd: string };
     },
     hosted?: GroupRecord["hosted"],
@@ -1630,6 +1633,7 @@ export class Store {
       busyBotId: null,
       section,
       ...(hosted ? { hosted } : {}),
+      ...(setup?.friend && { friend: { lead: memberIds[0], locale: setup.friend, threadId } }),
       ...(setup?.duo && { duo: { lead: setup.duo.lead, threadId }, cwd: setup.duo.cwd }),
     };
     if (!dm) {
@@ -1680,7 +1684,7 @@ export class Store {
     return patch;
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "picture" | "notice" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "readAt" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "pinned" | "setupCompletedAt" | "setupSkippedAt" | "hosted" | "friend">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
     patch = this.readPatch(group, patch);
@@ -2063,8 +2067,7 @@ export class Store {
     return this.threads.has(threadId);
   }
 
-  /** Stable projection of replace-on-write rows from the root to the active leaf. */
-  activePath(threadId: string): Message[] {
+  private walkedPath(threadId: string): Message[] {
     const t = this.thread(threadId);
     const last = t.path;
     // rows added and patched since extend the last path: a 237k-row chat's walk held the server ~110 ms per send
@@ -2072,7 +2075,21 @@ export class Store {
     if (!t.path) {
       t.path = { leafId: t.activeLeafId, rows: walkPath(t.messages, t.activeLeafId, true) };
     } else if (t.path !== last) workerEventsByPath.set(t.path.rows, pathRows(t.path.rows, workerEvent));
-    const rows = t.path.rows;
+    return t.path.rows;
+  }
+
+  /** activePath's look at old summaries ahead of it, in pieces: in a chat of 720k rows it held the server 290 ms. */
+  async checkPath(threadId: string): Promise<void> {
+    const rows = this.walkedPath(threadId);
+    for (const row of checkedSummaries.has(rows) ? [] : pathRows(rows, isCompactionRow)) {
+      const read = rowCompaction(row);
+      if (read.status === "valid") await inPieces(standingSteps(rows, row, read.value.summary));
+    }
+  }
+
+  /** Stable projection of replace-on-write rows from the root to the active leaf. */
+  activePath(threadId: string): Message[] {
+    const rows = this.walkedPath(threadId);
     if (checkedSummaries.has(rows)) return rows;
     const repairs: Message[] = [];
     for (const index of pathPlaces(rows, isCompactionRow)) {

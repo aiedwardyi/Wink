@@ -759,6 +759,7 @@ export const Sidebar = memo(function Sidebar({
   const [savedCollapsed, setSidebarCollapsed] = useState(() => loadSidebarCollapsed());
   const held = useRef<HeldSidebarLayout<SidebarRows> | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const composingSearch = useRef(false);
   const [beside, setBeside] = useState({ paneFolded, folded: paneFolded });
   // A pane opened from the search field leaves the list wide: folding would take the field away from the typing hand.
   if (beside.paneFolded !== paneFolded) setBeside({ paneFolded, folded: paneFolded && document.activeElement !== searchInputRef.current });
@@ -2044,6 +2045,8 @@ export const Sidebar = memo(function Sidebar({
             <input
               ref={searchInputRef}
               value={query}
+              onCompositionStart={() => { composingSearch.current = true; }}
+              onCompositionEnd={() => { composingSearch.current = false; }}
               onChange={(e) => setQuery(e.target.value)}
               onFocus={() => trackScreen("sidebar-search")}
               onKeyDown={(e) => {
@@ -2142,7 +2145,11 @@ export const Sidebar = memo(function Sidebar({
               </div>
             );
           })}
-          <SearchResults query={query} onLanded={() => setQuery("")} onReselect={reselect} />
+          <SearchResults query={query} onLanded={() => {
+            if (composingSearch.current) return;
+            setQuery("");
+            searchInputRef.current?.blur();
+          }} onReselect={reselect} />
           <span className="sr-only" aria-live="polite">{reorderAnnouncement}</span>
         </div>
       </div></TodayProvider>

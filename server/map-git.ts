@@ -35,7 +35,8 @@ function git(cwd: string, args: string[], limit: number): Promise<string> {
 }
 
 function gitBytes(cwd: string, args: string[], limit: number): Promise<Buffer> {
-  return gitRead(["--literal-pathspecs", "-C", cwd, ...args], limit);
+  // Older Git for Windows knows a folder only with forward slashes.
+  return gitRead(["--literal-pathspecs", "-C", cwd, "-c", `safe.directory=${resolve(cwd).replaceAll("\\", "/")}`, ...args], limit);
 }
 
 export async function mapHead(cwd: string): Promise<string | null> {

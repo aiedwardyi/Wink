@@ -27,12 +27,26 @@ export function detectChatOptions(text: string): ChatOptionsDetection | null {
   if (!text.includes("?")) return null;
   const source = text.trimEnd().split("\n");
   let fence = "";
+  let listed = false;
+  let reach = 3;
+  let quoted = 0;
   const lines = source.map((raw) => {
     const line = raw.trim();
-    const marker = line.match(/^(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})/)?.[1];
-    if (!fence && !marker) return line;
-    if (!fence) fence = marker!;
-    else if (marker?.startsWith(fence) && marker === line) fence = "";
+    const quote = /^(?: {0,3}> ?)*/.exec(raw)![0];
+    const depth = quote.split(">").length - 1;
+    const body = raw.slice(quote.length).replaceAll("\t", "    ");
+    if (depth < quoted || (listed && /^\S/.test(body))) fence = "";
+    if (!fence) {
+      const open = /^( *(?:(?:[-*+]|\d{1,9}[.)]) +)*)(`{3,}|~{3,})/.exec(body);
+      if (!open) return line;
+      fence = open[2]!;
+      quoted = depth;
+      listed = Boolean(open[1]!.trim());
+      reach = open[1]!.length + 3;
+    } else {
+      const end = /^( *)(`{3,}|~{3,})\s*$/.exec(body);
+      if (end && depth === quoted && end[1]!.length <= reach && end[2]!.startsWith(fence)) fence = "";
+    }
     return null;
   });
 
@@ -102,6 +116,6 @@ export function laterUserAnswer(lines: readonly Line[], messageId: string): stri
   if (next < 0) return null;
   const line = lines[next]!, words = personWords(line);
   if (!offersChoice(lines[at]!.text, words)) return words;
-  const list = line.answersCard ?? (line.mentionIds?.length ? undefined : line.replyToId ?? pickedList(lines.slice(0, next), words, false)?.id);
+  const list = line.answersCard || (line.mentionIds?.length ? undefined : line.replyToId ?? line.answersCard ?? pickedList(lines.slice(0, next), words, false)?.id);
   return list === messageId ? words : "";
 }

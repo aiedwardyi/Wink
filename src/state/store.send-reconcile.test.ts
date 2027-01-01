@@ -323,6 +323,26 @@ it("sends one answer on a double tap or two quick choices on a group card, and r
   }
 });
 
+it("keeps a reply and its quote through an idle snapshot before receipt", async () => {
+  const threadId = bot.threadId;
+  const quote: Message = { id: "base", at: 1, role: "bot", kind: "text", text: "Bring pinecones" };
+  const saved = { ...accepted(threadId), at: 2, text: "Just the green ones", replyToId: quote.id };
+  let answer!: (response: Response) => void;
+  await mount(() => Response.json({ messages: [quote] }), () => new Promise((resolve) => { answer = resolve; }), [{ ...bot, busy: false, activity: "idle", messages: [quote] }]);
+  await act(async () => store.dispatch({ type: "select", id: bot.id }));
+  const lines = () => withAcceptedMessages(messagesOf(threadId)!, store.state.acceptedSends[threadId]);
+  const lists = store.state.snapshots;
+  await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId, sendId: saved.sendId, text: saved.text, replyToId: quote.id }));
+  expect.soft(lines().at(-1)).toMatchObject({ text: saved.text, replyToId: quote.id });
+  await act(async () => store.dispatch({ type: "select", id: group.id }));
+  await act(async () => store.dispatch({ type: "select", id: bot.id }));
+  await act(async () => liveFrame(JSON.stringify({ kind: "hello", resumed: false, cursor: "c2" })));
+  await vi.waitFor(() => expect(store.state.snapshots).toBe(lists + 1));
+  expect.soft(lines().at(-1)).toMatchObject({ text: saved.text, replyToId: quote.id });
+  await act(async () => answer(Response.json({ ok: true, threadId, message: saved }, { status: 202 })));
+  expect(lines()).toEqual([quote, saved]);
+});
+
 it("frees a bot at once when the server kept its line without a turn", async () => {
   const saved = { ...accepted(bot.threadId), text: "Make me something." };
   let answer = (_response: Response) => {};

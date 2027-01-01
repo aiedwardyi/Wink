@@ -86,7 +86,7 @@ if (process.argv[2] === "app") {
     if (typed) await first.host.inputBot(pane.botId, { sessionId: pane.sessionId, generation: pane.generation, data: `${typed}\r` });
     if (reported?.includes(pane.label)) first.host.attendBot(pane.botId, pane.sessionId, "report");
   }
-  if (typed) await until(() => panes.every((pane) => first.text(pane.sessionId).includes(`LINE1=${typed}`)));
+  if (typed) await until(() => panes.every((pane) => first.host.readBot(pane.botId, { sessionId: pane.sessionId }).screenText.includes(`LINE1=${typed}`)));
   process.on("message", async () => {
     await first.host.dispose();
     process.exit(0);
@@ -171,6 +171,7 @@ async function adopted(t, { count, end }) {
     const frames = [];
     const watching = second.host.watchBot(pane.botId, pane.sessionId, { send(frame) { frames.push(frame); return 0; }, drop() {}, end() {} });
     assert.match(watching.snapshot.output, /LINE1=one/);
+    second.host.watch({}, pane.sessionId);
     await second.host.inputBot(pane.botId, { sessionId: pane.sessionId, generation, data: "two\r" });
     await until(() => second.text(pane.sessionId).includes("LINE2=two"));
     assert.equal(second.text(pane.sessionId).match(/LINE2=two/g).length, 1);
@@ -263,6 +264,7 @@ for (const end of ["kill", "quit"]) {
     await second.adopt();
     assert.deepEqual(second.notes.map((note) => note.text), [`KEPT RUNNING: KEEP-0 [pane ${pane.sessionId.slice(0, 8)}] (script) still running.`]);
     const { generation } = second.of("terminal:opened").find((item) => item.id === pane.sessionId);
+    second.host.watch({}, pane.sessionId);
     await second.host.inputBot(pane.botId, { sessionId: pane.sessionId, generation, data: "two\r" });
     await until(() => second.text(pane.sessionId).includes("LINE2=two"));
     assert.deepEqual([second.of("terminal:closed"), (await second.client.panes()).map((item) => item.pid), alive(pane.pid)], [[], [pane.pid], true]);

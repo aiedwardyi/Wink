@@ -1929,7 +1929,7 @@ describe("Group Activity tab", () => {
     await jumpsTo(row!, "j1");
   });
 
-  it("counts each bot on a joined PC from its latest step, its own bot's and the host's", async () => {
+  it("counts each bot on a joined PC from its own start through every step, its own bot's and the host's", async () => {
     const view = feedbackView([{ id: "scout", since: Date.now() - 300_000, stepAt: Date.now() - 40_000 }]);
     Object.assign(view, { myBots: [{ id: "mochi", botId: "local-mochi", working: true, since: Date.now() - 200_000 }] });
     Object.assign(view.state, { teamBots: [mochi] });
@@ -1954,19 +1954,12 @@ describe("Group Activity tab", () => {
       return act(async () => document.dispatchEvent(new Event("visibilitychange")));
     };
     near(seconds()[0], 200);
-    near(seconds()[1], 40);
+    near(seconds()[1], 300);
     await sendFrame({ kind: "room.step", roomId: view.roomId, id: "mochi", at: Date.now() - 20_000 });
-    await redraw();
-    near(seconds()[0], 20);
-    near(seconds()[1], 40);
     await sendFrame({ kind: "room.step", roomId: view.roomId, id: "scout", at: Date.now() });
-    await redraw();
-    // a new step shows only its words for the first 3 seconds, then counts from there
-    expect(seconds()[1]).toBeNaN();
-    near(seconds()[0], 20);
+    const [mochiAt, scoutAt] = seconds();
     for (let i = 0; i < 4; i++) await redraw();
-    near(seconds()[1], 5);
-    near(seconds()[0], 25);
+    expect(seconds()).toEqual([mochiAt! + 4, scoutAt! + 4]);
   });
 
   it("uses the host's exact ask even when a later request names the same bot", async () => {

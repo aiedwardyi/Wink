@@ -95,7 +95,7 @@ const helperReplySchema = z.object({
 const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional(), orgId: z.unknown().optional(), subscriptionType: z.unknown().optional(), planTier: z.unknown().optional() });
 // One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
 // once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
-type ClaudeCheck = Promise<{ stdout: string; stable: () => boolean; configDir?: string }>;
+type ClaudeCheck = Promise<{ stdout: string; stable: (email?: string) => boolean; configDir?: string }>;
 const authLines = new Map<string, { tail: Promise<unknown>; check?: ClaudeCheck }>();
 const verifications = new WeakMap<AbortSignal, ClaudeCheck>();
 const AUTH_STATUS_MS = 3000;
@@ -116,7 +116,10 @@ function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCl
   const waiting = authLines.get(key)?.check;
   if (waiting) return waiting;
   const check = inAuthLine(key, (): ClaudeCheck => new Promise((resolve) => {
-    const stable = stableLoginFile(join(account?.home ?? claudeConfigDir(env), ".credentials.json"));
+    const credentials = stableLoginFile(join(account?.home ?? claudeConfigDir(env), ".credentials.json"));
+    const profile = join(account?.home ?? claudeConfigDir(env), ".claude.json");
+    const unchanged = account && stableLoginFile(profile);
+    const stable = (email?: string) => credentials() && (!unchanged || unchanged() || sameClaudeProfile(profile, email) === true);
     const started = Date.now();
     run(cli, ["auth", "status", "--json"], { env, ...(account ? { account, accountDriver: "claudeAgent" } : {}) }, (_error, stdout) => {
       console.log(`claude: sign-in check answered in ${Date.now() - started} ms`);
@@ -129,11 +132,30 @@ function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCl
   return check;
 }
 
+// A renewal rewrites the token, but leaves the CLI's login name alone.
+function sameClaudeProfile(profile: string, email?: string) {
+  if (!email) return;
+  try {
+    const { oauthAccount } = JSON.parse(readFileSync(profile, "utf8"));
+    return oauthAccount?.emailAddress?.trim().toLowerCase() === email.toLowerCase();
+  } catch { return; }
+}
+
+function sameClaudeLogin(home: string, email?: string, profile = join(home, ".claude.json")) {
+  const matches = sameClaudeProfile(profile, email);
+  if (!matches) return matches;
+  try {
+    if (JSON.parse(readFileSync(join(home, ".credentials.json"), "utf8"))) return true;
+  } catch { return; }
+}
+
 function claudeAuthAnswer({ stdout, stable, configDir }: Awaited<ClaudeCheck>, account?: AccountContext): ClaudeAuth {
   try {
     const parsed = claudeAuthSchema.safeParse(JSON.parse(stdout));
-    if (!parsed.success || (!parsed.data.loggedIn && !stable())) return {};
+    if (!parsed.success) return {};
     const admission = claudeAccountAdmission(parsed.data, account, configDir);
+    const email = accountLabel(parsed.data.email);
+    if (!stable(parsed.data.loggedIn ? email : undefined) && (!parsed.data.loggedIn || (account && !sameClaudeLogin(account.home, email)))) return {};
     return { ...admission, account: admission.signedIn ? accountLabel(parsed.data.email, parsed.data.orgName) : undefined };
   } catch {
     return {};
@@ -933,7 +955,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const turnPolicy = input.account ? { ...launchPolicy, accountBaseHome: baseHome } : launchPolicy;
     // the CLI keeps its global config beside the home only when CLAUDE_CONFIG_DIR names it
     const baseConfig = baseEnvironment.CLAUDE_CONFIG_DIR ? join(baseEnvironment.CLAUDE_CONFIG_DIR, ".claude.json") : join(homedir(), ".claude.json");
-    let admitted = !input.account;
+    let confirmed: ClaudeAuth | undefined;
+    let unanswered = false;
+    const admit = (status: ClaudeAuth) => {
+      unanswered = status.signedIn === undefined;
+      if (unanswered) return;
+      confirmed = status.signedIn && (!input.account?.identity || input.account.identity === status.identity) ? status : undefined;
+    };
+    const admitted = () => {
+      if (!input.account) return true;
+      if (!confirmed) return false;
+      if (!unanswered && !checking()) return true;
+      return confirmed.identity ? sameClaudeLogin(input.account.home, confirmed.account) : undefined;
+    };
+    // A sibling's limit check can still be reading the Keychain. Keep the route until sendTurn joins it.
+    const matchesLogin = () => confirmed && !unanswered && !lateAuth.overdue() ? true : admitted();
     let accountBlocked = false;
     let helpers = 0;
     const catalogEnv: Record<string, string | undefined> = { ...process.env, ...input.environment };
@@ -1165,8 +1201,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
     const writeUser = async (s: Session, threadId: string, text: string, attachImages = true, request?: SendTurnInput): Promise<boolean> => {
       if (request?.expectedIdentity) {
-        const status = await authStatus(true);
-        if (status.identity !== request.expectedIdentity || s.turn?.launch?.request !== request) return false;
+        if (await subscriptionIdentity() !== request.expectedIdentity || s.turn?.launch?.request !== request) return false;
       }
       const content = attachImages && !config.bare ? claudeUserContent(text) : text;
       const promptMsg = { type: "user", message: { role: "user", content } };
@@ -1277,7 +1312,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       restart?: { turn?: NonNullable<Session["turn"]>; steerAcks: Session["steerAcks"] },
       prepare?: boolean,
     ) => {
-      if (!admitted || accountBlocked) throw new Error("Sign in to this Claude account before starting a turn");
       const { threadId } = turn;
       if (active.has(threadId) && !(restart && active.get(threadId)?.turnId === relaunchOf)) throw new Error("a turn is already running on this thread");
       const controlsHost = turn.integrations?.localComputer?.scope === "local-computer";
@@ -1373,6 +1407,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       };
       const holds = !prepare && !active.has(threadId);
       if (holds) holdThread();
+      try {
+        const login = input.waitForLogin?.();
+        if (login) await login;
+        else if (checking() && !lateAuth.overdue() && !admitted()) await authStatus(true);
+        if (stopped || restart?.turn?.settled) return { turnId };
+        if (!admitted() || accountBlocked) throw new Error("Sign in to this Claude account before starting a turn");
+      } catch (error) {
+        if (stopped || restart?.turn?.settled) return { turnId };
+        if (holds) active.delete(threadId);
+        retryState.delete(threadId);
+        turnTimer.finish();
+        throw error;
+      }
       const turnModel = input.account ? requested : await resolveLocalModel(requested, turnEnvironment) ?? requested;
       if (stopped) return { turnId };
       if (holds) active.delete(threadId);
@@ -2747,34 +2794,46 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
 
     const lateAuth = lateClaudeAuth();
-    const authStatus = cachedSignIn(
-      () => claudeAuthStatus(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, AUTH_STATUS_MS, lateAuth),
-      (status) => status.signedIn === true,
-    );
+    // The row's deadline can expire while the added account's CLI is still reading its login.
+    const checking = () => lateAuth.pending() || Boolean(confirmed && input.account && authLines.get(`${config.cli}\n${input.account.home}`)?.check);
+    const authStatus = cachedSignIn(async () => {
+      const status = await claudeAuthStatus(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, AUTH_STATUS_MS, lateAuth);
+      if (status.signedIn !== undefined || !checking()) admit(status);
+      return status;
+    }, (status) => status.signedIn === true);
     lateAuth.onLate((status) => {
-      if (status.signedIn === undefined) return;
-      authStatus.keep(status);
-      if (input.account) admitted = status.signedIn;
+      if (status.signedIn === undefined && checking()) return;
+      if (status.signedIn !== undefined) authStatus.keep(status);
+      admit(status);
     });
+    const signInAnswer = (status: ClaudeAuth) => ({ authenticated: status.signedIn, account: status.account, reason: status.reason, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
     // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
     const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated" | "reason">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }) =>
       claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
         opts?.signal?.throwIfAborted();
         authStatus.keep(status);
         if (status.signedIn !== undefined) lateAuth.record(status);
-        if (input.account) admitted = status.signedIn === true;
-        return work({ authenticated: status.signedIn, account: status.account, reason: status.reason, accountIdentity: status.identity, ...(input.account && { accountAuthenticated: status.engineSignedIn }) });
+        admit(status);
+        return work(signInAnswer(status));
       }, opts);
+    const subscriptionIdentity = async () => {
+      const status = lateAuth.overdue() ? undefined : await authStatus(true);
+      if (status?.signedIn !== undefined) return status.identity;
+      if (accountBlocked || !confirmed?.identity) return;
+      const matches = input.account ? admitted() : sameClaudeLogin(claudeConfigDir(baseEnvironment), confirmed.account, baseConfig);
+      return matches ? confirmed.identity : undefined;
+    };
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
+      unanswered = true;
       const { version, failure } = await probeVersion(opts?.rescan);
       cliVersion = version;
       if (failure) return failure;
-      const { signedIn: authenticated, account, identity, engineSignedIn, reason } = await authStatus(opts?.rescan || opts?.refresh);
-      if (input.account) admitted = authenticated === true;
+      const status = await authStatus(opts?.rescan || opts?.refresh);
+      unanswered = status.signedIn === undefined;
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the
       // CLI's own login (Pro/Max): the cost it reports is what the call
       // WOULD bill, not a charge
-      return { state: "available", version, authenticated, account, reason, ...(authenticated === undefined && lateAuth.pending() && { signInPending: true }), ...(identity && { accountIdentity: identity }), ...(input.account && { accountAuthenticated: engineSignedIn }), billing: "subscription" };
+      return { state: "available", version, ...signInAnswer(status), ...(status.signedIn === undefined && checking() && { signInPending: true }), billing: "subscription" };
     };
 
     const keptText = createKeptText<{ child: ReturnType<typeof spawnHelper> }>(DRIVER_KIND, instanceId, incarnation);
@@ -2820,7 +2879,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       quick?: QuickText,
     ): Promise<string> =>
       new Promise((resolve, reject) => {
-        if (!admitted || accountBlocked) return reject(new SignInRequired("Sign in to this Claude account before using helpers"));
+        if (!admitted() || accountBlocked) return reject(new SignInRequired("Sign in to this Claude account before using helpers"));
         const kept = quick && keptText.take(quickKey(quick, system));
         const child = kept?.helper.child ?? spawnHelper({ effort, ephemeral, lean, system, quick });
         helpers += 1;
@@ -2916,7 +2975,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
 
     // a CLI before 2.1.169 has no --safe-mode: helpers then run as they did before lean
     let leanRejected = false;
-    const generateReview = (
+    const generateReview = async (
       prompt: string,
       signal?: AbortSignal,
       timeoutMs = REVIEW_TIMEOUT_MS,
@@ -2927,6 +2986,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       system?: string,
       quick?: QuickText,
     ): Promise<string> => {
+      const login = quick && input.waitForLogin?.();
+      if (login) await login;
+      signal?.throwIfAborted();
       if (quick && leanRejected) return Promise.reject(new NeedsTurn("this CLI has no answer without tools"));
       if (!lean || leanRejected) return runHelper(prompt, signal, timeoutMs, effort, ephemeral, false, onUsage, system, quick);
       const deadline = Date.now() + timeoutMs;
@@ -2940,22 +3002,24 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
     };
 
-    if (input.account && !input.deferAccountAuth) admitted = (await authStatus(true)).signedIn === true;
+    if (input.account && !input.deferAccountAuth) await authStatus(true);
     return {
       instanceId,
       ...(input.account ? { account: input.account } : {}),
-      ...(input.account ? { invalidateAccount: () => { admitted = false; listeners.clear(); } } : {}),
-      ...(input.account ? { accountBusy: () => active.size > 0 || helpers > 0 } : {}),
+      ...(input.account ? { invalidateAccount: () => { confirmed = undefined; listeners.clear(); } } : {}),
+      ...(input.account ? { accountBusy: () => active.size > 0 || helpers > 0, matchesLogin } : {}),
       setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
       afterSignInCheck,
-      onSignInChanged: (listener) => lateAuth.onLate((status) => listener({ authenticated: status.signedIn, account: status.account, reason: status.reason })),
+      onSignInChanged: (listener) => lateAuth.onLate((status) => {
+        if (status.signedIn !== undefined || !checking()) listener(signInAnswer(status));
+      }),
       async joinSignInCheck(signal) {
         const check = verifications.get(signal);
         if (!check) return {};
         const status = await waitForClaudeAuth(check, input.account, AUTH_STATUS_MS);
         return { authenticated: status.signedIn, account: status.account, reason: status.reason };
       },
-      subscriptionIdentity: async () => (await authStatus(true)).identity,
+      subscriptionIdentity,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       enabled: input.enabled,
@@ -3053,11 +3117,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       generateText: (prompt, opts) =>
         traceHelperCall("claude", opts?.onUsage, (onUsage) => generateReview(prompt, opts?.signal, opts?.timeoutMs ?? SUMMARY_TIMEOUT_MS, "low", opts?.ephemeral, opts?.lean, onUsage, opts?.system, opts?.quick)),
       keepText: ({ quick, system }) => {
-        if (admitted && !accountBlocked && !leanRejected) keptText.keep(quickKey(quick, system), () => ({ child: spawnHelper({ ephemeral: true, lean: true, system, quick }) }));
+        if (admitted() && !accountBlocked && !leanRejected) keptText.keep(quickKey(quick, system), () => ({ child: spawnHelper({ ephemeral: true, lean: true, system, quick }) }));
       },
       fork: (side) => {
         const spawn = lastSpawn.get(side.threadId);
-        return spawn && admitted && !accountBlocked ? forkClaude({ ...spawn, cursor: sessions.get(side.threadId)?.sessionId ?? spawn.cursor }, side) : null;
+        return spawn && admitted() && !accountBlocked ? forkClaude({ ...spawn, cursor: sessions.get(side.threadId)?.sessionId ?? spawn.cursor }, side) : null;
       },
       prepare: async (_shape?: PrepareTurn, focus?: PrepareFocus) => {
         if (!focus) return;
@@ -3067,7 +3131,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           closeSession(threadId, "prepare moved");
           moved = true;
         }
-        if (!admitted || accountBlocked || preparing.has(focus.threadId) || active.has(focus.threadId)) return;
+        if (!admitted() || accountBlocked || preparing.has(focus.threadId) || active.has(focus.threadId)) return;
         const live = sessions.get(focus.threadId);
         if (live && usable(live)) {
           if (live.turn || hasLiveBackgroundWork(live) || wakeDue(live) || !connectionLost(live)) return;

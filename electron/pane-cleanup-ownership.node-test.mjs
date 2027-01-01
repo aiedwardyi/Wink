@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { removeTempDir } from "../server/testing/cleanup.ts";
+import { ignoredFile } from "./pane-cleanup-git.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 
 const DAY_MS = 86_400_000;
@@ -613,6 +614,25 @@ for (const [folder, [left, own]] of Object.entries(LEFT)) for (const note of [nu
     assert.equal(fs.existsSync(dir), Boolean(note));
   });
 }
+
+for (const [name, later, links, keep] of [
+  ["cert.pem", 0, 1, true], ["client.key", 120_000, 1, true], ["lib/cert.pem", 60_000, 1, true],
+  ["examples/server.pem", 12_000, 1, false], ["lib/key.pem", 900_000, 2, false],
+]) test(`Clean up checks when ${name} came with the package`, async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.home, "node_modules", "sdk");
+  fs.mkdirSync(root, { recursive: true });
+  const manifest = path.join(root, "package.json");
+  fs.writeFileSync(manifest, "{}");
+  const file = path.join(root, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "certificate");
+  if (links === 2) fs.linkSync(file, path.join(f.home, "store.pem"));
+  const stat = fs.lstatSync(file);
+  stat.birthtimeMs = fs.lstatSync(manifest).birthtimeMs + later;
+  const { onlyCopy } = ignoredFile(git, f.home, { listed: [] }, async () => false, name => name);
+  assert.equal(await onlyCopy(file, path.relative(f.home, file), stat), keep);
+});
 
 test("Clean up keeps a key somebody put into a package after it came", async (t) => {
   const f = fixture(t);

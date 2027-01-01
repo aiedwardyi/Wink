@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { claudeAuthStatus } from "./drivers/claude.ts";
+import { lateSignIn, SIGN_IN_ANSWER_MS } from "./drivers/auth-status.ts";
 import { AntigravityDriver } from "./drivers/antigravity.ts";
 import * as auth from "./drivers/antigravity-auth.ts";
 import type { NoteLimits } from "./memory-pass.ts";
@@ -44,6 +45,7 @@ const controllers: ReturnType<typeof createAccountRuntime>[] = [];
 let serial = 0;
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const controller of controllers.splice(0)) controller.dispose?.();
   await Promise.all(registries.splice(0).map((registry) => registry.disposeAll()));
   vi.restoreAllMocks();
@@ -65,13 +67,17 @@ async function fixture(empty = false, of = "claude") {
   const active = new Set<string>();
   const helpers = new Set<string>();
   const generators = new Map<string, ReturnType<typeof vi.fn<() => Promise<string>>>>();
+  const checks = new Map<string, ReturnType<typeof lateSignIn<ProviderSnapshot>>>();
   const fakeDrivers = ["claudeAgent", "codex", "grokAgent", "custom"].map((kind) => {
     const fake = makeFakeDriver({ kind, effortLevels: ["low", "medium", "high"] }).driver;
     const create = fake.create;
     fake.create = async (input) => {
       const generateText = vi.fn(async () => input.instanceId);
       generators.set(input.instanceId, generateText);
+      const check = lateSignIn<ProviderSnapshot>({ state: "available" }, (answer) => answer.authenticated);
+      checks.set(input.instanceId, check);
       return { ...await create(input), account: input.account,
+        onSignInChanged: check.onLate,
         models: { ...fake.models, options: fake.models.options.map((option) => ({ ...option })) },
         generateText, accountBusy: () => helpers.has(input.instanceId),
         snapshot: async () => ({ state: "available", authenticated: true, accountIdentity: accounts.get(input.instanceId)?.identity }),
@@ -124,7 +130,20 @@ async function fixture(empty = false, of = "claude") {
     await routes.patch(req, res, ["", bot.id] as RegExpMatchArray);
     return status;
   };
-  return { root, bases, accounts, added, registry, providers, store, bot, active, helpers, generators, logout, controller, deps, panes, request, useDefault, resolve, notes, patchModel };
+  return { root, bases, accounts, added, registry, providers, store, bot, active, helpers, generators, checks, logout, controller, deps, panes, request, useDefault, resolve, notes, patchModel };
+}
+
+async function slowMain(f: Awaited<ReturnType<typeof fixture>>) {
+  const [main] = f.added;
+  expect((await f.useDefault(main.id)).status).toBe(200);
+  const live = f.registry.get(main.id)!;
+  const check = f.checks.get(main.id)!;
+  const yes = await live.snapshot();
+  let answer!: (snapshot: ProviderSnapshot) => void;
+  const result = new Promise<ProviderSnapshot>((resolve) => { answer = resolve; });
+  live.snapshot = async () => ({ ...await check.wait(result), signInPending: check.pending() });
+  vi.useFakeTimers();
+  return { main, yes, answer };
 }
 
 it("leaves a Claude sign-in check inconclusive while the login file is being rewritten", async () => {
@@ -525,6 +544,84 @@ describe("engine default account routing", () => {
     expect(f.bot.name).toBe("Renamed");
   });
 
+  async function waitingChoice(model: boolean) {
+    const f = await fixture();
+    await f.controller.restore();
+    const [main, other] = f.added;
+    expect((await f.useDefault(main.id)).status).toBe(200);
+    const target = model ? main : other;
+    const live = f.registry.get(target.id)!;
+    const yes = await live.snapshot();
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    let confirmed: boolean | undefined;
+    live.matchesLogin = () => confirmed;
+    const joined = vi.fn();
+    live.afterSignInCheck = async work => { joined(); await pending; confirmed = true; return work(yes); };
+    f.registry.recordAccountCheck(target.id, { ...yes, signInPending: true });
+    return { f, main, other, live, joined, finish };
+  }
+
+  it.each(["model", "Main", "destination"])("waits for the selected login before applying a %s change", async (press) => {
+    const { f, main, other, live, joined, finish } = await waitingChoice(press === "model");
+    const done = vi.fn();
+    const result = (press === "model" ? f.patchModel({ instanceId: "claude", model: "claudeAgent-1" })
+      : press === "Main" ? f.useDefault(other.id).then(row => row.status)
+        : f.request("POST", `/api/accounts/${main.id}/sign-out`, { destinationId: other.id }).then(row => row.status)).then(done);
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    expect(done).not.toHaveBeenCalled();
+    finish();
+    await result;
+    expect(done).toHaveBeenCalledWith(200);
+    expect(live.matchesLogin!()).toBe(true);
+  });
+
+  it.each(["Main", "model", "sign out first", "sign out last"])("keeps the later choice when a login answers out of order: %s", async (press) => {
+    const { f, main, other, joined, finish } = await waitingChoice(press === "model");
+    const third = f.added[2].id;
+    const remove = (destinationId: string) => f.request("POST", `/api/accounts/${main.id}/sign-out`, { destinationId });
+    const first = press === "model" ? f.patchModel({ instanceId: "claude", model: "claudeAgent-1" })
+      : press === "sign out first" ? remove(other.id) : f.useDefault(other.id);
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    if (press === "model") {
+      const last = f.patchModel({ instanceId: "codex", model: "codex-1" });
+      finish();
+      expect(await Promise.all([first, last])).toEqual([200, 200]);
+      expect(f.bot.modelSelection.instanceId).toBe("codex");
+      return;
+    }
+    const last = press === "sign out last" ? await remove(third) : await f.useDefault(press === "Main" ? main.id : third);
+    finish();
+    await first;
+    expect(last.status).toBe(200);
+    expect(f.resolve().instanceId).toBe(press === "Main" ? main.id : third);
+    if (press !== "Main") expect(f.logout).toHaveBeenCalledOnce();
+  });
+
+  it.each(["ready", "refused", "changed login"])("holds the departing Main through its replacement's check: %s", async (result) => {
+    const { f, main, other, joined, finish, live } = await waitingChoice(false);
+    const leaving = f.request("POST", `/api/accounts/${main.id}/sign-out`, {
+      destinationId: other.id, ...(result === "changed login" && { login: "previous@example.test" }),
+    });
+    await vi.waitFor(() => expect(joined).toHaveBeenCalledOnce());
+    try {
+      expect(f.resolve).toThrow();
+      expect(f.registry.accountAvailable(main.id)).toBe(false);
+      expect(f.logout).not.toHaveBeenCalled();
+    } finally {
+      if (result === "refused") live.matchesLogin = () => false;
+      finish();
+      await leaving;
+    }
+    if (result === "ready") {
+      expect(f.resolve().instanceId).toBe(other.id);
+      expect(f.logout).toHaveBeenCalledOnce();
+    } else {
+      expect(f.resolve().instanceId).toBe(main.id);
+      expect(f.logout).not.toHaveBeenCalled();
+    }
+  });
+
   it("keeps the latest model pick when an earlier one waits for a restoring account", async () => {
     const f = await fixture();
     expect((await f.useDefault(f.added[0].id)).status).toBe(200);
@@ -848,7 +945,179 @@ describe("account removal drain", () => {
     expect(f.registry.accountAvailable(f.added[0].id)).toBe(true);
   });
 
-  it("holds a Main whose sign-in check could not answer as unconfirmed, not signed out", async () => {
+  it.each(["codex", "grok"])("keeps a confirmed added %s Main when one check gives no answer", async (of) => {
+    const f = await fixture(false, of);
+    await f.controller.restore();
+    const [main] = f.added;
+    expect((await f.useDefault(main.id)).status).toBe(200);
+    const live = f.registry.get(main.id)!;
+    vi.useFakeTimers();
+    live.snapshot = async () => ({ state: "available", authenticated: undefined, accountIdentity: undefined });
+    await f.registry.recheck(main.id);
+    expect(f.resolve().instanceId).toBe(main.id);
+    live.snapshot = async () => ({ state: "unavailable", cliMissing: false });
+    await f.registry.recheck(main.id);
+    expect(f.resolve().instanceId).toBe(main.id);
+    live.snapshot = async () => ({ state: "available", authenticated: false });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.resolve).toThrow(/signed out/);
+  });
+
+  it.each([false, undefined])("refuses a line before recording it when the login changed or cannot be read (matches: %s)", async (matches) => {
+    const f = await fixture();
+    await f.controller.restore();
+    const [main] = f.added;
+    expect((await f.useDefault(main.id)).status).toBe(200);
+    Object.assign(f.registry.get(main.id)!, { matchesLogin: () => matches });
+    expect(f.resolve).toThrow(matches === false ? "This account is signed out. Sign in again, then send your message." : "This account's sign-in isn't confirmed yet.");
+  });
+
+  it("routes a group turn to a waiting Main only while its login check can be joined", async () => {
+    const f = await fixture();
+    await f.controller.restore();
+    const { main, yes, answer } = await slowMain(f);
+    const live = f.registry.get(main.id)!;
+    live.matchesLogin = () => undefined;
+    live.afterSignInCheck = async work => work(yes);
+    const check = f.registry.recheck(main.id);
+    expect(f.resolve().instanceId).toBe(main.id);
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.resolve().instanceId).toBe(main.id);
+    live.matchesLogin = () => false;
+    expect(f.resolve).toThrow(/signed out/);
+    answer(yes);
+    await check;
+  });
+
+  it.each([3500, 12_000])("frees a held Main when its slow check ends in yes after %i ms", async (elapsed) => {
+    const f = await fixture();
+    const { main, yes, answer } = await slowMain(f);
+    await f.controller.observe(main.id, { state: "available" });
+    const look = f.registry.retryAccount(main.id);
+    await vi.advanceTimersByTimeAsync(elapsed);
+    await look;
+    expect(f.resolve).toThrow(/isn't confirmed/);
+    answer(yes);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.resolve().instanceId).toBe(main.id);
+  });
+
+  it.each(["claude", "codex", "grok"])("keeps the confirmed %s Main and its helpers until a late no", async (of) => {
+    const f = await fixture(false, of);
+    await f.controller.restore();
+    const { main, answer } = await slowMain(f);
+    const look = f.registry.recheck(main.id);
+    await vi.advanceTimersByTimeAsync(12_000);
+    await look;
+    expect(f.resolve().instanceId).toBe(main.id);
+    expect(f.registry.accountSnapshot(main.id)?.accountIdentity).toBe(main.identity);
+    expect(await f.registry.get(main.id)!.generateText!("hello")).toBe(main.id);
+    expect(f.generators.get(main.id)).toHaveBeenCalledOnce();
+    answer({ state: "available", authenticated: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.resolve).toThrow(/signed out/);
+  });
+
+  it.each(["yes", "no", "changed", "expired"])("waits for the first answer on restart before routing a send: %s", async (outcome) => {
+    const f = await fixture();
+    const { main, yes, answer } = await slowMain(f);
+    const restoring = f.controller.restore();
+    await f.controller.sorted;
+    const send = vi.fn(f.resolve);
+    const sent = f.controller.restoredFor("claude")!.then(send).catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(send).not.toHaveBeenCalled();
+    expect(f.registry.accountChecking(main.id)).toBe(true);
+    if (outcome === "expired") {
+      await vi.advanceTimersByTimeAsync(SIGN_IN_ANSWER_MS - 12_000);
+      await restoring;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      answer(yes);
+      await vi.advanceTimersByTimeAsync(1000);
+    } else if (outcome === "changed") answer({ ...yes, accountIdentity: "another-login" });
+    else answer(outcome === "yes" ? yes : { state: "available", authenticated: false });
+    await restoring;
+    if (outcome === "yes" || outcome === "expired") expect(await sent).toMatchObject({ instanceId: main.id });
+    else expect(await sent).toContain("signed out");
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["yes", "no", "changed"])("keeps a first line over broken restart checks until %s", async (outcome) => {
+    const f = await fixture();
+    const [main] = f.added;
+    expect((await f.useDefault(main.id)).status).toBe(200);
+    const live = f.registry.get(main.id)!;
+    const yes = await live.snapshot();
+    live.snapshot = async () => ({ state: "available" });
+    vi.useFakeTimers();
+    const restoring = f.controller.restore();
+    await f.controller.sorted;
+    const send = vi.fn(f.resolve);
+    const sent = f.controller.restoredFor("claude")!.then(send).catch((error: Error) => error.message);
+    await restoring;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(send).not.toHaveBeenCalled();
+    live.snapshot = async () => outcome === "yes" ? yes : outcome === "changed" ? { ...yes, accountIdentity: "stranger" } : { state: "available", authenticated: false };
+    await f.registry.retryAccount(main.id);
+    if (outcome === "yes") expect(await sent).toMatchObject({ instanceId: main.id });
+    else expect(await sent).toContain("signed out");
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a plan that ended out of rotation during a slow check", async () => {
+    const f = await fixture();
+    const { main, yes } = await slowMain(f);
+    f.registry.recordAccountCheck(main.id, { ...yes, authChecked: true, reason: "inactive_subscription" });
+    const look = f.registry.recheck(main.id);
+    await vi.advanceTimersByTimeAsync(3000);
+    await look;
+    expect(signedOutLogin(main.id, f.registry, f.accounts)?.free).toBe(true);
+  });
+
+  it.each([false, true])("never switches an idle Main to a different login (late: %s)", async (late) => {
+    const f = await fixture();
+    await f.controller.restore();
+    const { main, yes, answer } = await slowMain(f);
+    const look = f.registry.recheck(main.id);
+    if (late) await vi.advanceTimersByTimeAsync(3000);
+    answer({ ...yes, accountIdentity: "another-login" });
+    await look;
+    await vi.advanceTimersByTimeAsync(0);
+    await f.controller.resumeDrains();
+    expect(f.resolve).toThrow(/signed out/);
+    expect(f.accounts.get(main.id)?.identity).toBe(main.identity);
+  });
+
+  it("keeps a signed-out Main blocked after a late yes", async () => {
+    const f = await fixture();
+    await f.controller.restore();
+    const { main, yes, answer } = await slowMain(f);
+    const look = f.registry.recheck(main.id);
+    await vi.advanceTimersByTimeAsync(3000);
+    await look;
+    await f.controller.signedOut(main.id);
+    answer(yes);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.resolve).toThrow(/signed out/);
+  });
+
+  it.each(["claude", "codex", "grok"])("keeps the confirmed %s Main after a broken check until a real no", async (of) => {
+    const f = await fixture(false, of);
+    const [main] = f.added;
+    expect((await f.useDefault(main.id)).status).toBe(200);
+    await f.controller.restore();
+    const live = f.registry.get(main.id)!;
+    vi.useFakeTimers();
+    live.snapshot = async () => { throw new Error("spawn EAGAIN"); };
+    await f.registry.recheck(main.id);
+    expect(f.resolve().instanceId).toBe(main.id);
+    live.snapshot = async () => ({ state: "available", authenticated: false });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.resolve).toThrow(/signed out/);
+  });
+
+  it("holds a Main after a failed check before any confirmation this run", async () => {
     const f = await fixture();
     const [main] = f.added;
     expect((await f.useDefault(main.id)).status).toBe(200);

@@ -167,7 +167,8 @@ export function PendingApprovalActions({
   ];
   return (
     // the Terminal skin lists them like a CLI prompt: allow first, numbered
-    <div data-term-choices className="flex flex-wrap items-center justify-end gap-2 px-2 py-2">
+    <div data-term-choices className="flex flex-wrap items-center justify-end gap-2 px-2 py-2"
+      onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}>
       {terminal ? [...choices].reverse() : choices}
     </div>
   );

@@ -1,10 +1,12 @@
 // Event-loop stalls with their start and length. Stats keep only a bucket; the cold-open record
 // names the ones an open sat behind, so a slow open with a fast handler can be told apart.
-import { performance } from "node:perf_hooks";
+import { performance, PerformanceObserver } from "node:perf_hooks";
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import { getCallSites } from "node:util";
 
 const LOOP_STALL_MIN_MS = 1_000;
 const TICK_MS = 1_000;
+const CPU_STEP_MS = 250;
 const KEEP = 64;
 // A gap of minutes is the PC waking from sleep, not a stall.
 const SLEEP_MS = 2 * 60_000;
@@ -21,7 +23,7 @@ const stalls: LoopStall[] = [];
 const listeners = new Set<(stall: LoopStall) => void>();
 let timer: ReturnType<typeof setInterval> | undefined;
 
-let request = "", slowest = 0, query = "", tickNumber = 0;
+let request = "", slowest = 0, query = "", callers = "", tickNumber = 0;
 
 export function noteLoopRequest(label: string): void {
   request = label;
@@ -31,6 +33,13 @@ function timed(ms: number, sql: () => string): void {
   if (ms <= slowest) return;
   slowest = ms;
   query = sql();
+  if (ms > LOOP_STALL_MIN_MS) {
+    callers = getCallSites(24).flatMap(({ scriptName, functionName, lineNumber }) => {
+      const file = scriptName.replaceAll("\\", "/").match(/\/(?:server|shared|src)\/(.+?\.[cm]?[jt]s)$/)?.[1];
+      return file && !/^loop-stalls\.[jt]s$/.test(file) && !scriptName.includes("node_modules")
+        ? [`${file}:${lineNumber} ${functionName || "(anonymous)"}`] : [];
+    }).slice(0, 3).join(" <- ");
+  }
 }
 
 function timeQueries(): void {
@@ -78,18 +87,42 @@ function timeQueries(): void {
 export function watchLoopStalls(): void {
   if (timer) return;
   timeQueries();
+  let faults = process.resourceUsage().majorPageFault, gc = 0;
+  const observer = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) gc += entry.duration;
+  });
+  observer.observe({ entryTypes: ["gc"] });
   let tick = performance.now();
+  let marks = [{ at: tick, cpu: process.threadCpuUsage() }];
+  const mark = (at: number) => marks.push({ at, cpu: process.threadCpuUsage() });
+  setInterval(() => mark(performance.now()), CPU_STEP_MS).unref();
   timer = setInterval(() => {
     tickNumber++;
-    const late = performance.now() - tick - TICK_MS;
+    const now = performance.now();
+    const late = now - tick - TICK_MS;
+    mark(now);
+    const seen = marks;
+    marks = seen.slice(-1);
     tick += late + TICK_MS;
+    const previous = faults;
+    faults = process.resourceUsage().majorPageFault;
+    for (const entry of observer.takeRecords()) gc += entry.duration;
+    const collected = Math.round(gc);
+    gc = 0;
     const cause = [request, query && `${Math.round(slowest)} ms in ${query.replace(/\s+/g, " ").trim().slice(0, 110)}`].filter(Boolean).join(", ");
-    request = query = "";
+    const detail = [cause, callers].filter(Boolean).join(", ");
+    request = query = callers = "";
     slowest = 0;
     if (late < LOOP_STALL_MIN_MS || late >= SLEEP_MS) return;
     const ms = Math.round(late);
     const stall: LoopStall = { start: Date.now() - ms, ms, ...(cause && { cause }) };
-    console.warn(`[loop-stall] ${ms} ms${cause && `: ${cause}`}`);
+    // The hold is the widest gap between two marks.
+    const gap = (i: number) => seen[i]!.at - seen[i - 1]!.at;
+    let end = 1;
+    for (let i = 2; i < seen.length; i++) if (gap(i) > gap(end)) end = i;
+    const from = seen[end - 1]!.cpu, to = seen[end]!.cpu;
+    const used = Math.round((to.user - from.user + to.system - from.system) / 1_000);
+    console.warn(`[loop-stall] ${ms} ms (cpu ${used}, gc ${collected}, faults ${faults - previous})${detail && `: ${detail}`}`);
     stalls.push(stall);
     if (stalls.length > KEEP) stalls.shift();
     for (const listener of listeners) listener(stall);

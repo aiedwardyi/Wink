@@ -272,6 +272,7 @@ declare global {
       /** Reveals a local file in its folder. Rejects like `openFile`. */
       showInFolder?(filePath: string, base?: string): Promise<void>;
       localMediaFile?(file: { path?: string; src?: string }): Promise<string | null>;
+      fileGone?(file: string): Promise<boolean>;
       readMediaImage?(src: string): Promise<{ bytes: Uint8Array; type: string }>;
       saveMediaImage?(src: string, name: string): Promise<boolean>;
       /** Opens a chat's linked file from the PC that has it, under that PC's

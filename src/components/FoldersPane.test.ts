@@ -11,6 +11,7 @@ import * as i18n from "@/lib/i18n";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import * as folders from "@/lib/folders-pane";
 import * as pane from "@/lib/verify-watch";
+import { EditDialog } from "./FoldersDialogs";
 import { FoldersPane } from "./FoldersPane";
 
 const link = vi.hoisted(() => {
@@ -84,6 +85,16 @@ async function show(chat = vi.fn()) {
 }
 
 const paths = () => [...host.querySelectorAll<HTMLElement>(".folders-entry")].map((row) => row.dataset.path);
+function measureRows(height: number) {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(Math.round(height));
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) { return Math.round(paths().indexOf(this.dataset.path) * height); });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.matches(".folders-entry") ? paths().indexOf(this.dataset.path) * height - tree.scrollTop : 0, 400, height);
+  });
+  onTestFinished(() => void vi.restoreAllMocks());
+  const tree = part<HTMLElement>(host, ".folders-tree");
+  return tree;
+}
 function row(path: string) {
   const found = [...host.querySelectorAll<HTMLElement>(".folders-entry")].find((entry) => entry.dataset.path === path);
   if (!found) throw new Error(`no row ${path}`);
@@ -508,6 +519,40 @@ describe("Folders tab", () => {
       expect(paths()).toHaveLength(200);
     });
 
+    it("draws only the new row when a file comes above the others", async () => {
+      await show();
+      await frame();
+      await frame();
+      expect(paths()).toHaveLength(200);
+      const drawn = vi.spyOn(folders, "dateText");
+      onTestFinished(() => drawn.mockRestore());
+      INSIDE[""] = [entry("0.txt", false), ...INSIDE[""]!];
+      await News.tell({ folders: [""], rows: [] });
+      expect(paths()[0]).toBe("0.txt");
+      expect(drawn).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the scroll position of a sort when a listing lands in the same frame", async () => {
+      await show();
+      await frame();
+      await frame();
+      const tree = measureRows(36);
+      tree.scrollTop = 1080;
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+      await click(part(host, '[data-order="size"]'));
+      frames.shift()!(0);
+      const listing = Promise.resolve({ platform: "win32", entries: [...INSIDE[""]!, entry("z.txt", false, 1)], more: false, pin, bin: 2 });
+      vi.spyOn(folders, "listFolder").mockReturnValueOnce(listing);
+      await act(async () => {
+        News.open[0]!.onmessage?.({ data: JSON.stringify({ folders: [""], rows: [] }) });
+        await listing;
+        frames.shift()!(0);
+      });
+      expect(paths()[0]).toBe("z.txt");
+      expect(tree.scrollTop).toBe(1080);
+    });
+
     it("answers a sort before it moves a row", async () => {
       await show();
       const size = part<HTMLElement>(host, '[data-order="size"]');
@@ -652,6 +697,28 @@ describe("Folders tab", () => {
     await vi.waitFor(() => expect(posts).toEqual([{ route: "rename", body: { path: "Brief.pdf", name: "What next?.pdf" } }]));
   });
 
+  it.each(["rename", "move"] as const)("can %s again once a name taken on the server is free", async (kind) => {
+    const edit = { kind, path: "old.txt", dir: false, to: "folder" };
+    const path = kind === "rename" ? "new.txt" : "folder/old.txt";
+    const submit = vi.spyOn(folders, kind === "rename" ? "renameEntry" : "moveEntry")
+      .mockRejectedValueOnce(new Error("exists")).mockResolvedValueOnce({ from: edit.path, path });
+    onTestFinished(() => { submit.mockRestore(); });
+    const onDone = vi.fn();
+    const draw = () => act(async () => root.render(createElement(EditDialog, {
+      edit, botId: "b1", botName: "Bee", names: () => [], onDone, onCancel: vi.fn(),
+    })));
+    await draw();
+    if (kind === "rename") await type(part(document, ".folders-newbox input"), "new");
+    const confirm = () => [...document.querySelectorAll("button")].at(-1)!;
+    await click(confirm());
+    expect(part(document, "[role=alert]").textContent).toBe(i18n.t("folders.inUse"));
+    await draw();
+    expect(confirm().disabled).toBe(false);
+    await click(confirm());
+    expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+    expect(onDone.mock.calls[0]?.[0]).toBe(path);
+  });
+
   it("renames with F2, leaves Enter to the IME while it composes, and sends only files to the Recycle Bin with Del", async () => {
     await show();
     await key(part(row("사건 총람.xlsx"), ".folders-name"), "F2");
@@ -792,14 +859,26 @@ describe("Folders tab", () => {
       expect(lists()).toHaveLength(3);
     });
 
+    it("stays on the same line at 110 percent zoom when a file arrives below it", async () => {
+      INSIDE[""] = Array.from({ length: 2400 }, (_, n) => entry("f" + n, false));
+      await show();
+      await frame();
+      await frame();
+      const tree = measureRows(35.987);
+      tree.scrollTop = 36_000;
+      const drawn = vi.spyOn(folders, "dateText");
+      INSIDE[""] = [...INSIDE[""]!, entry("z.txt", false)];
+      await News.tell({ folders: [""], rows: [] });
+      expect(paths().at(-1)).toBe("z.txt");
+      expect(drawn).toHaveBeenCalledTimes(1);
+      expect(tree.scrollTop).toBe(36_000);
+    });
+
     it("keeps the first row in view where it was, also when that row goes", async () => {
       INSIDE[""] = Array.from({ length: 200 }, (_, n) => entry(`f${String(n).padStart(3, "0")}.txt`, false));
       const many = INSIDE[""];
       await show();
-      const tree = part<HTMLElement>(host, ".folders-tree");
-      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
-      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) { return paths().indexOf(this.dataset.path) * 36; });
-      onTestFinished(() => void vi.restoreAllMocks());
+      const tree = measureRows(36);
       tree.scrollTop = 3610;
       INSIDE[""] = [entry("0.txt", false), ...many];
       await News.tell({ folders: [""], rows: [] });

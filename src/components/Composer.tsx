@@ -68,7 +68,6 @@ import {
   imageSupportForTargets,
   imageSupportNotice,
   intakeFiles,
-  isImageFile,
   isLongPaste,
   movePasteAnchors,
   noteInput,
@@ -98,7 +97,7 @@ import { sendPicture, uploadedFile } from "@/lib/chip-upload";
 import { dropWaitingFiles, filesOf, keepWaitingFiles, needsUpload, waitingText } from "@/lib/waiting-files";
 import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
-import { patchStartFlow, startQuestion, useStartFlow, type PhotoAsk } from "@/lib/start-flow";
+import { patchStartFlow, questionLine, questionsHere, startQuestion, useLanded, useStartFlow, wroteHere, type PhotoAsk } from "@/lib/start-flow";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, groupQuestionAsker, groupRoutingPeople, roomRespondersForComposer } from "@/lib/group-routing";
 import { isAppMakerSend, picksPiece, typedPick } from "../../shared/app-maker";
@@ -130,6 +129,7 @@ import { changeJoinedSend, filesProblem, isRoomPicture, roomHostSeats, roomMenti
 import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { rankByName } from "@/lib/palette-rank";
+import { roomMentionChoices, type MentionChoice } from "@/lib/room-mentions";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { warmCallAudio } from "@/lib/live-call/warm-audio";
 import { dismissCallNote } from "@/lib/live-call/active";
@@ -173,7 +173,15 @@ function mentionQueryAt(text: string, caret: number): { start: number; query: st
   return { start: at, query };
 }
 
-type MentionChoice = { id: string; name: string; bot?: Bot; person?: boolean; agent?: boolean; owner?: string; label?: string };
+// six rows fit whole; where more wait, half a row in view says so
+function fitMentionRows(list: HTMLElement) {
+  const rows = [...list.children] as HTMLElement[];
+  const border = list.offsetHeight - list.clientHeight;
+  const room = list.getBoundingClientRect().bottom - (window.visualViewport?.offsetTop ?? 0) - border - 8;
+  const upTo = (row: HTMLElement, share: number) => row.offsetTop + row.offsetHeight * share;
+  const cut = rows.length > 6 || upTo(rows.at(-1)!, 1) > room ? rows.slice(1, 7).filter((row) => upTo(row, 0.5) <= room).at(-1) : undefined;
+  list.style.maxHeight = cut ? `${upTo(cut, 0.5) + border}px` : "";
+}
 
 export type RoomPerson = { id: string; name: string; owner?: string };
 
@@ -210,6 +218,11 @@ type TerminalSendPreview = {
   draft: ReturnType<typeof saveField<number>>;
   snapshot: TerminalBotSnapshot & { sessionId: string; generation: number; cwd: string };
 };
+
+type FileCheck = { gone?: boolean; warned?: boolean; visit: number };
+const draftFiles = new Map<string, Map<string, FileCheck>>();
+let visit = 0;
+if (typeof window !== "undefined") window.addEventListener("focus", () => visit++);
 
 function composerDraftStore() {
   try {
@@ -380,12 +393,16 @@ export function Composer({
   const approvals = useMemo(() => pendingApprovals(threadMessages, chat), [threadMessages, chat]);
   const approval = approvals[0];
   // a line on its way has its question already: the next one is an ordinary line
-  const waiting = useMemo(() => pinnedQuestion(chat, threadMessages)
-    ? openQuestions(chat).filter(open => !acceptedSends?.some(send => send.answersCard === open.id)) : [], [chat, threadMessages, acceptedSends]);
+  const startFlow = useStartFlow(threadId);
+  const landed = useLanded(threadId);
+  const waiting = useMemo(() => {
+    if (!pinnedQuestion(chat, threadMessages)) return [];
+    const { here } = questionsHere(startFlow, landed, openQuestions(chat), threadMessages);
+    return here.filter(ask => !acceptedSends?.some(send => send.answersCard === ask.id));
+  }, [chat, threadMessages, acceptedSends, startFlow, landed]);
   const pinned = waiting.at(-1) ?? null;
   const asks = approval ? NO_OWNER_ASKS : pinned ? ownerAsks.filter((ask) => !ask.onSend) : ownerAsks;
-  const startFlow = useStartFlow(threadId);
-  const inStartCard = startQuestion(startFlow, waiting, threadMessages);
+  const inStartCard = landed ? undefined : startQuestion(startFlow, waiting, threadMessages);
   const questions = [...(inStartCard ? [] : waiting), ...asks.map((ask) => ask.message)];
   const newest = asks.at(-1)?.message ?? (inStartCard ? undefined : pinned);
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
@@ -436,10 +453,14 @@ export function Composer({
     () => room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : NO_PEOPLE),
     [room?.people, group, hostName, t],
   );
+  const roomChoices = useMemo(
+    () => group || room ? roomMentionChoices(members ?? [], room?.bots ?? teammateBots ?? [], people) : undefined,
+    [group, room, members, teammateBots, people],
+  );
   const editText = useCallback(
     (next: string, pick?: { id: string; at: number; name: string }, caret?: number) => {
       markDraftEdited(draftId);
-      keepMentionPicks(draftId, next, bot ? bots : [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people], caret);
+      keepMentionPicks(draftId, next, roomChoices ?? bots, caret);
       if (pick) noteMentionPick(draftId, pick.id, pick.at, next, pick.name);
       const before = textRef.current;
       textRef.current = next;
@@ -450,7 +471,7 @@ export function Composer({
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments, group, room, members, teammateBots, people, bot, bots],
+    [draftId, setText, setAttachments, roomChoices, bots],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -478,18 +499,26 @@ export function Composer({
   }, []);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  const pendingPicks = useMemo(() => new Set<Set<string>>(), [draftId]);
   // an upload's reload hold ends right after this, so the chip must be in storage by then
   const addAttachments = useCallback(
-    (next: Attachment[], uploads: { id: string; file: File }[] = [], startedAt = 0) => {
+    (next: Attachment[], uploads: { id: string; file: File }[] = [], startedAt = 0, later?: Set<string>) => {
       if (startedAt > noticeAt.current) setAttachmentNotice(null);
       if (next.length) trackFeature("attach.add", { n: next.length });
-      flushSync(() => editAttachments((prev) => [...prev, ...next]));
+      for (const earlier of pendingPicks) {
+        if (earlier === later) break;
+        for (const chip of next) earlier.add(chip.id);
+      }
+      flushSync(() => editAttachments((prev) => {
+        const at = later?.size ? prev.findIndex((chip) => later.has(chip.id)) : -1;
+        return at < 0 ? [...prev, ...next] : [...prev.slice(0, at), ...next, ...prev.slice(at)];
+      }));
       for (const upload of uploads) {
         const chip = next.find((a) => a.id === upload.id);
         if (chip?.kind === "upload") queueUpload(upload.id, upload.file, undefined, saveUpload(draftId, upload.id), chip.shrink, sendPicture(upload.file, chip));
       }
     },
-    [draftId, editAttachments],
+    [draftId, editAttachments, pendingPicks],
   );
   const removeAttachment = useCallback(
     (id: string) => {
@@ -795,33 +824,18 @@ export function Composer({
   const mention = mentionQueryAt(text, caret);
   const candidates = useMemo(() => {
     if (!mention || mention.start === dismissedAt) return [];
-    const pool: MentionChoice[] = room
-      ? [
-          ...(room.bots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
-          ...(room.people ?? []).map((person) => ({ id: person.id, name: person.name, person: true })),
-        ]
-      : group
-      ? [
-          EVERYONE_MENTION,
-          ...(members ?? []).map((member) => ({ id: member.id, name: member.name, bot: member })),
-          ...(teammateBots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
-          ...people.map((person) => ({ id: person.id, name: person.name, person: true })),
-        ]
-      : bots
-          .filter((member) => member.id !== bot?.id && !member.hidden)
-          .map((member) => ({ id: member.id, name: member.name, bot: member }));
+    const pool: MentionChoice[] = roomChoices ?? bots
+      .filter((member) => member.id !== bot?.id && !member.hidden)
+      .map((member) => ({ id: member.id, name: member.name, bot: member }));
     const q = mention.query.trim().toLowerCase();
     // "@Scout " — the full name plus a space — is a COMPLETED tag, not a
     // search: keep the picker closed so Enter sends instead of re-picking
     if (mention.query.endsWith(" ") && pool.some((b) => b.name.toLowerCase() === q)) return [];
-    const found = rankByName(pool, q);
-    // the six end with the name written in full when more than five stand before it
-    const from = Math.max(0, found.findIndex((b) => b.name.toLowerCase() === q) - 5);
-    return found.slice(from, from + 6).map((peer) => {
-      const owner = peer.owner && people.find((person) => person.id === peer.owner);
+    return rankByName(pool, q).map((peer) => {
+      const owner = peer.agent?.owner && people.find((person) => person.id === peer.agent?.owner);
       return owner ? { ...peer, label: t("teamRoom.botOwner", { name: peer.name, owner: owner.name }) } : peer;
     });
-  }, [mention, dismissedAt, bots, bot?.id, group, members, teammateBots, people, room?.people, room?.bots, t]);
+  }, [mention, dismissedAt, bots, bot?.id, roomChoices, people, t]);
   const pickerOpen = candidates.length > 0;
   const written = mention?.query.trim().toLowerCase();
   const highlight = Math.max(0, candidates.findIndex((peer) => (highlightId ? peer.id === highlightId : peer.name.toLowerCase() === written)));
@@ -842,7 +856,39 @@ export function Composer({
     return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
   }, [pickerOpen, mentionStart]);
 
-  useEffect(() => setHighlightId(null), [mention?.start, mention?.query]);
+  const handMarked = useRef<string | null>(null);
+  const markByHand = (id: string) => {
+    handMarked.current = id;
+    setHighlightId(id);
+  };
+  const keepMarkInView = () => {
+    const list = pickerRef.current!;
+    const top = list.scrollTop - 1;
+    const bottom = top + list.clientHeight + 2;
+    const rows = [...list.children] as HTMLElement[];
+    const whole = rows.filter((row) => row.offsetTop >= top && row.offsetTop + row.offsetHeight <= bottom);
+    if (!whole.length || whole.includes(rows[highlight])) return;
+    markByHand((rows[highlight].offsetTop < top ? whole[0] : whole.at(-1)!).dataset.listPress!);
+  };
+  useEffect(() => {
+    handMarked.current = null;
+    setHighlightId(null);
+  }, [mention?.start, mention?.query]);
+  useEffect(() => {
+    if (!pickerOpen) handMarked.current = null;
+    else if (candidates[highlight].id !== handMarked.current) pickerRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [pickerOpen, highlight, written]);
+  useLayoutEffect(() => {
+    const list = pickerRef.current;
+    if (!list) return;
+    fitMentionRows(list);
+    const refit = () => {
+      fitMentionRows(list);
+      keepMarkInView();
+    };
+    window.visualViewport?.addEventListener("resize", refit);
+    return () => window.visualViewport?.removeEventListener("resize", refit);
+  });
 
   useEffect(() => {
     const el = inputRef.current;
@@ -1036,20 +1082,29 @@ export function Composer({
   };
   // a picked file has no chip until its intake ends, so Send waits on the count
   const [preparing, setPreparing] = useState(0);
-  const pickFiles = async (picked: readonly File[], startedAt = performance.now(), onAccepted?: () => void) => {
+  const pickFiles = async (picked: readonly File[], { pasted, onAccepted }: { pasted?: boolean; onAccepted?: () => void } = {}) => {
     if (!picked.length || room?.offline) return;
-    if (room || group?.hosted) {
-      const empty = picked.filter((file) => !file.size);
-      picked = picked.filter((file) => file.size);
-      const kept = attachmentsRef.current.flatMap((a) => (a.kind === "paste" ? [] : [{ name: a.name, size: a.size, type: a.kind === "image" ? a.mime : a.type ?? "" }]));
-      const problem = filesProblem([...kept, ...picked]);
-      showRoomProblem(problem ?? (empty.length ? { key: "teamRoom.emptyFile", vars: { name: empty.map((file) => file.name).join(", ") } } : null));
-      if (problem || !picked.length) return;
-    }
-    onAccepted?.();
-    if (room) return editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
+    const startedAt = performance.now();
+    const later = new Set<string>();
+    pendingPicks.add(later);
     setPreparing((count) => count + 1);
     try {
+      if (pasted) {
+        const files = await rereadEmptyImages(picked, window.ogb?.readClipboardImage);
+        if (files.length < picked.length) showNotice(t("composer.pasteImageFailed"));
+        if (!files.length) return;
+        picked = files;
+      }
+      if (room || group?.hosted) {
+        const empty = picked.filter((file) => !file.size);
+        picked = picked.filter((file) => file.size);
+        const kept = attachmentsRef.current.flatMap((a) => (a.kind === "paste" ? [] : [{ name: a.name, size: a.size, type: a.kind === "image" ? a.mime : a.type ?? "" }]));
+        const problem = filesProblem([...kept, ...picked]);
+        showRoomProblem(problem ?? (empty.length ? { key: "teamRoom.emptyFile", vars: { name: empty.map((file) => file.name).join(", ") } } : null));
+        if (problem || !picked.length) return;
+      }
+      onAccepted?.();
+      if (room) return editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
       const { attachments: added, uploads, copies, notice } = await intakeFiles(picked, {
         t,
         allowImages: engineSupportsImages,
@@ -1057,7 +1112,7 @@ export function Composer({
         shrunkPath: shrunkPicture,
         keepFiles: Boolean(group?.hosted),
       });
-      if (added.length) addAttachments(added, uploads, startedAt);
+      if (added.length) addAttachments(added, uploads, startedAt, later);
       // Keep file-specific failures beside the attachments. A successful
       // overlapping intake must not erase an earlier failure before it is read.
       if (notice) showNotice(notice);
@@ -1071,14 +1126,9 @@ export function Composer({
         });
       }
     } finally {
+      pendingPicks.delete(later);
       setPreparing((count) => count - 1);
     }
-  };
-  const pasteImages = async (pasted: readonly File[]) => {
-    const startedAt = performance.now();
-    const images = await rereadEmptyImages(pasted, window.ogb?.readClipboardImage);
-    if (images.length < pasted.length) showNotice(t("composer.pasteImageFailed"));
-    await pickFiles(images, startedAt);
   };
   const idlePlaceholder = room
     ? t(room.guests ? "composer.roomGuests" : "composer.roomLead", { name: room.name })
@@ -1086,17 +1136,47 @@ export function Composer({
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
   const tooLongNotice = t("composer.tooLongToSend");
+  const missingFileNotice = t("chat.fileLink.missing");
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? Boolean(roomSteers(text, replyTo ?? null, picks)) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
+  const checks = useMemo(() => draftFiles.get(draftId) ?? new Map<string, FileCheck>(), [draftId]);
+  const [recheck, setRecheck] = useState<Set<FileCheck>>();
+  useLayoutEffect(() => {
+    const fileGone = window.ogb?.fileGone;
+    if (preview || !fileGone) return;
+    const paths = new Set(attachments.flatMap((a) => a.kind === "file" && a.local ? [a.path] : a.kind === "upload" && a.localPath ? [a.localPath] : []));
+    for (const path of checks.keys()) if (!paths.has(path)) checks.delete(path);
+    const notice = () => setAttachmentNotice((last) =>
+      [...checks.values()].some((file) => file.warned) ? missingFileNotice : last === missingFileNotice ? null : last);
+    notice();
+    if (!paths.size) return void draftFiles.delete(draftId);
+    draftFiles.set(draftId, checks);
+    const look = () => {
+      for (const path of paths) {
+        const last = checks.get(path);
+        if (last?.visit === visit && !recheck?.has(last)) continue;
+        const file = { ...last, visit };
+        checks.set(path, file);
+        void fileGone(path).then((gone) => {
+          if (checks.get(path) !== file) return;
+          file.gone = gone;
+          if (!gone && file.warned) { file.warned = false; notice(); }
+        }).catch(() => {});
+      }
+    };
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [attachments, checks, draftId, missingFileNotice, preview, recheck]);
   const unsentFiles = attachments.filter((attachment) => attachment.kind === "upload");
   // while the PC is out of reach a line takes its files along and waits with them
   const goesAlong = (chip: UploadAttachment) => {
     const job = jobs.get(chip.id);
     return Boolean(job && (job.phase === "failed" ? job.unreachable : linkDown));
   };
-  const uploading = room
+  const uploading = preparing > 0 || (room
     ? roomSending || unsentFiles.some((attachment) => !roomFile(attachment.id))
-    : preparing > 0 || !unsentFiles.every(goesAlong) || attachments.some((a) => a.kind === "file" && jobs.get(a.id)?.phase === "uploading");
+    : !unsentFiles.every(goesAlong) || attachments.some((a) => a.kind === "file" && jobs.get(a.id)?.phase === "uploading"));
   // the question the words in the box were begun for: it stays theirs when another arrives, or when it closes
   const [answering, setAnswering] = useState<DraftQuestion | null>(null);
   const answerFor = (asked: DraftQuestion | null) => {
@@ -1107,12 +1187,13 @@ export function Composer({
   const freeDraft = (id: string) => { if (answering?.id === id && !answering.own) answerFor(null); };
   const answeringHidden = useQuestionHidden(answering?.id ?? "");
   const answerable = question && isAskUserCard(question) && (ownerAsk ? !ownerAsk.head : group || startFlow && !question.card?.options?.length) ? question : null;
-  const answerableHidden = useQuestionHidden(answerable?.id ?? "");
+  const questionHidden = useQuestionHidden(question?.id ?? "");
+  const shownQuestion = inStartCard ?? (!questionHidden && !ownerAsk ? question : undefined);
   const openedRevision = useMemo(() => draftRevision(draftId), [draftId]);
   useEffect(() => {
     const typedHere = draftRevision(draftId) !== openedRevision;
     const stepped = questionPick && !questionPick.typed && questionPick.id === answerable?.id;
-    const begun: DraftQuestion | null = (questionPick || typedHere) && answerable && !answerableHidden
+    const begun: DraftQuestion | null = (questionPick || typedHere) && answerable && !questionHidden
       ? { id: answerable.id, options: answerable.card!.options, picked: stepped || undefined, own: ownerAsk?.onAnswer && answerable.from?.botId }
       : null;
     const saved = group ? undefined : privateQuestion(draftId);
@@ -1127,7 +1208,7 @@ export function Composer({
   const answerTo = (line: string, picks?: readonly string[]) => {
     const options = answering?.options;
     const ideas = inStartCard?.id ?? (answeringHidden ? undefined : answering?.id);
-    const typed = replyTo ? undefined : typedPick(line.trim(), waiting, () => threadMessages.toReversed());
+    const typed = replyTo || !shownQuestion ? undefined : typedPick(line.trim(), [shownQuestion], () => threadMessages.toReversed());
     if (typed) return typed;
     if (ideas && !replyTo && (inStartCard?.card?.options?.includes(line.trim()) || picksPiece(threadMessages, { id: "", role: "user", kind: "text", at: 0, text: line, answersCard: ideas }))) return ideas;
     if (!answering || replyTo || (options?.length && !answering.picked && questionPick?.id !== answering.id && !options.includes(line.trim()))) return undefined;
@@ -1228,7 +1309,7 @@ export function Composer({
       after: failed.after,
       mentionIds: failed.mentionIds,
       mentionAt: failed.mentionAt,
-      keep: { draftId, text: failed.text, pasted: failed.pasted, picks: failed.picks, ...filesOf(line), ...took },
+      keep: { draftId, text: failed.text, pasted: failed.pasted, picks: failed.picks, shownQuestion: failed.shownQuestion, ...filesOf(line), ...took },
       onError: () => {
         result("error");
         if (failed.questionId) return restoreDraft({ ...failed, draftId, revision: draftRevision(draftId), requestText: line.requestText, attachments: line.attachments, reply: null });
@@ -1244,6 +1325,7 @@ export function Composer({
           mentionAt: failed.mentionAt,
           picks: failed.picks,
           questionId: failed.questionId,
+          shownQuestion: failed.shownQuestion,
           ...unsentChips(line.attachments),
           ...took,
         });
@@ -1256,6 +1338,7 @@ export function Composer({
         onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
       });
     }
+    if (!failed.questionId) wroteHere(threadId, failed.sendId);
     messageSent();
   };
   const send = (requestedAfter = false) => {
@@ -1279,10 +1362,17 @@ export function Composer({
     }
     const liveText = composerSendSourceText(inputRef.current?.value, text);
     const mentionIds = groupPicks(liveText);
-    const refused = () => {
+    const refused = (notice?: string) => {
       const retry = restoredSendId(draftId);
       trackButton(retry ? "retry" : "send", retry ?? draftId, "error");
+      if (notice) showNotice(notice);
     };
+    const missing = [...checks.values()].filter((file) => file.gone);
+    if (missing.length) {
+      for (const file of missing) file.warned = true;
+      setRecheck(new Set(missing));
+      return refused(missingFileNotice);
+    }
     if (carriesPicture("", attachments)) {
       const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionIds);
       if (support !== "supported") {
@@ -1293,11 +1383,7 @@ export function Composer({
     }
     const t = unsentFiles.length ? waitingText(liveText, attachments) : composeMessage(liveText, attachments);
     if (!t) return;
-    if (!fitsOneSend(t)) {
-      refused();
-      showNotice(tooLongNotice);
-      return;
-    }
+    if (!fitsOneSend(t)) return refused(tooLongNotice);
     const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(t.replace(LOCAL_TAG, ""))) : null;
     if (roomTooLong) {
       refused();
@@ -1307,6 +1393,7 @@ export function Composer({
     hapticTick();
     const restored = restoredSendId(draftId);
     const replyToId = replyTo?.id ?? replyDraft(threadId);
+    const questionId = answerTo(liveText, mentionIds);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
@@ -1322,11 +1409,11 @@ export function Composer({
       mentionIds,
       mentionAt: mentionPlaces(draftId),
       picks: draftPicks(draftId),
-      questionId: answerTo(liveText, mentionIds),
+      questionId: group || questionId === shownQuestion?.id ? questionId : undefined,
+      shownQuestion: group ? undefined : shownQuestion?.id ?? "",
     };
     const result = trackButton(restored ? "retry" : "send", sentDraft.sendId);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
-    setAttachmentNotice(null);
     // a line leaves the box only once it is kept or on its way
     let kept = true;
     const onNoRoom = () => {
@@ -1374,17 +1461,16 @@ export function Composer({
         threadId,
         after,
         onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
-        keep: { draftId, text: liveText, pasted: sentDraft.pasted, picks: sentDraft.picks, ...filesOf(sentDraft), onNoRoom },
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted, picks: sentDraft.picks, shownQuestion: sentDraft.shownQuestion, ...filesOf(sentDraft), onNoRoom },
         onError: () => { result("error"); return restoreDraft(sentDraft); },
       });
       if (!kept) takeQueuedDraft(sentDraft.sendId);
     }
     if (!kept) return;
+    if (!sentDraft.questionId) wroteHere(threadId, sentDraft.sendId);
+    setAttachmentNotice(null);
     takeRestoredSendId(draftId);
     setMentionPicks(draftId, undefined);
-    // Clear the live box before React re-renders so a second Enter in this
-    // tick cannot resend the same line, and the next fill+Enter reads the
-    // new DOM value instead of a stale QUEUE-0 draft.
     if (inputRef.current) inputRef.current.value = "";
     setText("");
     for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
@@ -1631,7 +1717,8 @@ export function Composer({
             ref={pickerRef}
             role="listbox"
             aria-label={t("composer.tagBot")}
-            className="absolute bottom-full left-2 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-hairline/40 bg-raised shadow-lg"
+            onScroll={keepMarkInView}
+            className="absolute bottom-full left-2 z-20 mb-2 w-72 overflow-y-auto overscroll-contain rounded-xl border border-hairline/40 bg-raised shadow-lg"
           >
             {candidates.map((peer, i) => (
               <button
@@ -1640,7 +1727,7 @@ export function Composer({
                 role="option"
                 aria-selected={i === highlight}
                 onClick={() => pickMention(peer)}
-                onMouseEnter={() => setHighlightId(peer.id)}
+                onMouseMove={() => markByHand(peer.id)}
                 className={cn(
                   "flex w-full items-center gap-2.5 px-3 py-2 text-left",
                   i === highlight ? "bg-raised-hover" : "",
@@ -1658,11 +1745,7 @@ export function Composer({
                     size={24}
                   />
                 ) : peer.agent ? (
-                  <RoomBotAvatar
-                    bot={(room?.bots ?? (group ? roomTeamBots(group) : [])).find((roomBot) => roomBot.id === peer.id) ?? peer}
-                    state="happy"
-                    size={24}
-                  />
+                  <RoomBotAvatar bot={peer.agent} state="happy" size={24} />
                 ) : (
                   <span className="flex size-6 items-center justify-center rounded-full bg-raised text-ink-secondary">
                     <Users size={14} aria-hidden="true" />
@@ -1671,6 +1754,7 @@ export function Composer({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-medium text-ink">{peer.label ?? peer.name}</span>
                   {peer.bot && <BotModelLine bot={peer.bot} dot />}
+                  {peer.agent?.model && <BotModelLine bot={peer.agent.model} dot />}
                 </span>
                 <span className="shrink-0 text-xs text-ink-secondary">{peer.person ? t("composer.person") : away?.ids.has(peer.id) ? t("chrome.deviceOffline") : peer.bot || peer.agent ? t("composer.agent") : t("composer.channel")}</span>
               </button>
@@ -1811,7 +1895,7 @@ export function Composer({
               key={question.id}
               message={question}
               head={ownerAsk?.head}
-              showDetails={!group && !ownerAsk && question.card?.details?.some(Boolean) && isAppMakerSend(threadMessages.findLast((m) => m.role === "user" && !m.answersCard) ?? {})}
+              showDetails={!group && !ownerAsk && question.card?.details?.some(Boolean) && isAppMakerSend(questionLine(question, threadMessages) ?? {})}
               askerName={questionAsker}
               count={questions.length}
               index={questionIndex}
@@ -1846,6 +1930,7 @@ export function Composer({
             <span className="min-w-0 flex-1">{attachmentNotice}</span>
             <button
               onClick={() => {
+                for (const file of checks.values()) file.warned = false;
                 showNotice(null);
                 focusComposerOnSend(inputRef.current);
               }}
@@ -1930,7 +2015,7 @@ export function Composer({
             allowImages={engineSupportsImages}
             onNotice={showNotice}
             localFile={room ? roomPicture : undefined}
-            onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusIfVisible))}
+            onDropFiles={(files) => void holdReload(pickFiles(files, { onAccepted: focusIfVisible }))}
             dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
             quote={(replyTo || savedReply) && <ReplyQuote message={quote} fallbackName={room ? replyTo?.author?.name : bot?.name} onClear={onClearReply && (() => {
               onClearReply();
@@ -1946,7 +2031,7 @@ export function Composer({
             multiple
             className="hidden"
             onChange={(e) => {
-              void holdReload(pickFiles(Array.from(e.target.files ?? []), performance.now(), () => focusIfVisible(true)));
+              void holdReload(pickFiles(Array.from(e.target.files ?? []), { onAccepted: () => focusIfVisible(true) }));
               if (photoAsk.current?.wanted() && e.target.files?.length && !text.trim()) setText(photoAsk.current.ask);
               photoAsk.current = undefined;
               // same file twice in a row still fires onChange
@@ -1995,11 +2080,9 @@ export function Composer({
             setDismissedAt(null);
           }}
           onPaste={(e) => {
-            const imageFiles = Array.from(e.clipboardData.files).filter((file) => room || group?.hosted || isImageFile(file));
-            if (imageFiles.length) {
+            if (e.clipboardData.files.length) {
               e.preventDefault();
-              // same intake as a pick, so an oversized image takes the big-file route
-              void holdReload(pasteImages(imageFiles));
+              void holdReload(pickFiles(Array.from(e.clipboardData.files), { pasted: true }));
               return;
             }
             // a wall of text becomes a chip instead of burying the input
@@ -2066,12 +2149,14 @@ export function Composer({
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
                 const delta = e.key === "ArrowDown" ? 1 : -1;
+                handMarked.current = null;
                 setHighlightId(candidates[(highlight + delta + candidates.length) % candidates.length].id);
                 return;
               }
               const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50, hangul: compositionHangulRef.current };
               if ((isComposerEnterKey(e) && (modUsed.current || (!e.ctrlKey && !e.metaKey)) && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
                 e.preventDefault();
+                keyedHere.current.delete(key);
                 pickMention(candidates[highlight]);
                 return;
               }

@@ -848,10 +848,30 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   const exiting = new Set();
   let stallTimer = null;
   let watched = null;
+  // A mounted terminal resumes without another open. Drain before its hidden output can overflow.
+  let mounted = null;
+  const newGap = () => ({ data: "", sizes: [] });
+  const showOutput = (session, data, seq) => {
+    const hidden = session.botPane && session.id !== watched;
+    if (hidden || (session.id === mounted?.id && mounted.gap)) {
+      if (session.id !== mounted?.id) return;
+      const { cols, rows } = session;
+      const gap = mounted.gap ??= newGap();
+      const last = gap.sizes.at(-1);
+      if (last?.cols !== cols || last.rows !== rows) gap.sizes.push({ at: gap.data.length, cols, rows });
+      gap.data += data;
+      if (hidden && gap.data.length < OUTPUT_LIMIT) return;
+      mounted.gap = null;
+      return emit(session, "terminal:data", { id: session.id, ...gap, seq });
+    }
+    emit(session, "terminal:data", { id: session.id, data, seq });
+  };
   const watchPane = (id) => {
     const left = sessions.get(watched);
     if (left) left.viewedAt = now();
     watched = id;
+    const session = sessions.get(id);
+    if (session && mounted?.id === id && mounted.gap?.data) showOutput(session, "", session.seq);
   };
   // A late report can still cancel an exit note after the pane is gone.
   const exitNotes = new Set();
@@ -1256,7 +1276,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         }
       }
       if (!waiting && !limit && nudgeApiBlip(session, text, at, AGENT_BUSY_RE.test(text), (data) => typeIntoPane(session, data))) continue;
-      const capacity = !waiting && session.engine === "codex" && codexCapacity(session.screen.snapshot({ maxScrollbackChars: 0 }));
+      const capacity = !waiting && session.engine === "codex" && text.includes("›")
+        && /c\s*a\s*p\s*a\s*c\s*i\s*t\s*y/u.test(text) && codexCapacity(session.screen.snapshot({ maxScrollbackChars: 0 }));
       const own = session.engine === "agy" ? agyWaits(text) : session.engine === "claude" && agentJobsRunning(text, true);
       const threshold = capacity ? CODEX_CAPACITY_WAIT_MS : limit || session.agentSeen && !own ? stallMs : session.agentSeen && session.engine === "agy" ? AGY_HOLD_MS : session.agentSeen && !AGENTS_RUNNING_RE.test(text) ? WAIT_HOLD_MS : JOBS_HOLD_MS;
       if (session.stallFired && (limit || capacity || AGENT_BUSY_RE.test(text) || session.stallPosts > STALL_REPEATS || at <= session.stallRepeatAt)) continue;
@@ -1656,10 +1677,12 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       try {
         session.screen.consume(data);
       } catch {}
-      if (session.hostStart && hostRefusal(session.remote.host, session.screen.text())) session.hostStart = null;
+      let currentText;
+      const readScreen = () => currentText ??= session.screen.text();
+      if (session.hostStart && hostRefusal(session.remote.host, readScreen())) session.hostStart = null;
       session.stood = null;
-      if (session.line) standing(session);
-      session.accept?.();
+      if (session.line) standing(session, readScreen());
+      session.accept?.(readScreen());
       session.wake?.();
       let shown = data;
       if (handshake && !session.adopting) {
@@ -1688,7 +1711,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const engine = session.engine;
         const startup = session.claudeOnboarding;
         const frame = session.claudeStartupFrame = {};
-        const screenText = session.screen.text();
+        const screenText = readScreen();
         if (engine === "claude" && (AGENT_BUSY_RE.test(screenText) || claudeChatPrompt(screenText) || session.workerSession?.confirmed)) {
           if (startup) startup.active = false;
           session.claudeTrustAnswered = true;
@@ -1728,22 +1751,23 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       }
       if (session.worker && !session.agentSeen) {
         const chunk = parsed.text.replace(/\s+/g, "");
-        const output = chunk.includes(session.agentCommand) ? chunk : session.screen.text().replace(/\s+/g, "");
+        const output = chunk.includes(session.agentCommand) ? chunk : readScreen().replace(/\s+/g, "");
         const start = output.lastIndexOf(session.agentCommand);
         if (start !== -1) {
           session.agentEchoed = true;
           session.agentSeen = output.length > start + session.agentCommand.length;
         } else if (session.agentEchoed && parsed.text.trim()) session.agentSeen = true;
       }
-      for (const finished of session.finished) if (finished.text === null) finished.text = session.screen.text();
-      if (now() - session.resizedAt >= RESIZE_REPAINT_MS) {
-        const busy = AGENT_BUSY_RE.test(session.screen.text());
+      for (const finished of session.finished) if (finished.text === null) finished.text = readScreen();
+      if (session.botPane && now() - session.resizedAt >= RESIZE_REPAINT_MS) {
+        const text = readScreen();
+        const busy = AGENT_BUSY_RE.test(text);
         if (busy) {
           // Past the trust menu, so stop scanning every chunk for it.
-          if (session.engine !== "agy" || !/^[ \t]*[\u2800-\u28ff]\s+Signing in\.\.\.[ \t]*$/mu.test(session.screen.text())) session.claudeTrustAnswered = true;
+          if (session.engine !== "agy" || !/^[ \t]*[\u2800-\u28ff]\s+Signing in\.\.\.[ \t]*$/mu.test(text)) session.claudeTrustAnswered = true;
           session.autoNote = null;
           // Claude compacts an idle pane on its own before its prompt cache expires; that is not the worker moving.
-          if (session.engine !== "claude" || !CLAUDE_COMPACTING_RE.test(session.screen.text())) session.idleCompacting = false;
+          if (session.engine !== "claude" || !CLAUDE_COMPACTING_RE.test(text)) session.idleCompacting = false;
           else if (!session.agentBusy) session.idleCompacting = true;
           // A final spinner or repaint after DONE is still the same task.
           const resumed = !session.doneReported && !session.idleCompacting && session.worker && session.reportAt >= session.stallArmedAt && now() > session.reportAt
@@ -1762,7 +1786,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (parsed.bell && session.activityArmed) reportAttention(session, "bell");
       if (!parsed.bell && echo.text.trim()) scheduleActivity(session);
       const seq = ++session.seq;
-      if (shown && !session.adopting) emit(session, "terminal:data", { id: session.id, data: shown, seq });
+      if (shown && !session.adopting) showOutput(session, shown, seq);
       if (shown && session.viewers.size) fanOut(session, { seq, data: shown });
     });
   };
@@ -2013,7 +2037,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.reminded = moved.reminded;
       // Open views still show the old program's screen.
       const reset = { data: "\x1bc", seq: ++session.seq };
-      emit(session, "terminal:data", { id: session.id, ...reset });
+      showOutput(session, reset.data, reset.seq);
       fanOut(session, reset);
       mapEvents.emit(session.botId);
     }
@@ -2315,8 +2339,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const line = session.draft = draftLine(session, data);
     if (before === null || !line.trim()) return;
     const taken = lineReceipt(screen, before, line);
-    session.accept = () => {
-      if (standing(session) || !taken()) return;
+    session.accept = (text = screen.text()) => {
+      if (standing(session, text) || !taken(text)) return;
       Object.assign(session, { accept: null, draft: null, waits: false, cardAt: entered.at });
       recordRun(session, line);
       session.wake?.();
@@ -2348,6 +2372,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const result = session.pty.resize(cols, rows);
     session.screen.resize(cols, rows);
     session.output.resize(cols, rows);
+    if (session.id === mounted?.id && (cols !== session.cols || rows !== session.rows)) mounted.gap ??= newGap();
     session.cols = cols;
     session.rows = rows;
     if (session.viewers.size) fanOut(session, { cols, rows });
@@ -2384,6 +2409,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (input.sessionId !== undefined) {
         const session = sessions.get(input.sessionId);
         if (!session?.botPane || session.botId !== input.botId || session.owner !== event.sender || session.retired || active.get(session.key) !== session.id) throw new Error("Unknown terminal");
+        mounted = { id: session.id, gap: null };
         return snapshot(session);
       }
       return openMain(event, input);
@@ -2403,6 +2429,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       authorize(event);
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IPC bot ids cross the untyped preload boundary.
       if (typeof botId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) throw new Error("Invalid bot");
+      if (sessions.get(mounted?.id)?.botId === botId) mounted = null;
       const key = `${event.sender.id}:${botId}`;
       const operation = pending.get(key);
       // A pre-start belongs to no panel, so a panel unmounting cannot cancel it.
@@ -2420,7 +2447,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       watchPane(id);
     },
     /** A page that loads anew shows no terminal yet. */
-    unwatch: () => watchPane(null),
+    unwatch() { mounted = null; watchPane(null); },
     acknowledge(event, id) {
       const session = owned(event, id);
       clearActivityTimer(session);
@@ -3035,7 +3062,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.output.resize(cols, rows);
       };
       pty.onSize?.(setSize);
-      return replayed.then(() => {
+      return replayed.then(async () => {
+        if (session.retired) return null;
+        await paneRuns?.adopted(run.id, session.generation);
         if (session.retired) return null;
         setSize(pane);
         const at = now();
@@ -3063,7 +3092,6 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         }
         if (session.exitCode === null) paneCleanup?.opened(session);
         active.set(session.key, session.id);
-        paneRuns?.adopted(run.id, session.generation);
         // A run that ended while the app was away is told once; its record must not bring it back again.
         const saved = !running && paneRuns?.ended(run.id);
         if (session.exitCode !== null || pty.hosted?.()) pty.endSaved?.(running || saved !== false);

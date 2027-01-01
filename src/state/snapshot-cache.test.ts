@@ -97,6 +97,22 @@ describe("snapshot cache on a full store", () => {
     expect(saved?.live).toBeUndefined();
   });
 
+  it("keeps all three histories before an earlier approval when space runs out", () => {
+    const full = storage();
+    const setItem = full.setItem.bind(full);
+    full.setItem = (key, value) => {
+      if (value.length > 16_750) throw new DOMException("Full", "QuotaExceededError");
+      setItem(key, value);
+    };
+    const messages = Array.from({ length: 50 }, (_, at): Message => ({ id: String(at), at, role: "bot", kind: "text", text: "Update " + at }));
+    const earlierRequests: Message[] = [{ id: "read", at: -1, role: "bot", kind: "options", card: { title: "Read file?", requestId: "read", subtitle: "folder/".repeat(1_100), options: ["Allow", "Deny"] } }];
+    const bots = [bot(messages), { ...bot(messages), id: "b2", threadId: "t2", earlierRequests }];
+    const room: Group = { id: "g1", threadId: "tg1", name: "Crew", memberIds: ["b1", "b2"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages };
+    writeSnapshotCache({ bots, groups: [room], selectedId: "b1", live: { t1: "word ".repeat(4_000) } }, full);
+    const saved = readSnapshotCache(full)!;
+    expect([...saved.bots, ...saved.groups].map(chat => chat.messages.length)).toEqual([50, 50, 50]);
+  });
+
   it("still saves the bot list and profile when the whole snapshot is over quota", () => {
     const full = storage();
     const setItem = full.setItem.bind(full);

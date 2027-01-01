@@ -65,6 +65,7 @@ import {
   sendDoorState,
   sendOwnerAsks,
   setTeamBotsWorking,
+  teamBotsAway,
   teamBotTurns,
   teamBotsWorking,
   trackDoorSocket,
@@ -136,7 +137,7 @@ export interface RoomDoorDeps {
   /** The host's Settings photo path; their room photo shows only while it still matches. */
   hostAvatar?(): string | undefined;
   /** The bot answering on a thread now, and the line it answers. */
-  turnLine?(threadId: string): { from: { botId: string }; turnLineId?: string; stopped?: true } | undefined;
+  turnLine?(threadId: string): { from: { botId: string }; turnLineId?: string; since?: number; stopped?: true } | undefined;
   /** Bots answering in slots of their own, beside the main speaker or in a tagged question to several. */
   replying?(threadId: string): { id: string; since: number; slot: string; short?: boolean }[];
   /** The host's bots whose turn in this chat is not over: an answer may still come. */
@@ -302,7 +303,7 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
   });
   onDoorStreamsChanged((roomId, personId) => {
     // a PC that went away takes its bots' working line with it
-    if (!doorStreamCount(roomId, personId)) setTeamBotsWorking(roomId, personId, []);
+    if (!doorStreamCount(roomId, personId)) teamBotsAway(roomId, personId);
     pushRoomStatus(roomId);
     runEarlyTags(roomId);
   });
@@ -424,7 +425,8 @@ function roomStatus(group: HostedGroup, open: readonly Message[], reads?: Promis
   const beside = (door!.deps.replying?.(group.threadId) ?? []).filter((run) => group.memberIds.includes(run.id) && !(run.short && run.id === group.busyBotId));
   const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) && !beside.some((run) => run.id === group.busyBotId) ? group.busyBotId : undefined;
   const stopped = (slot: string, id: string) => { const turn = door!.deps.turnLine?.(slot); return turn?.from.botId === id && turn.stopped; };
-  const speaking = busy && !stopped(group.threadId, busy) ? busyTurn(group.threadId, busy, last?.id === busy ? last.since : Date.now(), group.threadId, reads) : undefined;
+  const turn = door!.deps.turnLine?.(group.threadId);
+  const speaking = busy && !stopped(group.threadId, busy) ? busyTurn(group.threadId, busy, turn?.from.botId === busy && turn.since || (last?.id === busy ? last.since : Date.now()), group.threadId, reads) : undefined;
   const replying = beside.filter((run) => !stopped(run.slot, run.id)).map(({ id, since, slot }) => busyTurn(slot, id, since, group.threadId, reads));
   const { waiting } = roomQuestions(group, open);
   const helpers = sharedHelpers(roomId);
@@ -1288,7 +1290,7 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   const state = doorState(group, person);
   const pending = groupAsks(group);
   const initial = pending instanceof Promise ? undefined : pushQuestions(group, pending);
-  setTeamBotsWorking(roomId, person.id, []);
+  teamBotsAway(roomId, person.id);
   const open = openDoorStream(roomId, person.id, res, url.searchParams.get("with") === "bots", largeFiles, media);
   const asks = pending instanceof Promise ? await pending : pending;
   const questions = initial ?? pushQuestions(group, asks);

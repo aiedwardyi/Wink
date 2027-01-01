@@ -63,8 +63,12 @@ class Probes extends Map<InstanceId, Probe> {
   override set(id: InstanceId, probe: Probe, restored = false) {
     const { state, authenticated, account } = probe.snapshot;
     if (!restored) delete probe.retainedSignIn;
+    const previous = this.get(id)?.snapshot;
     if (authenticated !== undefined) this.confirmed.set(id, { authenticated, account });
-    else if (state === "available" && this.signedIn(id)) {
+    else if (probe.snapshot.signInPending && previous?.state === "available" && previous.authenticated === true) {
+      probe.snapshot = { ...previous, signInPending: true };
+      probe.retainedSignIn = true;
+    } else if (state === "available" && this.signedIn(id)) {
       probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
       probe.retainedSignIn = true;
     }
@@ -221,7 +225,7 @@ export class ProviderRegistry {
           enabled: entry.enabled ?? true,
           ...(probe?.modelKey && { cachedModels: { key: probe.modelKey, models: probe.models } }),
           config,
-          ...(entry.account ? { account: entry.account } : {}),
+          ...(entry.account ? { account: entry.account, waitForLogin: () => this.waitForLogin(instanceId) } : {}),
           // A provider reload defers like a cold load where the check would start the CLI in a missing home; Sign In creates it.
           ...(entry.account && (options?.deferAccountAuth || missingAccountHome(entry.account)) ? { deferAccountAuth: true } : {}),
         });
@@ -428,28 +432,41 @@ export class ProviderRegistry {
   }
   /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
-  private signInChanged(id: InstanceId, live: ProviderInstance, answer: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) {
+  private signInChanged(id: InstanceId, live: ProviderInstance, answer: Partial<ProviderSnapshot>) {
     const probe = this.probed.get(id);
     if (this.get(id) !== live || this.logins.verifying(id) || !probe) return;
     const pending = this.signInPending(id);
     const own = this.accounts.has(id);
     if (own && !pending) return;
-    if (pending && (own || this.accountBlocked(id))) {
+    const blocked = this.accountBlocked(id) && !(this.unverifiedAccounts.has(id) && !this.accountHolds.has(id) && !this.signingOut.has(id));
+    if (pending && blocked) answer = {};
+    else if (own && answer.authenticated && !answer.accountIdentity) {
       const entry = this.byId.get(id);
-      // An added account is let in only by a whole check, which reads the answer just kept.
-      if (answer.authenticated && entry && !this.accountBlocked(id)) return void (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan()));
-      answer = {};
+      if (entry) return void (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan()));
     }
     const retained = live.driverKind === "claudeAgent" && probe.retainedSignIn;
     const { authenticated, account } = answer;
     const reason = "reason" in answer ? answer.reason : probe.snapshot.reason;
     if (!retained && !pending && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account && probe.snapshot.reason === reason) return;
-    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account, reason, ...(pending && { signInPending: undefined, authChecked: true }) } });
+    const snapshot = { ...probe.snapshot, authenticated, account, reason, ...(pending && { signInPending: undefined, authChecked: true, accountIdentity: answer.accountIdentity, accountAuthenticated: answer.accountAuthenticated }) };
+    if (own && !blocked) void this.accountIdentity?.(id, snapshot).catch(() => { console.error("Account check could not be saved"); });
+    this.probed.set(id, { ...probe, snapshot });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
   }
   /** Its sign-in check outlasted the wait; the answer still comes through signInChanged. */
   signInPending(id: string) { return this.probed.get(id)?.snapshot.signInPending === true; }
+  canWaitForLogin(id: string) {
+    return !!this.get(id)?.afterSignInCheck && (this.probing.has(id) || this.signInPending(id));
+  }
+  waitForLogin(id: string) {
+    const live = this.get(id);
+    const late = () => this.signInPending(id) && this.get(id) === live ? live?.afterSignInCheck?.(async () => {}) : undefined;
+    if (!this.accounts.has(id)) return this.probed.signedIn(id) === false ? late() : undefined;
+    if (!this.canWaitForLogin(id) || live?.matchesLogin?.() !== undefined) return;
+    const check = this.probing.get(id);
+    return check ? check.then(late) : late();
+  }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
   /** The sign-in a check started now finds, as a row shows it (shownLogin): the check's own answer, never the row's. */
   async checkedLogin(id: InstanceId) {
@@ -967,11 +984,12 @@ export class ProviderRegistry {
         // Identity observation must not count its own completed probe as live work.
         this.probing.delete(id);
         if (this.logins.verifying(id)) return this.probed.get(id) ?? CHECKING;
+        const checked = probe.snapshot;
         this.probed.set(id, probe);
         this.probeVersion += 1;
-        if (recheck && probe.snapshot.authenticated === true && this.signedOutBase(id, probe.snapshot)) this.blockAccount(id, false);
+        if (recheck && checked.authenticated === true && this.signedOutBase(id, checked)) this.blockAccount(id, false);
         if (entry.live?.account) {
-          try { await this.accountIdentity?.(id, probe.snapshot); }
+          try { await this.accountIdentity?.(id, checked); }
           catch (error) {
             const failed = { ...probe, snapshot: { state: "unavailable" as const, reason: error instanceof Error ? error.message : String(error) } };
             if (this.byId.get(id) === entry && this.probed.get(id) === probe) {
@@ -1072,7 +1090,7 @@ export class ProviderRegistry {
     if (driver?.driverKind === "claudeAgent" && probe.retainedSignIn) snapshot.retainedSignIn = true;
     // Every row shows the last confirmed sign-in, whatever this check found of the CLI.
     const confirmed = probe === this.probed.get(entry.instanceId) ? this.probed.signedIn(entry.instanceId) : undefined;
-    if (snapshot.authenticated === undefined && confirmed !== undefined) {
+    if (snapshot.authenticated === undefined && confirmed !== undefined && !probe.snapshot.signInPending) {
       snapshot.authenticated = confirmed;
       if (!confirmed) delete snapshot.authChecked;
     }

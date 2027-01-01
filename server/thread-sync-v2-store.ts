@@ -1892,7 +1892,6 @@ export function createThreadSyncV2Store(app: SyncStoreHost, enabled = true) {
     return withMessageTransaction((db) => ({
       threads: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_migration").get()!.n),
       completed: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_migration WHERE phase = 'done'").get()!.n),
-      rows: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_snapshot").get()!.n),
       published: Number(db.prepare("SELECT COALESCE(SUM(published), 0) AS n FROM sync_v2_migration").get()!.n),
       pendingSources: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_sources WHERE done = 0").get()!.n),
       errors: db.prepare("SELECT thread, error FROM sync_v2_migration WHERE error IS NOT NULL").all().map((row) => ({ threadId: String(row.thread), error: String(row.error) })),
@@ -1982,7 +1981,7 @@ export function createThreadSyncV2Store(app: SyncStoreHost, enabled = true) {
       const status = migrationStatus();
       if (status.threads && status.threads === status.completed) {
         withMessageTransaction((db) => db.prepare("UPDATE sync_v2_migration_log SET ended = 1 WHERE id = 1").run());
-        console.log(`chat sync v2: migration complete (${status.threads} threads, ${status.rows} local rows, ${status.published} versions)`);
+        console.log(`chat sync v2: migration complete (${status.threads} threads, ${status.published} versions)`);
       }
     }
     const openThread = host.openThread?.();

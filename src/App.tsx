@@ -23,7 +23,7 @@ import {
   type TerminalAttention,
 } from "@/state/store";
 import { collapsedUnreadCount, unreadConversationCount } from "@/lib/unread";
-import { anyChatNeedsYou } from "@/lib/open-question";
+import { anyChatNeedsYou, openQuestions } from "@/lib/open-question";
 import { anyRoutineRinging, routineChatOnScreen } from "@/lib/routine-ring";
 import { useArrivalGlow } from "@/lib/arrival-glow";
 import { listedGroups, preferredStartupSelectionId } from "@/lib/sidebar-order";
@@ -64,7 +64,7 @@ import { useRowsToPage } from "@/lib/thread-stream";
 import { hydrationTurnThread } from "@/lib/turn-stage";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, paneTabs, type PaneHop, PANE_TOOLS, setFront, takeTurn, useAutoShow, useCheckThread, useMapThread, useMediaThread, useFoldersThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
-import { landStart } from "@/lib/start-flow";
+import { landStart, questionsHere, useLanded, useStartFlow } from "@/lib/start-flow";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -540,7 +540,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, [state.selectedId]);
   // The desktop app never calls setFront, so what opens over or beside the chat ends a waiting tap's turn here.
   useEffect(() => void takeTurn(), [modalOpen, state.settingsOpen, state.inspectorOpen]);
-  const paneFree = !watch && !drawerOpen && !terminalCovers && slotPanels.every((panel) => panel === "show");
+  const landed = useLanded(watchChat?.threadId ?? "");
+  const flow = useStartFlow(watchChat?.threadId ?? "");
+  const choosing = landed || flow?.open || bot && questionsHere(flow, landed, openQuestions(bot), chatMessages).own.length;
+  const paneFree = !choosing && !watch && !drawerOpen && !terminalCovers && slotPanels.every((panel) => panel === "show");
   useAutoShow(room ? undefined : watchChat?.threadId, useRowsToPage(chatMessages, watchChat?.threadId), paneFree, {
     narrow: phoneMenuVisible,
     folder: bot && !group ? chatFolder(bot) : undefined,

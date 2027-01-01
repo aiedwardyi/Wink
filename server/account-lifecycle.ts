@@ -1,4 +1,4 @@
-import type { ProviderSnapshot } from "./contracts.ts";
+import type { ProviderInstance, ProviderSnapshot } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { AccountError, AccountService, loginHash, MISSING_HOME, missingAccountHome, type AccountRecord } from "./accounts.ts";
 import { LoginBusyError, SIGNED_IN_ELSEWHERE, type LoginCapture } from "./engine-login.ts";
@@ -53,6 +53,7 @@ class Answer { readonly later: Promise<unknown>; constructor(later: Promise<unkn
 
 export class AccountLifecycle {
   private queue: Promise<unknown> = Promise.resolve();
+  private waitingMain = new Map<string, symbol>();
   private jobs = new Map<string, object>();
   private pending = new Map<string, Promise<void>>();
   private restoring?: Map<string, Promise<void>>;
@@ -61,7 +62,7 @@ export class AccountLifecycle {
   readonly sorted = new Promise<void>((resolve) => { this.restoreSorted = resolve; });
   private mutations = 0;
   private drainTimer?: ReturnType<typeof setTimeout>;
-  private retries = new Map<string, { delay: number; timer?: ReturnType<typeof setTimeout> }>();
+  private retries = new Map<string, { delay: number; timer?: ReturnType<typeof setTimeout>; firstAnswer?: () => void }>();
   private disposed = false;
   // The login each expired base held, null once a check read it signed out: its CLI can still call the dead one signed in.
   private expired = new Map<string, string | null | undefined>();
@@ -75,6 +76,7 @@ export class AccountLifecycle {
   private results = new Map<string, SignInResult>();
   // Signed in, while no check could read which login it is yet.
   private unread = new Set<string>();
+  private confirmed = new WeakMap<ProviderInstance, ProviderSnapshot>();
   readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
   private readonly hooks: Hooks;
@@ -128,7 +130,15 @@ export class AccountLifecycle {
       else if (account.state === "pending" || (account.state !== "ready" && !account.identity)) await this.discard(account.id);
     }
     const ready = new Map(accounts.filter((account) => account.state === "ready" && this.accounts.get(account.id)).map((account) => [account.id, this.restoreAccount(account)]));
-    if (!Object.values(this.accounts.drains).some((drain) => drain.phase !== "failed")) this.restoring = ready;
+    if (!Object.values(this.accounts.drains).some((drain) => drain.phase !== "failed")) {
+      // A first line waits for its own login across checks without holding up startup for other accounts.
+      this.restoring = new Map([...ready].map(([id, check]) => [id, check.then(async () => {
+        const retry = this.retries.get(id);
+        if (!retry || !this.registry.ownBlock(id) || this.registry.cliMissing(id)) return;
+        await new Promise<void>((resolve) => { retry.firstAnswer = resolve; });
+        await this.queue;
+      })]));
+    }
     this.restoreSorted();
     await Promise.all(ready.values());
     await this.resumeDrains().catch(() => {
@@ -143,8 +153,15 @@ export class AccountLifecycle {
     const live = this.registry.get(id);
     // Listing an account's models also reads who is signed in; this check comes after it.
     await live?.modelsReady?.catch(() => {});
-    const snapshot = live && missingAccountHome(account) ? MISSING_HOME : await live?.snapshot({ refresh: true }).catch(() => undefined);
-    if (!this.registry.accountChecking(id) || this.accounts.get(id)?.generation !== generation) return;
+    let snapshot = live && missingAccountHome(account) ? MISSING_HOME : await live?.snapshot({ refresh: true }).catch(() => undefined);
+    if (snapshot?.signInPending && live?.onSignInChanged) {
+      const answer = await new Promise<Partial<ProviderSnapshot>>((resolve) => {
+        const off = live.onSignInChanged!((result) => { off(); resolve(result); });
+      });
+      snapshot = answer.authenticated && !answer.accountIdentity ? await live.snapshot().catch(() => undefined)
+        : { ...snapshot, state: "available", ...answer, signInPending: undefined, authChecked: true };
+    }
+    if (live !== this.registry.get(id) || !this.registry.accountChecking(id) || this.accounts.get(id)?.generation !== generation) return;
     try {
       await this.observe(id, snapshot ?? { state: "unavailable" }, generation);
       if (snapshot?.authenticated === true && this.accounts.get(id)?.identity === snapshot.accountIdentity) {
@@ -159,8 +176,7 @@ export class AccountLifecycle {
     this.disposed = true;
     this.stopProbed();
     clearTimeout(this.drainTimer);
-    for (const retry of this.retries.values()) clearTimeout(retry.timer);
-    this.retries.clear();
+    for (const id of this.retries.keys()) this.clearRetry(id);
   }
 
   resumeDrains() {
@@ -173,7 +189,21 @@ export class AccountLifecycle {
     }, false));
   }
 
-  useForBots(id: string, guard?: () => boolean) {
+  async useForBots(id: string, guard?: () => boolean) {
+    const of = this.accounts.get(id)?.of ?? id;
+    const login = this.registry.waitForLogin(id);
+    // A manual choice supersedes an earlier one even when it picks the current Main.
+    if (!guard) this.waitingMain.delete(of);
+    if (login) {
+      const press = Symbol();
+      if (!guard) this.waitingMain.set(of, press);
+      try {
+        await login;
+        if (!guard && this.waitingMain.get(of) !== press) return {};
+      } finally {
+        if (this.waitingMain.get(of) === press) this.waitingMain.delete(of);
+      }
+    }
     return this.exclusive(async () => {
       if (!this.bots) throw new AccountError("Account routing is unavailable", 503);
       const account = this.accounts.get(id);
@@ -376,14 +406,19 @@ export class AccountLifecycle {
   }
 
   /** `login`: the sign-in the pressed row showed; the logout runs only when a check after the press finds it. */
-  remove(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
-    // A Main row's confirmation saves a removal that a restart finishes without the press: the login it showed is checked first.
-    if (destinationId && login !== undefined) return this.registry.checkedLogin(id).then((now) => {
-      if (now === login) return this.removeNow(id, destinationId, from, login);
-      void this.registry.retryAccount(id).catch(() => { console.error("Account check could not be refreshed"); });
-      throw loginChanged();
-    });
-    return this.removeNow(id, destinationId, from, login).then((out) => out instanceof Answer ? out.later : out);
+  async remove(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
+    if (!destinationId) return this.unwrap(this.removeNow(id, destinationId, from, login));
+    if (this.accounts.isDefault(id)) this.waitingMain.delete(this.accounts.get(id)?.of ?? id);
+    const destination = this.registry.waitForLogin(destinationId);
+    const release = destination || login !== undefined ? this.registry.holdAccount(id) : undefined;
+    try {
+      if (destination) await destination;
+      if (login !== undefined && await this.registry.checkedLogin(id) !== login) {
+        void this.registry.retryAccount(id).catch(() => { console.error("Account check could not be refreshed"); });
+        throw loginChanged();
+      }
+      return await this.unwrap(this.removeNow(id, destinationId, from, login));
+    } finally { release?.(); }
   }
 
   private removeNow(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
@@ -519,9 +554,22 @@ export class AccountLifecycle {
     return {};
   }
 
+  private confirmedLogin(account: AccountRecord, live = this.registry.get(account.id)) {
+    const confirmed = live?.account?.generation === account.generation && this.confirmed.get(live);
+    return confirmed && confirmed.accountIdentity === account.identity && !this.registry.ownBlock(account.id) ? confirmed : undefined;
+  }
+
   observe(id: string, snapshot: ProviderSnapshot, generation?: number): Promise<void> {
     const account = this.accounts.get(id);
     if (!account || this.accounts.signingOut.has(id) || this.settling.has(id) || this.accounts.drains[id] || (generation !== undefined && generation !== account.generation) || account.state !== "ready" || this.jobs.has(id)) return Promise.resolve();
+    const live = this.registry.get(id);
+    const confirmed = this.confirmedLogin(account, live);
+    const unanswered = snapshot.authenticated === undefined && !snapshot.cliMissing && (!snapshot.accountIdentity || snapshot.accountIdentity === account.identity);
+    if (unanswered && confirmed) {
+      if (!snapshot.signInPending || !this.registry.accountSnapshot(id)?.accountIdentity) this.registry.recordAccountCheck(id, { ...confirmed, signInPending: snapshot.signInPending });
+      if (!snapshot.signInPending) this.retry(account);
+      return Promise.resolve();
+    }
     if (snapshot.authenticated !== false && !(snapshot.authenticated === true && snapshot.accountIdentity)) {
       if (snapshot.state === "available" && this.identityUnread(account)) this.registry.checkAccount(id);
       else this.registry.holdUnverifiedAccount(id, snapshot);
@@ -532,11 +580,13 @@ export class AccountLifecycle {
     this.clearRetry(id);
     const unread = this.identityUnread(account);
     if (snapshot.authenticated === true && snapshot.accountIdentity === account.identity) {
+      if (live) this.confirmed.set(live, snapshot);
       this.unread.delete(id);
       this.registry.blockAccount(id, false);
       if (retrying) this.hooks.changed?.();
       return Promise.resolve();
     }
+    const chosen = (confirmed || retrying || this.registry.accountChecking(id)) && this.bots?.hasReferences(id);
     this.registry.blockAccount(id, true);
     return this.exclusive(async () => {
       const current = this.accounts.get(id);
@@ -547,7 +597,7 @@ export class AccountLifecycle {
         this.unread.delete(id);
         return;
       }
-      const inUse = await this.hooks.referenced(id, true) || await this.hooks.panesBusy?.(id);
+      const inUse = chosen || await this.hooks.referenced(id, true) || await this.hooks.panesBusy?.(id);
       if (inUse) await this.accounts.stop(id);
       else await this.accept(current, snapshot);
       if (snapshot.authenticated === false) {
@@ -625,7 +675,9 @@ export class AccountLifecycle {
   }
 
   private clearRetry(id: string) {
-    clearTimeout(this.retries.get(id)?.timer);
+    const retry = this.retries.get(id);
+    clearTimeout(retry?.timer);
+    retry?.firstAnswer?.();
     this.retries.delete(id);
   }
 
@@ -636,7 +688,7 @@ export class AccountLifecycle {
       retry.timer = undefined;
       const current = this.accounts.get(account.id);
       if (!current || current.state !== "ready" || current.generation !== account.generation || this.accounts.drains[account.id] || this.accounts.signingOut.has(account.id) || this.jobs.has(account.id)) {
-        this.retries.delete(account.id);
+        this.clearRetry(account.id);
         return;
       }
       retry.delay = Math.min(retry.delay * 2, 60_000);
@@ -697,6 +749,9 @@ export class AccountLifecycle {
           release();
           await this.accept(current, snapshot, true);
           logins.acknowledge(account.id, true);
+        } else if (succeeded && !answered && current.state === "ready" && this.confirmedLogin(current) && this.registry.get(account.id)?.matchesLogin?.()) {
+          logins.acknowledge(account.id, true);
+          this.retry(current);
         } else if (succeeded && !answered && current.state !== "ready") {
           // The sign-in worked and only its check could not tell who it is: it settles through the check signed-in accounts use.
           this.hooks.invalidate(account.id);
@@ -809,6 +864,8 @@ export class AccountLifecycle {
       const own = this.accounts.list().find((row) => row.id === account.of);
       if (own?.userSignedOut && !this.accounts.defaultFor(own.id) && !this.accounts.drains[own.id] && !this.registry.accountSignedIn(own.id, true)) await this.accounts.setDefault(own.id, account.id);
     }
+    const live = this.registry.get(account.id);
+    if (live?.account?.generation === next.generation) this.confirmed.set(live, snapshot);
     this.registry.blockAccount(account.id, false);
     this.hooks.changed?.(account.id);
   }

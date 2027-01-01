@@ -99,7 +99,7 @@ export function EditDialog({ edit, botId, botName, platform = "win32", names, on
     ready &&= to !== undefined && !blocked(to);
     if (ready && to !== undefined && clash(to, name)) problem = "folders.inUse";
   }
-  ready &&= !problem && (!failed || failed === "folders.failed");
+  ready &&= !problem && (!failed || failed === "folders.failed" || failed === "folders.inUse");
   problem ??= failed;
 
   const apply = async () => {

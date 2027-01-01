@@ -458,8 +458,23 @@ export function endTeamTurns(roomId: string, ends: (id: string, askId?: string) 
   for (const owner of owners) streamsChanged?.(roomId, owner);
 }
 
-/** An owner's PC says which of its bots answer now, and which line; a bot keeps the time it was first seen. */
-export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly string[], askOf: (id: string) => string | undefined = () => undefined): void {
+/** When each team bot's present work was first seen; it outlives a lost stream. */
+const teamStarts = new Map<string, { askId?: string; since: number }>();
+
+function teamStart(roomId: string, id: string, askId: string | undefined): number {
+  const key = `${roomId}\n${id}`;
+  const held = teamStarts.get(key);
+  // no ask: its bot waits for an answer in the middle of the same work
+  const start = held && (!askId || !held.askId || held.askId === askId) ? { since: held.since, askId: askId ?? held.askId } : { since: Date.now(), askId };
+  teamStarts.set(key, start);
+  return start.since;
+}
+
+/** An owner's PC lost its stream: its bots leave the line, and the work goes on. */
+export const teamBotsAway = (roomId: string, owner: string): void => setTeamBotsWorking(roomId, owner, [], undefined, true);
+
+/** An owner's PC says which of its bots answer now, and which line. */
+export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly string[], askOf: (id: string) => string | undefined = () => undefined, away = false): void {
   for (const stream of roomStreams(roomId)) {
     if (stream.personId !== owner) continue;
     for (const [id, turn] of stream.turns) {
@@ -471,9 +486,10 @@ export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly 
   for (const [id, bot] of room) {
     if (bot.owner !== owner || ids.includes(id)) continue;
     room.delete(id);
+    if (!away) teamStarts.delete(`${roomId}\n${id}`);
     hostSteps.clear(roomId, id);
   }
-  for (const id of ids) room.set(id, { owner, since: room.get(id)?.since ?? Date.now(), askId: askOf(id) });
+  for (const id of ids) room.set(id, { owner, since: teamStart(roomId, id, askOf(id)), askId: askOf(id) });
   if (room.size) teamWorking.set(roomId, room);
   else teamWorking.delete(roomId);
 }

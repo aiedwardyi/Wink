@@ -173,6 +173,14 @@ describe("typing goes on after a send", () => {
     expect(ui.cursor()).toBe("message box");
   });
 
+  it("leaves Find closed under Settings", async () => {
+    const ui = await mount();
+    const settings = document.body.appendChild(document.createElement("div"));
+    settings.setAttribute("aria-modal", "true");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true })); });
+    expect(ui.host.querySelector("[data-chat-find]")).toBeNull();
+  });
+
   it.each([["Escape", false], ["the X", false], ["Escape", true]])("has it there after the find bar was closed with %s (in a group %s)", async (way, inGroup) => {
     const ui = await mount({ inGroup });
     await act(async () => requestFind());
@@ -182,6 +190,17 @@ describe("typing goes on after a send", () => {
     else await ui.pressLabel("Close find");
     expect(ui.host.querySelector("[data-chat-find]")).toBeNull();
     expect(ui.cursor()).toBe("message box");
+  });
+
+  it.each([["Escape", false], ["the X", false], ["Escape", true], ["the X", true]])("goes back to the sidebar's search after the find bar was closed with %s (in a group %s)", async (way, inGroup) => {
+    const ui = await mount({ inGroup });
+    const search = document.body.appendChild(document.createElement("input"));
+    search.focus();
+    await act(async () => requestFind());
+    if (way === "Escape") await escape(document.activeElement!);
+    else await ui.pressLabel("Close find");
+    expect(Boolean(ui.host.querySelector("[data-chat-find]"))).toBe(false);
+    expect(document.activeElement === search).toBe(true);
   });
 
   it.each([

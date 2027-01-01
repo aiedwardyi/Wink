@@ -166,6 +166,8 @@ export interface Message {
   webhook?: true;
   /** The turn ended before this reply finished. */
   stopped?: true;
+  /** A later answer of its turn says this again, so it is hidden. */
+  restated?: true;
   /** What a reply had said when its turn read the person's next line. */
   beforeLine?: true;
   /** The new-bot offer reply that carries the Import Memory prompt. */
@@ -258,6 +260,7 @@ export type GroupDefaultResponder =
 
 /** A room: several bots + you in one shared thread. */
 export interface Group {
+  friend?: { lead: string; threadId: string; locale: "en" | "ko" };
   duo?: { lead: string; threadId: string };
   picture?: string | null;
   /** A team room's pinned line; `by` is "host" or "person:<id>". */
@@ -305,7 +308,7 @@ export interface Group {
   replying?: { id: string; since: number; slot: string; lineId?: string; beside?: boolean; short?: boolean }[];
   /** Questions to several bots that are being answered now. */
   councils?: import("../../shared/council").LiveCouncil[];
-  /** The line the main chat's bot answers, and when a person wrote it. */
+  /** The line the main chat's bot answers, and when its work on it began. */
   mainTurn?: { lineId: string; at?: number } | null;
   replyDrafts?: Message[];
   helpers?: import("../../shared/helper-job").HelperStatus[];
@@ -326,7 +329,7 @@ export interface Group {
   hosted?: { roomId: string };
   /** Only while its guest link is on. */
   visitors?: VisitorsHere;
-  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; guestLinks?: true; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number; stepAt?: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; guestLinks?: true; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number }>; hostSeats?: string[]; shared?: string[]; ownerAsks?: OwnerAsk[]; lessons?: OwnerAsk[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
 }
 
 /** What waits for me about my bot: a teammate's question whose answer is in my 1:1 with it, or the line a teammate taught it. */
@@ -455,6 +458,7 @@ export interface Bot {
   busy?: boolean;
   /** Thread startTurn is actually running, when busy. Null if idle or unknown. */
   workingThreadId?: string | null;
+  workingSince?: number | null;
   dispatchKey?: string | null;
   /** what the bot is doing, as the harness sees it; busy is derived from it */
   activity?: "working" | "waiting-on-you" | "idle" | "no-signal" | "dead";
@@ -785,6 +789,7 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  shownQuestion?: string;
   picks?: MentionPick[];
   behind?: string[];
   pasted?: Array<[number, number]>;
@@ -797,6 +802,7 @@ interface KeptSend {
   text: string;
   /** The files the box took, for the teammates of a shared group. */
   attached?: BoxFile[];
+  finished?: Attachment[];
   /** Every chip, when a file among them has not reached the PC yet: it is uploaded before the line goes. */
   attachments?: Attachment[];
   /** Those files reached the PC: the text that goes out, and its finished chips. */
@@ -913,6 +919,7 @@ export type Action =
   | { type: "select"; id: string; reveal?: boolean; openWake?: true; searchLanding?: { threadId: string; request: AbortController } }
   | {
       type: "send";
+      posting?: true;
       catchingUp?: boolean;
       mentionIds?: string[];
       mentionAt?: number[];

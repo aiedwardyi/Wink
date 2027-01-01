@@ -397,6 +397,10 @@ interface Sync {
   councils?: Map<string, LiveCouncil>;
   /** The other bots' latest steps, for this live stream. */
   clock?: Map<string, number>;
+  /** How far the host's clock runs ahead of this PC's. */
+  ahead?: number;
+  /** The start of each bot the host last named, as it said it and on this PC's clock. */
+  starts?: Map<string, { said: number; since: number }>;
   /** The host takes this PC's bots' steps; an older one does not. */
   takesSteps?: boolean;
   /** The host keeps copies of files this PC's bots link; an older one does not. */
@@ -1859,6 +1863,7 @@ export class GuestClient {
       lookup: https.lookup,
       agent: false,
     });
+    const asked = Date.now();
     sync.req = req;
     sync.reacts = false;
     sync.undropped = false;
@@ -1888,6 +1893,9 @@ export class GuestClient {
       sync.takesLinks = res.headers["x-orbit-bot-links"] === "1";
       sync.takesMissed = res.headers["x-orbit-missed"] === "1";
       sync.takesLineIds = res.headers["x-orbit-room-lines"] === "1";
+      // The host stamped it, in whole seconds, between the question and now: only a date outside that is another clock.
+      const date = Date.parse(res.headers.date ?? ""), here = Date.now();
+      if (date - here > (sync.ahead ?? 0) || date + 2_000 - asked < (sync.ahead ?? 0)) sync.ahead = date + 500 - (asked + here) / 2;
       // an older host does not say
       const head = Number(res.headers["x-orbit-room-head"] ?? 0);
       sync.caughtUp = false;
@@ -2032,7 +2040,13 @@ export class GuestClient {
         sync.helpers = sync.partialHelpers;
         sync.partialHelpers = undefined;
       }
-      sync.status = { working: parsed.working, online: parsed.online, ...(parsed.waiting ? { waiting: parsed.waiting } : {}), ...(parsed.turns ? { turns: parsed.turns } : {}) };
+      // a start is read once, by the clock it was said on
+      const starts = new Map(parsed.working.map(({ id, since }) => {
+        const held = sync.starts?.get(id);
+        return [id, held?.said === since ? held : { said: since, since: since - (sync.ahead ?? 0) }];
+      }));
+      sync.starts = starts;
+      sync.status = { working: parsed.working.map((bot) => ({ ...bot, since: starts.get(bot.id)!.since })), online: parsed.online, ...(parsed.waiting ? { waiting: parsed.waiting } : {}), ...(parsed.turns ? { turns: parsed.turns } : {}) };
       this.changed(roomId);
       this.deps.onStatus?.();
     } else if (!sync.snapshotting) {

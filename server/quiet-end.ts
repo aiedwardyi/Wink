@@ -11,32 +11,33 @@ export function createQuietEnd(
   held?: (threadId: string, botId?: string) => number | undefined,
   member?: (threadId: string) => string | undefined,
 ) {
-  const started = new Map<string, { turnId?: string; at: number; askingAt?: number; asked?: boolean }>();
+  const started = new Map<string, { turnId?: string; at: number; asks: number[] }>();
   const calls = new Set<string>();
-  const asking = new Set<string>();
+  const asking = new Map<string, number>();
   return (event: RuntimeEvent): void => {
     const { threadId, turnId } = event;
-    if (event.type === "turn.started") started.set(threadId, { turnId, at: Date.now() });
+    if (event.type === "turn.started") started.set(threadId, { turnId, at: Date.now(), asks: [] });
     else if (event.type === "turn.completed") {
       if (started.get(threadId)?.turnId === turnId) started.delete(threadId);
-      for (const open of [calls, asking]) for (const key of open) if (key.startsWith(`${turnId} `)) open.delete(key);
+      for (const open of [calls, asking]) for (const key of open.keys()) if (key.startsWith(`${turnId} `)) open.delete(key);
     } else if (event.type === "item.started" && event.itemType === "tool" && turnId && CARD_TOOL.test(event.title ?? "")) {
+      asking.set(`${turnId} ${event.itemId}`, Date.now());
+    } else if (event.type === "item.completed" && event.itemType === "tool" && turnId && asking.has(`${turnId} ${event.itemId}`)) {
+      const key = `${turnId} ${event.itemId}`;
       const start = started.get(threadId);
-      if (start?.turnId === turnId) start.askingAt ??= Date.now();
-      asking.add(`${turnId} ${event.itemId}`);
-    } else if (event.type === "item.completed" && event.itemType === "tool" && turnId && asking.delete(`${turnId} ${event.itemId}`)) {
-      const start = started.get(threadId);
-      if (event.ok && start?.turnId === turnId) start.asked = true;
+      if (event.ok && start?.turnId === turnId) start.asks.push(asking.get(key)!);
+      asking.delete(key);
     } else if (event.type === "item.started" && event.itemType === "tool" && turnId && QUIET_TOOL.test(event.title ?? "")) {
       calls.add(`${turnId} ${event.itemId}`);
     } else if (event.type === "item.completed" && event.itemType === "tool" && turnId && calls.delete(`${turnId} ${event.itemId}`)) {
       const start = started.get(threadId);
-      const card = start?.asked && start.askingAt;
+      const card = start?.asks.length;
       const since = start?.turnId === turnId ? start.at : 0;
       const botId = member?.(threadId);
       const posted = card && since ? messages(threadId).findLast((m) => m.at < since || Boolean(m.card?.askUser && m.from?.botId === botId)) : undefined;
       const queued = card && since ? held?.(threadId, botId) ?? 0 : 0;
-      const at = card && Math.max(queued >= card ? queued : 0, posted?.card?.askedAt ?? posted?.at ?? 0);
+      const registered = Math.max(queued, posted?.card?.askedAt ?? posted?.at ?? 0);
+      const at = start?.asks.findLast(time => time <= registered);
       if (at && at >= since ? steered(messages(threadId), at) : userInTurn(messages(threadId), since)) return;
       void adapter(event)?.endTurn?.(threadId, turnId).catch(() => {});
     }

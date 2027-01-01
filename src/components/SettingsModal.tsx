@@ -37,6 +37,7 @@ import { saveRainbowBox, useRainbowBox, type RainbowBox } from "@/lib/rainbow-bo
 import { saveTerminalPopups, useTerminalPopups } from "@/lib/terminal-popups";
 import { saveReplyStyle, useReplyStyle, type ReplyStyle } from "@/lib/reply-style";
 import { cn } from "@/lib/cn";
+import { useReturnFocus } from "@/lib/return-focus";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { showTerminalAlerts, showTerminalColors } from "@/lib/friends-chrome";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -508,9 +509,9 @@ export function SettingsModal({
     if (first) dispatch(phone ? { type: "toggleAppSettings", open: true } : { type: "toggleAppSettings", open: true, section: first.id });
   }, [closing, dispatch, phone, section, sectionShown]);
 
+  useReturnFocus(dialogRef, !closing);
   useEffect(() => {
     if (closing) return;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     dialog?.focus();
 
@@ -549,7 +550,6 @@ export function SettingsModal({
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      previousFocus?.focus();
     };
   }, [closing, dispatch]);
 

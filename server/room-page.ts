@@ -5,7 +5,7 @@ import { isConflictNotice } from "../shared/sync-notice.ts";
 import { isReply, newReplies, readBoundary } from "../src/lib/shown-message.ts";
 import { canWait, listPage, type Tail } from "./chat-tail.ts";
 import type { TailRead } from "./cold-thread-worker.ts";
-import { activePathBackOn, linesUpOn, rowToMessage, startsRoomOn, threadPageBeforeOn, threadTailOn } from "./message-db.ts";
+import { activePathBackOn, linesUpOn, rowToMessage, startsRoomOn, threadPageBeforeOn, threadTailOn, unreadPathBackOn } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 export type RoomPlace = { before?: string | null; around?: string | null; leaf?: string | null };
@@ -25,7 +25,9 @@ export function earlierRepliesOn(db: DatabaseSync, threadId: string, { before, r
     const sinceMark: Message[] = [];
     result.before = direct.ids.at(-1) ?? before;
     let above = false;
-    for (const row of activePathBackOn(db, threadId) ?? []) {
+    // a marked reply needs every line above the page, also those read before it
+    const path = readAt === undefined || direct.unreadFromId ? activePathBackOn(db, threadId) ?? [] : unreadPathBackOn(db, threadId, shown, readAt, direct.readThrough);
+    for (const row of path) {
       if (row.id === direct.readThrough || (readAt === undefined && readBoundary(row))) break;
       if (!above && shown.has(row.id)) {
         if (!isConflictNotice(row)) result.before = row.id;

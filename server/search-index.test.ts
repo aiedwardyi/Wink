@@ -13,6 +13,7 @@ import {
 } from "./message-db.ts";
 import { addSearchBlock, BLOCK_ROWS, openSearchIndex, SearchIndex, searchIndexFile, sweepSearchIndex } from "./search-index.ts";
 import { Store, type Message } from "./store.ts";
+import { countRows } from "./testing/count-rows.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 const FILE = () => searchIndexFile(messageDbFile());
@@ -155,7 +156,7 @@ describe("the search index against the scan of every row", () => {
 
   it("scans only the rows no block holds", () => {
     const scanned: Array<[number, number]> = [];
-    reading((_db, index) => [...index.hits("lantern", (from, to) => {
+    reading((_db, index) => [...index.hits(["lantern"], (from, to) => {
       scanned.push([from, to]);
       return [][Symbol.iterator]();
     }, () => undefined)]);
@@ -181,6 +182,20 @@ describe("the search index as chats change", () => {
       const hits = reading((db, index) => searchMessagesOn(db, query, 40, undefined, { index }));
       expect(hits.map(hit => hit.messageId)).toEqual(["lower", "upper"]);
     }
+  });
+
+  it("reads only the rows that can hold every word of a search", async () => {
+    withMessageTransaction(() => {
+      for (let i = 0; i < 2_000; i++) insertMessage("old", line(`o${i}`, i % 500 ? `a lanternlight ${i}` : `lanternlight over the moss ${i}`, { at: 1_000 + i }));
+    });
+    fill(BLOCK_ROWS);
+    await indexChats();
+    const scanned = searchMessages("moss lanternlight", 40);
+    expect(scanned.map((hit) => hit.messageId)).toEqual(["o1500", "o1000", "o500", "o0"]);
+    const count = countRows();
+    const hits = reading((db, index) => searchMessagesOn(db, "moss lanternlight", 40, undefined, { index }));
+    expect(hits).toEqual(scanned);
+    expect(count.rows).toBeLessThan(100);
   });
 
   it("finds a written verdict after indexing its question", async () => {

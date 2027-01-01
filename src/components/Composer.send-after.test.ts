@@ -273,6 +273,10 @@ describe("send after this turn", () => {
     }];
     const ui = await mount(subject);
     expect(ui.host.querySelector("[data-pending-approval]")).not.toBeNull();
+    const allow = ui.host.querySelector("[data-term-choices] button:last-child")!;
+    const enter = (repeat: boolean) => allow.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true }));
+    expect(enter(false)).toBe(true);
+    expect(enter(true)).toBe(false);
     expect(ui.box.disabled).toBe(false);
     await ui.press({});
     await vi.waitFor(() => expect(ui.bodies).toEqual([expect.objectContaining({ text: "hello", deliver: "after" })]));

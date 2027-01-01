@@ -582,7 +582,8 @@ export function useEarlierPage({
     pending.current = el && el.clientHeight > 0
       ? { key, landed: false, height: el.scrollHeight, screen: el.clientHeight, added: 0, anchor: null, top: el.scrollTop }
       : null;
-    expand(fail, measure, pending.current ? 5 : 1);
+    // drawn before the finger moves on, as in useForwardWindow
+    flushSync(() => expand(fail, measure, pending.current ? 5 : 1));
   };
   // Jump to latest or a send returns to the live tail; a page still loading must not reopen scrollback.
   return [show, () => { pending.current = null; }] as const;

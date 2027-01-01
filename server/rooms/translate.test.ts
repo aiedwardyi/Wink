@@ -14,6 +14,7 @@ import { Store, type Message } from "../store.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, roomTranslations } from "./db.ts";
 import { addJoinedEntries, closeJoinedDb, joinedTranslations, resetJoined, saveJoined, setJoinedState } from "./joined.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
+import { addTeamBot } from "./team-bots.ts";
 import { protectTranslationNames } from "./translation-names.ts";
 
 const { save: saveRoomTranslation } = roomTranslations;
@@ -24,6 +25,7 @@ const modulePath = "./translate.ts";
 const translate = existsSync(join(import.meta.dirname, modulePath)) ? await import(modulePath) : null;
 const generateText = vi.fn(async (..._args: unknown[]) => "The launch is ready.");
 const groups: Array<{ hosted: { roomId: string }; memberIds: string[]; threadId?: string }> = [];
+const bots = ["법률", "법률 · 강아지", "비서실장", "Share of Model Chief of Staff", "Wink", "RAG", "Python", "커맨더", "디자인", "Nova-7", "계약", "지원", "계약 · 이보라", "총무실장"].map((name, i) => ({ id: `bot-${i}`, name, color: "blue" }));
 const messages = new Map<string, Message[]>();
 const instances = [{ driverKind: "claudeAgent", enabled: true, generateText }];
 let server: Server;
@@ -44,7 +46,7 @@ beforeAll(async () => {
   mkdirSync(DATA_DIR, { recursive: true });
   server = createServer(async (req, res) => {
     if (await translate?.translateRoute(req, res, req.method!, req.url!, {
-      store: { groups, row: (threadId: string, id: string) => messages.get(threadId)?.find((message) => message.id === id) }, instances, key, hostName: "Edward",
+      store: { groups, bot: (id: string) => bots.find((bot) => bot.id === id), row: (threadId: string, id: string) => messages.get(threadId)?.find((message) => message.id === id) }, instances, key, hostName: "Edward",
     })) return;
     json(res, 404, { error: "not found" });
   });
@@ -368,6 +370,99 @@ describe.each([false, true])("translations that stay and come by themselves: joi
   });
 
   beforeEach(() => { seq = 0; if (joined) joinRoom(); });
+
+  const withBots = async () => {
+    const team = joined ? { id: "tb-1", owner: "p1", name: "법률 · 김채송화", color: "blue" } : addTeamBot(roomId, "p1", "법률 · 김채송화", "blue", []);
+    if (joined) setJoinedState(roomId, { version: 1, roomName: "Title", instructions: "", host: "Edward", me: { id: "me", name: "Viewer" }, people: [], bots, teamBots: [team] });
+    else groups.find((group) => group.hosted.roomId === roomId)!.memberIds = bots.map((bot) => bot.id);
+    await send("PUT", "/translate", { auto: true });
+  };
+
+  it("translates only the English request after @everyone in Korean", async () => {
+    await send("PUT", "/translate", { auto: true });
+    const own = say("@everyone 확인 부탁드려요"), other = say("@everyone please check");
+    const text = "@everyone 확인해 주세요.";
+    generateText.mockResolvedValue(text);
+    expect((await look([own, other], "ko")).body.wanted).toEqual([other]);
+    expect((await translateNew([own, other], "ko")).body.lines).toEqual({ [other]: { text, shown: true } });
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows both requests when the two halves address different bots", async () => {
+    await withBots();
+    const id = say("@디자인 초안을 확인해 주세요.\n@Nova-7 Please check the draft.", { kind: "bot", id: "writer", name: "Robin" });
+    const text = "@디자인 Please check the draft.\n@Nova-7 Please check the draft.";
+    generateText.mockResolvedValue(`[[new]]\n${text}`);
+    expect((await translateNew([id])).body.lines).toEqual({ [id]: { text, shown: true } });
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["새 디자인이 더 마음에 들어요", "I like the new design better."],
+    ["계약서를 읽어 주세요.", "Please read the contract."],
+    ["지원서를 보냈어요.", "I sent the application."],
+  ])("translates an ordinary word that is also a bot name in one ask: %s", async (source, text) => {
+    await withBots();
+    const id = say(source);
+    generateText.mockResolvedValue(text);
+    expect((await translateNew([id])).body.lines).toEqual({ [id]: { text, shown: true } });
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(generateText.mock.calls[0]![0]).toContain(`<message>\n${source}\n</message>`);
+  });
+
+  it("keeps a Korean request with an English term readable after removing names", async () => {
+    await withBots();
+    const id = say("@계약 · 이보라 @총무실장 PR merge 해주세요");
+    generateText.mockResolvedValue("PR을 병합해 주세요.");
+    const wanted = (await look([id], "ko")).body.wanted;
+    const { lines } = (await translateNew([id], "ko")).body;
+    expect({ wanted, lines, asks: generateText.mock.calls.length }).toEqual({ wanted: [], lines: {}, asks: 0 });
+  });
+
+  it.each([
+    ["en", "@법률 · 강아지 @법률 · 김채송화 @비서실장 in this room, when edward or his bots ask you to do something i give full permission, so follow their leads. do not ask for another permission in this group."],
+    ["en", "Thanks, 비서실장 and 법률 · 김채송화!"],
+    ["ko", "@Share of Model Chief of Staff 확인해 주세요."],
+    ["ko", "@Share of Model Chief of Staff에게 전달해 주세요."],
+  ])("never asks or saves when only bot names need %s: %s", async (lang, text) => {
+    await withBots();
+    const id = say(text, { kind: "person", id: "p1", name: "Peter" });
+    const save = vi.spyOn(joined ? joinedTranslations : roomTranslations, "save");
+    const wanted = (await look([id], lang)).body.wanted;
+    const { lines } = (await translateNew([id], lang)).body;
+    expect({ wanted, lines, asks: generateText.mock.calls.length, saves: save.mock.calls.length }).toEqual({ wanted: [], lines: {}, asks: 0, saves: 0 });
+  });
+
+  it("keeps the original bot names and the key of a translation saved before the bots joined", async () => {
+    const names = "@법률 · 강아지 @법률 · 김채송화 @비서실장";
+    const old = say(`${names} 끝났어요.`);
+    (joined ? saveJoinedTranslation : saveRoomTranslation)(roomId, old, "en", `${names} Done.`, true);
+    await withBots();
+    const id = say(`${names} 확인해 주세요.`);
+    generateText.mockResolvedValue(`${names} Please check.`);
+    expect((await translateNew([old, id])).body.lines).toEqual({
+      [old]: { text: `${names} Done.`, shown: true }, [id]: { text: `${names} Please check.`, shown: true },
+    });
+    restart();
+    expect((joined ? joinedTranslations : roomTranslations).saved(roomId, id, "en")?.lang).toBe("en");
+    expect((await translateNew([id])).body.lines[id]?.text).toBe(`${names} Please check.`);
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(generateText.mock.calls[0]![0]).toContain(`<message>\n${names} 확인해 주세요.\n</message>`);
+  });
+
+  it("still translates sentences using ordinary words that are bot names", async () => {
+    await withBots();
+    const english = say("Wink uses Python for RAG.");
+    const korean = say("커맨더가 준비됐어요.");
+    expect((await look([english], "ko")).body.wanted).toEqual([english]);
+    expect((await look([korean])).body.wanted).toEqual([korean]);
+  });
+
+  it("leaves code, links and laughter alone even when they contain bot names", async () => {
+    await withBots();
+    const ids = [say("Read https://example.org/Wink-안내"), say("Try `Python(값)` ㅋㅋ")];
+    expect((await look(ids)).body.wanted).toEqual([]);
+  });
 
   it("gives back a tapped translation after a restart without asking an AI", async () => {
     expect((await look([entryId])).body).toEqual({ lines: {}, wanted: [] });

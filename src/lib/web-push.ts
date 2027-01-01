@@ -2,7 +2,7 @@
 import { api } from "@/state/store";
 import { ConnectionError } from "./error-text";
 import { activeLocale } from "./i18n";
-import { samsungApp, type NotificationTarget } from "./notify";
+import { phoneTab, samsungApp, type NotificationTarget } from "./notify";
 import { allNotificationsOn, countSave, phoneAlerts, roomAlertsOn, setPhoneAlerts, setRoomAlerts, type WebPushState } from "./room-alerts";
 import { joinedSelection } from "./team-rooms";
 import { trackFeature, trackSetting } from "./usage-stats";
@@ -36,18 +36,11 @@ async function currentSubscription(): Promise<PushSubscription | null> {
   return (await registration?.pushManager.getSubscription()) ?? null;
 }
 
-// iOS has push only in an app opened from the Home Screen; iPadOS calls itself a Mac.
-function needsHomeScreen(): boolean {
-  if (typeof window === "undefined" || window.ogb || !window.isSecureContext) return false;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1);
-  return ios && !window.matchMedia?.("(display-mode: standalone)").matches;
-}
-
 const needsChrome = () => globalThis.Notification?.permission === "default" && samsungApp();
 
 export async function readWebPushState(): Promise<WebPushState> {
   if (needsChrome()) return "samsung";
-  if (!webPushSupported()) return needsHomeScreen() ? "install" : "unsupported";
+  if (!webPushSupported()) return phoneTab() === "ios" ? "install" : "unsupported";
   if (Notification.permission === "denied") return "blocked";
   const held = Notification.permission === "granted" && (await currentSubscription());
   return held && !samsungSync && rings === "yes" && fits(held) ? "on" : "off";

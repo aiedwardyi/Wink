@@ -2,6 +2,41 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.370] - 2027-01-02
+
+### Added
+- The new intro plays on the update card, from one pressed line to an app on the phone. Show me opens the intro over the chat.
+- The card that plays while an AI installs ends with the same film.
+- Start multiplayer opens the group with a hello from your own bot, with a button for the invite link and one for another bot.
+- After a finished reply the phone's browser offers once to put Wink on the home screen, with the steps for iPhone and Android.
+
+### Changed
+- The lines on the start page say what they do, in the same text sizes as the rest of the app.
+- @ lists every bot and person in a group, not only the first six.
+- Very long chats answer sooner: the unread count, a search for several words, the timeline and the sync page no longer read the whole chat.
+- Typing stays smooth while bots work, chats save and folders refresh.
+
+### Fixed
+- A signed-in account no longer reads as signed out when its check comes late on a busy PC. The message waits for the check and goes out once.
+- Chats that reach a limit together each go on once with the next account.
+- A group message in your language stays as it is when it only names somebody in another language.
+- A photo, a long paste and a message survive full storage, a lost connection and a restart, and go out once.
+- A new answer stands below the line it answers, with everything the bot writes after it.
+- A typed answer counts only for the question you saw when you sent it.
+- Scrolling near the end of a chat on the phone no longer throws a line off the screen and back.
+- The question card on the phone answers every swipe and fits again after the phone is turned.
+- The time beside a working bot counts from its start and no longer jumps back.
+- The cursor returns to where you typed when a window or the search closes, also in a terminal.
+- The folder list and the terminal keep their place while files change and when you come back.
+- What a start line makes goes into the bot's own folder, not into your project.
+- A video a bot fetches is saved as a file and plays.
+- A vote counts an abstention only when somebody chose it, and code examples no longer turn into choices.
+- Project changes show on drives without ownership records, with older Git too.
+- A rename or move takes a name that has become free, and a photo that fails to load offers Retry.
+- A file link opens at its line, also when the file is open already.
+- Clean up keeps the keys you put into installed packages.
+- The guide on the start page leaves after three lines of your own.
+
 ## [1.0.369] - 2027-01-01
 
 ### Added

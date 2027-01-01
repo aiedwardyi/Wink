@@ -132,7 +132,7 @@ export interface JoinedView {
   /** Who may make this PC's bots work since before a bot could be shared: "host" or a person id. */
   works?: string[];
   /** This PC's own bots in the room: the host's id and the local bot's. */
-  myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; stepAt?: number; waiting?: boolean; error?: "failed" }>;
+  myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
   syncedBotIds?: string[];
   /** Teammates' questions to my bots that wait for my yes. */
   ownerAsks?: OwnerAsk[];
@@ -143,7 +143,7 @@ export interface JoinedView {
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
   /** Other bots answering now, on the host's PC or a teammate's; a newer host says whose ask and the step. */
-  working?: Array<{ id: string; since: number; stepAt?: number; asker?: string; askId?: string; step?: ToolStep }>;
+  working?: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>;
   /** People with the room open now. */
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */

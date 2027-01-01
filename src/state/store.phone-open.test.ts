@@ -9,6 +9,7 @@ import { afterFirstList } from "@/lib/first-list";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { buffersForTurn } from "@/lib/turn-stage";
+import * as redact from "../../server/redact.ts";
 import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
 import { openNotificationTarget, StoreProvider, useStore, useStreaming, type Bot, type Message, type TaskResumePacket } from "./store";
 
@@ -434,6 +435,55 @@ describe("phone cold open", () => {
     expect(localStorage.getItem(SNAPSHOT_CACHE_KEY)).toBeNull();
     idle!();
     expect(JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!).bots).toHaveLength(2);
+  });
+
+  it("splits a cold save around pending input without changing the saved text", async () => {
+    await mount();
+    await hello();
+    const key = "sk-proj-abcdefghijklmnop1234567890";
+    const bots = Array.from({ length: 20 }, (_, n) => bot(`b${n + 1}`, Array.from({ length: 50 }, (_, i) => ({ ...message(`m${n * 50 + i}`), text: key }))));
+    await act(async () => requests[0]!(Response.json({ bots, groups: [], cursor: "s:1" })));
+    const clean = vi.spyOn(redact, "redactSecrets");
+    let idle!: IdleRequestCallback;
+    vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => { idle = run; return 1; });
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    const saved = () => localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    const step = () => idle({ didTimeout: false, timeRemaining: () => clean.mock.calls.length < 50 ? 20 : 0 });
+    step();
+    expect(clean.mock.calls.length).toBeGreaterThan(0);
+    expect(clean.mock.calls.length).toBeLessThan(1000);
+    expect(saved()).toBeNull();
+    const n = clean.mock.calls.length;
+    Object.defineProperty(navigator, "scheduling", { configurable: true, value: { isInputPending: () => true } });
+    try {
+      idle({ didTimeout: false, timeRemaining: () => 20 });
+      expect(clean.mock.calls.length).toBe(n);
+    } finally { Reflect.deleteProperty(navigator, "scheduling"); }
+    for (let i = 0; !saved() && i < 1001; i++) idle({ didTimeout: false, timeRemaining: () => 20 });
+    const raw = saved();
+    expect(raw).not.toBeNull();
+    expect(raw).not.toContain(key);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(saved()).toBe(raw);
+  });
+
+  it.each(["pagehide", "visibilitychange"])("never replaces a newer %s save after an interrupted idle slot", async event => {
+    await mount();
+    await hello(); await finish(0, "s:1");
+    let idle!: IdleRequestCallback;
+    vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => { idle = run; return 1; });
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    idle({ didTimeout: false, timeRemaining: () => 0 });
+    expect(localStorage.getItem(SNAPSHOT_CACHE_KEY)).toBeNull();
+    await emit({ kind: "message", threadId: "tb1", message: message("m2") }, "s:2");
+    if (event === "visibilitychange") vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    (event === "pagehide" ? window : document).dispatchEvent(new Event(event));
+    const saved = localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    expect(saved).toContain('"m2"');
+    idle({ didTimeout: false, timeRemaining: () => 20 });
+    expect(localStorage.getItem(SNAPSHOT_CACHE_KEY)).toBe(saved);
   });
 
   it("keeps the cache redacted and capped when hydration schedules a save", async () => {

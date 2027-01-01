@@ -3,6 +3,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { councilView, type LiveCouncil } from "../../shared/council";
+import { translationNames } from "../../shared/message-language";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
@@ -121,11 +122,12 @@ export function HostFileRows({ base, files, message, threadId, className }: { ba
 }
 
 type LineTranslation = ReturnType<typeof useRoomTranslation>;
+const noNames = translationNames(null).without;
 
 /** Hands a host row its translation, or null when the line can't be translated; the rows render in a loop. */
-export function RoomLineTranslation({ base, entryId, text, canTranslate, children }: { base: string; entryId?: string; text: string; canTranslate: boolean; children: (translation: LineTranslation | null) => ReactNode }) {
+export function RoomLineTranslation({ base, entryId, text, withoutNames = noNames, author, canTranslate, children }: { base: string; entryId?: string; text: string; withoutNames?: typeof noNames; author?: string; canTranslate: boolean; children: (translation: LineTranslation | null) => ReactNode }) {
   const { locale } = useI18n();
-  const foreign = Boolean(entryId) && Boolean(text.trim()) && !alreadyInLanguage(text, locale);
+  const foreign = Boolean(entryId) && Boolean(text.trim()) && !alreadyInLanguage(withoutNames(text, author), locale, text);
   const translation = useRoomTranslation(base, entryId ?? "", locale, text, foreign);
   return <>{children(foreign && (canTranslate || translation.text) ? translation : null)}</>;
 }
@@ -172,17 +174,17 @@ export interface RoomNoticeControl {
   set?: (entryId: string | null) => void;
 }
 
-export function TeamRoomRow({ threadId, paneId = threadId, ownerSeat, line, mine, named, newDay = false, settled = false, logfile = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
+export function TeamRoomRow({ threadId, paneId = threadId, ownerSeat, line, mine, named, newDay = false, settled = false, logfile = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, withoutNames = noNames, onReact }: {
   threadId?: string;
   ownerSeat?: boolean;
   /** the chat whose side pane shows a file a line links */
   paneId?: string;
   line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; settled?: boolean; logfile?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
   onJump: (id: string) => void; onMenu: (request: MessageMenuRequest) => void; onReply: (message: Message) => void;
-  notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
+  notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; withoutNames?: typeof noNames; onReact?: (message: Message, emoji: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const foreign = !mine && Boolean(line.text.trim()) && !alreadyInLanguage(line.text, locale);
+  const foreign = !mine && Boolean(line.text.trim()) && !alreadyInLanguage(withoutNames(line.text, line.author.name), locale, line.text);
   const translation = useRoomTranslation(base, line.entryId ?? line.id, locale, line.text, foreign);
   const showTranslate = foreign && (canTranslate || Boolean(translation.text));
   const pictures = roomPictures(base, line.files);
@@ -265,7 +267,7 @@ export function TeamRoomRow({ threadId, paneId = threadId, ownerSeat, line, mine
               {line.author.kind === "bot" && line.text.trim()
                 ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} localPages={ownerSeat && !line.author.owner} row={line.id} threadId={paneId} roomLinks={line.links} roomBase={base} reply /></MessageBoundary>
                 : <LinkedText text={line.text} />}
-              <RoomTranslationText translation={translation} markdown={line.author.kind === "bot"} threadId={paneId} roomLinks={line.links} roomBase={base} />
+              {showTranslate && <RoomTranslationText translation={translation} markdown={line.author.kind === "bot"} threadId={paneId} roomLinks={line.links} roomBase={base} />}
               <RoomFileRows base={base} files={line.files} threadId={paneId} className={cn(line.text && "mt-2")} />
             </div>
           </div>
@@ -334,6 +336,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
   const kept = hasMore && !atEnd.current ? drawn.current.findIndex((line) => line.id === given[0]?.id) : -1;
   const all = useMemo(() => (kept > 0 ? [...drawn.current.slice(0, kept), ...given] : given), [given, kept]);
   useLayoutEffect(() => { drawn.current = all; });
+  const withoutNames = useMemo(() => translationNames(null, [...reactionNames?.values() ?? []]).without, [reactionNames]);
   const folded = useMemo(() => foldedLines(all), [all]);
   const lines = useMemo(() => (folded.size ? all.filter((line) => !folded.has(line.id)) : all), [all, folded]);
   const shownRows = useChatPeekRows();
@@ -532,7 +535,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
         }}
         onTouchStart={(event) => {
           const el = event.currentTarget;
-          holdFollowForTouch(el, event.nativeEvent, () => { if (atEnd.current) previousTop.current = scrollToFollowBottom(el); });
+          holdFollowForTouch(el, event.nativeEvent, (waited) => { if (waited && atEnd.current) previousTop.current = scrollToFollowBottom(el); });
           touchY.current = event.touches[0]?.clientY ?? 0;
           reaching.current = pulled.current = false;
         }}
@@ -596,7 +599,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
             const visible = !line.files.length ? line : { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            const row = <RoomRow logfile={skin === "logfile"} threadId={threadId} paneId={paneId} ownerSeat={ownerSeat} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            const row = <RoomRow logfile={skin === "logfile"} threadId={threadId} paneId={paneId} ownerSeat={ownerSeat} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} withoutNames={withoutNames} onReact={onReact} />;
             const joined = placed?.at.get(index);
             return line.card || joined ? (
               <Fragment key={line.id}>
@@ -604,7 +607,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
                 {row}
                 {line.card && <RoomCard card={line.card} live={councils?.find((asked) => asked.id === line.id)} opened={target ?? undefined} onJump={jump} renderAnswer={(id) => {
                   const answer = byId.get(id);
-                  return answer && <RoomRow logfile={skin === "logfile"} threadId={threadId} paneId={paneId} ownerSeat={ownerSeat} line={answer} mine={false} named={false} settled onReply={onReply} base={base} canTranslate={canTranslate} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+                  return answer && <RoomRow logfile={skin === "logfile"} threadId={threadId} paneId={paneId} ownerSeat={ownerSeat} line={answer} mine={false} named={false} settled onReply={onReply} base={base} canTranslate={canTranslate} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} withoutNames={withoutNames} onReact={onReact} />;
                 }} />}
               </Fragment>
             ) : row;

@@ -15,6 +15,7 @@ import { cn } from "@/lib/cn";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { botEngine, botModel } from "./BotModelLine";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
+import { useReturnFocus } from "@/lib/return-focus";
 import { isShownMessage } from "@/lib/shown-message";
 import { RenameTitle } from "./RenameTitle";
 import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
@@ -673,6 +674,7 @@ function ArchivedBotsPanel({
   const [restoringAll, setRestoringAll] = useState(false);
   const [error, setError] = useState("");
 
+  useReturnFocus(dialogRef, !closing);
   useEffect(() => {
     if (closing) return;
     dialogRef.current?.focus();
@@ -731,7 +733,11 @@ function ArchivedBotsPanel({
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] sm:p-6"
-      onMouseDown={(event) => event.target === event.currentTarget && !busyId && !restoringAll && onClose()}
+      onMouseDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        if (!busyId && !restoringAll) onClose();
+      }}
     >
       <div
         ref={dialogRef}
@@ -838,6 +844,7 @@ function RecentlyDeletedPanel({
     };
   }, []);
 
+  useReturnFocus(dialogRef, !closing);
   useEffect(() => {
     if (closing || confirming) return;
     dialogRef.current?.focus();
@@ -892,7 +899,11 @@ function RecentlyDeletedPanel({
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px] sm:p-6"
-      onMouseDown={(event) => event.target === event.currentTarget && !busy && !confirming && onClose()}
+      onMouseDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        if (!busy && !confirming) onClose();
+      }}
     >
       <div
         ref={dialogRef}

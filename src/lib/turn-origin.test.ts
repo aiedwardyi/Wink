@@ -1,22 +1,27 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { nextTurnOrigin, nextTurnOrigins, turnOriginRow, TurnSteps, type TurnOriginState } from "./turn-origin";
+import type { LiveStep } from "../../shared/turn-step";
+import { nextTurnOrigin, nextTurnOrigins, turnOriginRow, workStart, type TurnOriginState, type WorkStart } from "./turn-origin";
 
 const user: Message = { id: "u1", at: 90_000, role: "user", kind: "text", text: "Preview" };
 const idle: TurnOriginState = { active: false };
 const dispatched = () => nextTurnOrigin(idle, { type: "dispatch", turnKey: "pending", dispatchKey: "d1", now: 100_000 });
 
 describe("turn origin", () => {
-  it("an older answer of the PC does not end the piece of text that began since", () => {
-    const steps = new TurnSteps();
-    const at = Date.now() - 60_000;
-    const delta = { type: "content.delta", threadId: "t", streamKind: "assistant_text" };
-    steps.hear({ ...delta, createdAt: new Date(at + 10_000).toISOString() }, Date.now(), false);
-    const since = steps.since("t", 0);
-    steps.hydrate("t", [], undefined, { at, writing: false });
-    steps.hear({ ...delta, createdAt: new Date(at + 30_000).toISOString() }, Date.now(), false);
-    expect(steps.since("t", 0)).toBe(since);
+  it("a working line takes a start, never a step", () => {
+    expect(workStart({ since: 100_000 })).toBe(100_000);
+    const step: LiveStep = { at: 100_000, writing: true };
+    // @ts-expect-error a step is no start
+    workStart(step);
+    // @ts-expect-error nor is a bare time
+    const line: WorkStart = step.at;
+    expect(line).toBe(100_000);
+  });
+
+  it("a turn no message began starts at its own start, also when older rows come in", () => {
+    const state = nextTurnOrigin(idle, { type: "started", turnKey: "provider-1", at: 100_000, row: user, now: 100_400 });
+    expect(nextTurnOrigin(state, { type: "history", row: user }).origin?.originMs).toBe(100_000);
   });
 
   it("uses viewer receipt time for live dispatch", () => {
@@ -68,7 +73,7 @@ describe("turn origin", () => {
   it("clamps a future server row to first observation on reload", () => {
     const row = { ...user, at: 103_000 };
     const state = nextTurnOrigin(idle, { type: "hydrated", turnKey: "tail", row, now: 100_000 });
-    expect(state.origin).toEqual({ turnKey: "tail", originMs: 100_000, source: "observed" });
+    expect(state.origin).toEqual({ turnKey: "tail", originMs: 100_000, source: "observed", at: 103_000 });
     expect(nextTurnOrigin(state, { type: "hydrated", turnKey: "tail", row, now: 102_000 })).toBe(state);
   });
 

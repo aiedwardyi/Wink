@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as follow from "@/lib/bottom-follow";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 
 import { ChatView } from "./ChatView";
@@ -31,7 +32,7 @@ class Source {
   constructor() { Source.last = this; }
 }
 
-async function mount(view: "chat" | "group") {
+async function mount(view: "chat" | "group", thread = bot) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", Source);
@@ -44,7 +45,7 @@ async function mount(view: "chat" | "group") {
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal("fetch", vi.fn(async (url: string) => (String(url) === "/api/bots?messages=200"
-    ? Response.json({ bots: [bot], groups: [group], computerControl: {} })
+    ? Response.json({ bots: [thread], groups: [group], computerControl: {} })
     : new Promise<Response>(() => {}))));
   const transcript = (box: Element) => box.hasAttribute("data-orbit-transcript");
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? VIEW : 0; });
@@ -91,6 +92,27 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+it("keeps the chat pinned without measuring its newest row on every frame of a question fold", async () => {
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+  const question: Message = {
+    id: "fold", parentId: messages.at(-1)!.id, at: 31, role: "bot", kind: "options",
+    card: { title: "Question", subtitle: "Which day?", options: ["Today", "Tomorrow"], askUser: true, staysOpen: true },
+  };
+  const chat = await mount("chat", { ...bot, messages: [...messages, question] });
+  const measure = vi.spyOn(follow, "spaceAfterNewestRow");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Fold question"]')!.click());
+  expect(Boolean(document.querySelector("[data-fold-soft] [data-question-row]"))).toBe(true);
+  let height = VIEW;
+  Object.defineProperty(chat, "clientHeight", { get: () => height });
+  for (let frame = 0; frame < 12; frame++) {
+    height += 14;
+    await grow(0);
+    await act(async () => { chat.dispatchEvent(new Event("scroll")); });
+    expect(chat.scrollTop + height).toBe(tall);
+  }
+  expect(measure.mock.calls.length).toBeLessThanOrEqual(2);
 });
 
 it("an inline edit passes PageUp to the chat only at the start of its text", async () => {

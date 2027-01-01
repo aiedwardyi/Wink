@@ -357,7 +357,9 @@ const byPath = new WeakMap<readonly Message[], Map<string, number>>();
 const wordsOf = (line: string) => line.replace(/^- \d\d-\d\d /, "");
 
 /** A replay can copy lines from below the summary. Only their source rows prove they still belong to this branch. */
-export function standingSummary(messages: readonly Message[], row: Message, summary: string): string {
+export const standingSummary = (messages: readonly Message[], row: Message, summary: string) => finish(standingSteps(messages, row, summary));
+
+export function* standingSteps(messages: readonly Message[], row: Message, summary: string): Generator<void, string> {
   const body = withoutTypedValues(summary);
   if (body === summary) return summary;
   const known = sources.get(row);
@@ -368,12 +370,14 @@ export function standingSummary(messages: readonly Message[], row: Message, summ
   let found = byPath.get(messages);
   if (!found) {
     found = new Map();
+    const full = summaryBatch();
     for (let index = messages.length - 1; index >= 0 && found.size < wanted.size; index--) {
       const message = messages[index]!;
+      if (full(message.text)) yield;
       if (message.text && wanted.has(message.text) && copiedFrom(message)) found.set(message.text, index);
     }
     if (found.size !== wanted.size) {
-      found = new Map(typedValueLines(messages).map(({ line, index }) => [wordsOf(line), index]));
+      found = new Map((yield* typedLineSteps(messages)).map(({ line, index }) => [wordsOf(line), index]));
       if (Object.isFrozen(messages)) byPath.set(messages, found);
     }
   }

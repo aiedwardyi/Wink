@@ -43,6 +43,15 @@ it("tells the file names to the turn of the press alone and leaves them out of t
   expect(JSON.stringify(await rows())).not.toMatch(/winter-menu|stands for/);
 }, 120_000);
 
+it("has a bot with a project folder keep what it makes out of there", async () => {
+  const project = join(home, "customer-repo");
+  mkdirSync(project, { recursive: true });
+  const { turn } = await chat((store, threadId) => { store.patchBot(store.bots.find((bot) => bot.threadId === threadId)!.id, { cwd: project }); });
+  const told = await turn(makeLine.en, { sendId: appMakerId() });
+  expect(told).toContain(", never in your project folder.");
+  expect(told.match(/everything you make for it in (.+), never/)![1]).not.toContain("customer-repo");
+}, 120_000);
+
 it("answers the names question a chat of 1.0.367 still holds", async () => {
   const { note, options } = startQuestions.en.names;
   const { rows, turn } = await chat((store, threadId) => {

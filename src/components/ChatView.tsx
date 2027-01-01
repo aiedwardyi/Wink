@@ -73,6 +73,7 @@ import { warmMedia } from "@/lib/media-index";
 import { useNoReply } from "@/lib/no-reply";
 import { useNoReplySwitch } from "@/lib/no-reply-switch";
 import { turnRequest } from "@/lib/turn-request";
+import { workStart } from "@/lib/turn-origin";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { withTypedRows } from "@/lib/peer-typed";
 import { useLiveRow, useThreadTurn, useTypedLines, useTypedRow } from "@/lib/thread-stream";
@@ -131,7 +132,7 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, settleInPlace, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, settleInPlace, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, underFinger, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { holdUnderStrip, rememberReadingPlace } from "@/lib/hold-under-strip";
 import { subscribeUsageBoard } from "@/lib/usage-board-client";
@@ -156,7 +157,7 @@ import { queuedModelLabel } from "@/lib/model-chip";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { noAiYet } from "@/lib/no-ai-yet";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
-import { isAskUserCard, isSentByPerson, pinnedQuestion } from "@/lib/open-question";
+import { isAskUserCard, isSentByPerson, openQuestions, pinnedQuestion } from "@/lib/open-question";
 import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { needsPaidPlan } from "../../shared/model-selection";
 import { notesThreadReturn, routineThreadReturn } from "../../shared/working-thread";
@@ -171,13 +172,15 @@ import { openPanes, rosterLabels, shownWorkers, workerRuns, type PaneLabel, type
 import { heldWorkerRuns, paneWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
+import { installTab } from "@/lib/notify";
 import { lazyView } from "@/lib/stale-build";
 import { StartCardView } from "./first-card-view";
-import { beginStartFlow, hasLanded, pressStart, useStartFlow } from "@/lib/start-flow";
+import { pressStart, questionsHere, useLanded, useStartFlow } from "@/lib/start-flow";
 
 export { warmCallViews } from "./CallControls";
 
 const StartBar = lazyView(() => import("./StartBar"));
+const KeepPhone = installTab && lazyView(() => import("./KeepPhone"));
 
 /** Older pages fetched looking for the prompt behind a bot-only branch. */
 const PROMPT_PAGES = 3;
@@ -677,7 +680,7 @@ function chatPrompts(messages: Message[]) {
     if (message.role === "user") {
       if (wasTyped(message) && message.text?.trim()) next = message;
     } else if (next) {
-      const target = next.answersCard ?? next.replyToId;
+      const target = next.answersCard || next.replyToId;
       if (target && target !== message.id) continue;
       if (message.kind === "text" && (next.answersCard || !next.mentionIds?.length)) laterAnswers.set(message.id, next.text!.trim());
       next = undefined;
@@ -815,13 +818,11 @@ const MessagesList = memo(function MessagesList({
   const empty = useMemo(() => transcript.every((m) => shouldHideOnboardingCard(m) || (m.role === "bot" && m.roomEcho)), [transcript]);
   const importRow = useImportOffer(bot.id, bot.threadId, empty && !bot.hasMore && !bot.pageHead && !bot.hidden);
   const startFlow = useStartFlow(bot.threadId);
-  // Own words answer the question after the scan too: the six stay behind Menu.
-  const loaded = useStoreSelect((store) => store.hydrated);
-  const freshIn = useRef<string>(undefined);
-  useLayoutEffect(() => {
-    if (importRow.start && empty && loaded && !window.ogb) freshIn.current = bot.threadId;
-    else if (!empty && freshIn.current === bot.threadId && hasLanded(bot.threadId)) beginStartFlow(bot.threadId, undefined);
-  }, [importRow.start, empty, loaded, bot.threadId]);
+  const landed = useLanded(bot.threadId);
+  const waiting = openQuestions(bot);
+  const shown = waiting.length ? visibleMessages(bot) : [];
+  const { here } = questionsHere(startFlow, landed, waiting, shown);
+  const pinned = waiting.length && pinnedQuestion({ ...bot, routines: state.routines }, shown) ? here.at(-1) : undefined;
   const bubble = bubbleBot(bot);
   const calls = useMemo(() => callRows(transcript, onCall), [transcript, onCall]);
   // A live call holds its first row; an ended one moves to its last spoken line, after what was sent during it.
@@ -918,7 +919,6 @@ const MessagesList = memo(function MessagesList({
                 return <ApprovalCard chat={bot} bot={bot} message={m} />;
               }
               if (m.card && isAskUserCard(m)) {
-                const pinned = pinnedQuestion({ ...bot, routines: state.routines }, visibleMessages(bot))?.id === m.id;
                 return (
                   <AskUserRecord
                     message={m}
@@ -926,7 +926,7 @@ const MessagesList = memo(function MessagesList({
                     hasMore={bot.hasMore}
                     transcript={bot.messages.some((row) => row.id === m.id) ? bot.messages : transcript}
                     askerName={bot.name}
-                    pinned={pinned && focus?.messageId !== m.id}
+                    pinned={(pinned?.id === m.id || waiting.includes(m) && !here.includes(m)) && focus?.messageId !== m.id}
                     onPick={(answer) => dispatch({ type: "answerCard", botId: bot.id, messageId: m.id, answer, view: { threadId: bot.threadId, messages: transcript } })}
                   />
                 );
@@ -1048,7 +1048,7 @@ const MessagesList = memo(function MessagesList({
           </div>
         );
       }).toSpliced(whatsNewAfter + 1, 0, whatsNewAfter < 0 ? null : <WhatsNewSlot key="whats-new" hidden={hidden} />)}
-      {(importRow.start || startFlow) && !bot.hidden && (
+      {(landed || importRow.start || startFlow) && !bot.hidden && (
         <div data-start-row data-one-press="" className="contents">
           <StartCardView
             key={bot.threadId}
@@ -1154,7 +1154,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     focusComposerOnActivation({ composer: composerInputRef.current });
   }, []);
 
-  const since = useTurnClock(bot.threadId);
+  const heard = useTurnClock(bot.threadId);
+  const since = (bot.workingThreadId === bot.threadId ? workStart({ since: bot.workingSince ?? undefined }) : undefined) ?? heard;
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
@@ -1210,6 +1211,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     const onFind = (event: KeyboardEvent) => {
       if (findBlocked || preview) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutLetter(event, "find")) {
+        if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
         event.preventDefault();
         find.openFind();
       }
@@ -1223,6 +1225,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
   const startFlow = useStartFlow(bot.threadId);
+  const landed = useLanded(bot.threadId);
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
@@ -1348,10 +1351,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     startIndex,
     endIndex,
   } = useMemo(
-    () => resolveTranscriptWindow(shown, Math.max(firstRows ? tailWindowStart(shown.length, TRANSCRIPT_FIRST_SIZE, renders) : 0, follow && !jump.messages
+    () => resolveTranscriptWindow(shown, Math.max(firstRows ? tailWindowStart(shown.length, TRANSCRIPT_FIRST_SIZE, renders) : 0, follow && !phone && !jump.messages
       ? followedWindow(transcriptWindow, shown.length, followSize, renders).start
       : transcriptWindow.start), windowSize, transcriptWindow.end),
-    [shown, firstRows, follow, jump.messages, renders, transcriptWindow, windowSize, followSize],
+    [shown, firstRows, follow, phone, jump.messages, renders, transcriptWindow, windowSize, followSize],
   );
   const { listed, queued } = useMemo(
     () => splitQueuedSends(windowedMessages, accepted, pending, canSteer),
@@ -1664,10 +1667,16 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       document.removeEventListener("visibilitychange", settle);
     };
   }, [chatOnScreen, dispatch, wakeTargets, windowedMessages]);
+  const newestId = lastMessage?.id;
+  const seenNewest = useRef(newestId);
   useEffect(() => {
+    const landed = seenNewest.current !== newestId;
+    seenNewest.current = newestId;
+    // a finger back at the end still holds the chat: a phone lets older rows go only with the pin a new line brings
+    if (phone && (!landed || underFinger(scrollRef.current))) return;
     if (!follow || jump.messages || followedWindow(transcriptWindow, messages.length, followSize, renders) === transcriptWindow) return;
     setTranscriptWindow((w) => followedWindow(w, messages.length, followSize, renders));
-  }, [follow, jump.messages, messages.length, renders, transcriptWindow, followSize]);
+  }, [follow, phone, newestId, jump.messages, messages.length, renders, transcriptWindow, followSize]);
   // A plain tail holds at least the newest window of visible rows. Shifting it
   // for an auto-paged older page would leave a tool-heavy tail nearly blank.
   const tailStart = useMemo(() => tailWindowStart(messages.length, tailSize, renders), [messages.length, renders, tailSize]);
@@ -1712,7 +1721,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const measure = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    setNewestBelow(newestBelowView(el, contentRef.current ? spaceAfterNewestRow(contentRef.current) : 0));
+    setNewestBelow(newestBelowView(el) && (!contentRef.current || newestBelowView(el, spaceAfterNewestRow(contentRef.current))));
     setUnderfilled(transcriptUnderfilled(el));
     setTall(el.scrollHeight > el.clientHeight * 3);
   }, []);
@@ -1969,10 +1978,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           threadId={bot.threadId}
           initialQuery={find.findSeed?.query ?? ""}
           initialMessageId={find.findSeed?.messageId ?? null}
-          onClose={() => {
-            find.closeFind();
-            focusComposerOnSend(composerInputRef.current);
-          }}
+          onClose={find.closeFind}
         />
       )}
 
@@ -2049,7 +2055,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           if (e.deltaY >= 0 || wheelLeavesBottom(e.currentTarget, e.nativeEvent)) followWheel(e.deltaY);
         }}
         onTouchStart={(e) => {
-          holdFollowForTouch(e.currentTarget, e.nativeEvent, pinBottom);
+          holdFollowForTouch(e.currentTarget, e.nativeEvent, (waited) => { if (waited) pinBottom(); });
           touchY.current = e.touches[0]?.clientY ?? 0;
           reaching.current = false;
           touchTop.current = scrollRef.current?.scrollTop ?? 0;
@@ -2069,7 +2075,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
         onTouchEnd={() => (reaching.current = false)}
         onTouchCancel={() => (reaching.current = false)}
         onScroll={(e) => {
-          isBottomFollowScroll(e.nativeEvent);
+          if (isBottomFollowScroll(e.nativeEvent) && followRef.current) return;
           const left = readerLeavesBottom(e);
           if (!preview && (keyLeavesBottom(e) || left)) breakFollow();
           const el = scrollRef.current;
@@ -2156,6 +2162,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
             covered={chatCovered}
             emptyIntroRef={arcadeBanner && !arcadeBackdrop ? setEmptyIntro : undefined}
           />
+          {KeepPhone && !preview && !hidden && liveTail && tail && <KeepPhone bot={bot} answer={tail} streaming={Boolean(listedStreaming)} />}
           {!whatsNewAnchor && <WhatsNewSlot hidden={hidden} last={lastMessage?.id} thread={bot.threadId} />}
           {jump.forwardFailed && (
             <div className="flex justify-center">
@@ -2264,7 +2271,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           busy={modelSwitch.active || bot.busy}
           turns={activeTask?.usage?.turns ?? 0}
         />
-        {startFlow && !preview && !bot.hidden && (
+        {startFlow && !landed && !preview && !bot.hidden && (
           <StartBar threadId={bot.threadId} flow={startFlow} botId={bot.id} rows={messages} />
         )}
         <Composer

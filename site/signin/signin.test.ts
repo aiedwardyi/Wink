@@ -391,6 +391,17 @@ describe("phone sign-in page", () => {
     expect(localStorage.getItem(LAST_PC)).toBe(LABEL_A);
   });
 
+  it.each(["", LABEL_A])("keeps the relay code out of the picker and the offline message for a missing name (%s)", async (name) => {
+    open("/?pick=1", [{ label: LABEL_A, name }, { label: LABEL_B, name: "Ada" }], undefined, "down");
+    inits[0]?.callback({ credential: DIR_TOKEN });
+    await vi.waitFor(() => expect(document.querySelectorAll("#list button")).toHaveLength(2));
+    const other = [...document.querySelectorAll("#list button")].find((button) => button.textContent !== "Ada")!;
+    expect(other.textContent).toBe("Wink");
+    other.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Wink is offline."));
+    expect(document.body.textContent).not.toContain(LABEL_A);
+  });
+
   it("returns to the remembered PC without asking Google or loading the directory", async () => {
     localStorage.setItem(LAST_PC, LABEL_B);
     open("/signin", [
@@ -594,7 +605,7 @@ describe("phone sign-in page", () => {
     expect(prompts).toHaveLength(1);
     expect(renders).toBe(0);
     inits[0]?.callback({ credential: PC_TOKEN });
-    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_B, `#g=${PC_TOKEN}`)));
+    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_B, `#g=${PC_TOKEN}&n=Zed`)));
     expect(inits).toHaveLength(1);
     expect(prompts).toHaveLength(1);
     expect(calls).toHaveLength(1);
@@ -666,6 +677,23 @@ describe("phone sign-in page", () => {
     expect(title.textContent).toBe("Opening Zed…");
   });
 
+  it("uses the latest device name when sign-in returns to a renamed PC", async () => {
+    sessionStorage.setItem("wink-signin-opening", `${LABEL_B}:Old`);
+    open(`/signin?pc=${LABEL_B}&m=${M}`, [{ label: LABEL_B, name: "Studio" }]);
+    await vi.waitFor(() => expect(inits).toHaveLength(1));
+    inits[0]!.callback({ credential: PC_TOKEN });
+    await vi.waitFor(() => expect(location.href).toContain("/pair"));
+    expect(location.href).toBe(pair(LABEL_B, `#g=${PC_TOKEN}&n=Studio`));
+  });
+
+  it("does not put a code remembered by the old picker in the title", async () => {
+    sessionStorage.setItem("wink-signin-opening", `${LABEL_B}:${LABEL_B}`);
+    open(`/signin?pc=${LABEL_B}&m=${M}`, [{ label: LABEL_B, name: "Zed" }]);
+    const headline = document.querySelector("h1")?.textContent;
+    await vi.waitFor(() => expect(inits).toHaveLength(1));
+    expect(headline).toBe("Opening Wink…");
+  });
+
   it("says Opening Wink… on a return leg with no PC name, and Sign in once Google needs a click", async () => {
     open(`/signin?pc=${LABEL_B}&m=${M}`, [{ label: LABEL_B, name: "Zed" }]);
     expect(document.querySelector("h1")?.textContent).toBe("Opening Wink…");
@@ -703,7 +731,7 @@ describe("phone sign-in page", () => {
     prompts[0]?.(hiddenMoment());
     expect(renders).toBe(1);
     inits[0]?.callback({ credential: PC_TOKEN });
-    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_B, `#g=${PC_TOKEN}`)));
+    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_B, `#g=${PC_TOKEN}&n=Zed`)));
     expect(prompts).toHaveLength(1);
     expect(renders).toBe(1);
   });
@@ -980,7 +1008,7 @@ describe("entering a PC's code", () => {
     open(RETURN, [{ label: LABEL_A, name: "Ada" }]);
     await vi.waitFor(() => expect(inits).toHaveLength(1));
     inits[0]!.callback({ credential: PC_TOKEN });
-    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_A, `#g=${PC_TOKEN}`)));
+    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_A, `#g=${PC_TOKEN}&n=Ada`)));
   });
 
   it.each<[string, Pc[] | "fail", string | undefined]>([

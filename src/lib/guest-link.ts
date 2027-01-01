@@ -5,9 +5,9 @@ import { fetchResponse, responseBody } from "./api-request";
 import { hostRoomBase } from "./chat-media";
 import type { MessageKey } from "./i18n";
 import { inviteErrorKey, joinedRoomBase, shareErrorKey, shareGroup } from "./team-rooms";
-import type { Group } from "@/state/store-types";
+import type { Group, Message } from "@/state/store-types";
 
-export type GuestLinkAnswer = { link: VisitorLinkView } | { problem: MessageKey };
+export type GuestLinkAnswer = { link: VisitorLinkView & { hello?: Message } } | { problem: MessageKey };
 
 async function ask(base: string, method: "GET" | "POST" | "DELETE", guest = "", name?: string): Promise<GuestLinkAnswer> {
   try {

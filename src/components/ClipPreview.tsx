@@ -46,7 +46,7 @@ export function useClipMotion() {
 
 export const isVideo = (src: string) => src.endsWith(".mp4");
 
-export function Still({ src }: { src: string }) {
+export function Still({ src, className }: { src: string; className?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const draw = (source: CanvasImageSource, width: number, height: number) => {
@@ -76,5 +76,5 @@ export function Still({ src }: { src: string }) {
       image.onload = null;
     };
   }, [src]);
-  return <canvas ref={canvas} />;
+  return <canvas ref={canvas} className={className} />;
 }

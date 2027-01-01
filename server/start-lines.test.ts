@@ -78,6 +78,15 @@ describe("which start line a turn works on", () => {
     expect(startOrder(() => [quiet], quiet)).toEqual({ does: "ideas", line: quiet });
   });
 
+  it("follows the question to its own Make even across another start", () => {
+    const scan = make("en", "scan-");
+    const late = { ...ideas, parentId: line.id };
+    const picked = answer(late, "Timer");
+    for (const rows of [[line, late, scan, picked], [line, scan, late, picked]]) {
+      expect(startOrder(() => rows.toReversed(), picked)?.line).toBe(line);
+    }
+  });
+
   it("still hears the answer to the question 1.0.367 asked", () => {
     const given = answer(asked, yes!);
     expect(startOrder(() => [line, asked, given].toReversed(), given)).toEqual({ does: "look", line });
@@ -250,6 +259,17 @@ describe("what the bot reads with that turn alone", () => {
     expect(given).toMatchObject({ ephemeral: true, resumeCursor: undefined });
     expect(startsOnce(order)).toBe(true);
     expect(turn.text).toBe("said");
+  });
+
+  it.each([
+    { does: "look", line: make() }, { does: "ideas", line: make("ko") }, { does: "build", line: make(), picked: undefined },
+    { does: "build", line: make("en", "scan-"), picked: "Pitch page: your coffee" }, { does: "build", line: make(), picked: "a pitch tuner", ownWords: true },
+  ] as const)("makes nothing in a project folder, which can be a customer's: $does $picked", async (order) => {
+    const own = join(DATA_DIR, "workspaces", "nova");
+    const told = async (cwd: string | undefined) => (await startNote(order, desktop, downloads, own, cwd))(turn);
+    const given = await told(join(DATA_DIR, "customer-repo"));
+    for (const text of [given.text, given.resumeFallback?.text]) expect(text).toContain(`Save the page and everything you make for it in ${own}, never in your project folder.`);
+    for (const cwd of [own, undefined]) expect((await told(cwd)).text).not.toContain("project folder");
   });
 
   it("gets no name after a no", async () => {

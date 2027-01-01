@@ -5,6 +5,7 @@
 
 /** The page. The long link is `https://<host><VISITOR_PAGE>#<link id>.<secret>`: a browser never sends what follows the #. */
 export const VISITOR_PAGE = "/guest";
+export const friendHelloId = (roomId: string) => `friend-${roomId}`;
 /** Every request of the page. A member's key opens nothing here, a guest's key nothing else. */
 export const VISITOR_DOOR = "/room/v1/guest/";
 export const VISITOR_LINK_RE = /^([A-Za-z0-9_-]{12})\.([A-Za-z0-9_-]{43})$/;

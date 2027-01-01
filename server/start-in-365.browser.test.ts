@@ -44,19 +44,19 @@ if (PLAYWRIGHT_INFO?.browsers && !process.env.PLAYWRIGHT_BROWSERS_PATH) {
 
 const EN_LINES = [
   "Make me something.",
-  "Come along on my phone.",
-  "Let's bring a friend.",
-  "Let two bots play.",
-  "Change your brain.",
-  "What am I looking at?",
+  "Use Wink on my phone.",
+  "Start multiplayer.",
+  "Watch two bots team up.",
+  "Switch AI model.",
+  "Screenshot and ask.",
 ];
 const KO_LINES = [
   "뭐 하나 만들어 주세요.",
-  "폰에서도 같이 해요.",
-  "친구도 불러요.",
-  "봇끼리 노는 거 볼래요.",
-  "다른 AI로 바꿔 볼래요.",
-  "이거 뭐예요?",
+  "폰에서도 Wink 쓸래요.",
+  "멀티플레이 시작해요.",
+  "봇 둘이 같이 일하는 거 볼래요.",
+  "AI 모델 바꿀래요.",
+  "화면 찍어서 물어볼래요.",
 ];
 
 describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against a real server", () => {
@@ -86,7 +86,9 @@ describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against
     port = reusePort ?? (await freePortBlock([0, 1]));
     apiBase = `http://127.0.0.1:${port}`;
     stderr = "";
-    child = spawnHarness(process.execPath, [join(SERVER_DIR, "index.ts")], {
+    const relay = `import { PhoneAccess } from "${new URL("./phone-access.ts", import.meta.url).href}";
+      PhoneAccess.prototype.status = () => ({ state: "connected", host: "abcdefghijklmnop.wink.test", enabled: true, configured: true, lastError: null });`;
+    child = spawnHarness(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(relay), join(SERVER_DIR, "index.ts")], {
       cwd: resolve(SERVER_DIR, ".."),
       env: {
         ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
@@ -125,7 +127,7 @@ describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against
     await context.addInitScript(({ loc, selected, desktop }: { loc: string; selected?: string; desktop: boolean }) => {
       localStorage.setItem("omb-onboarding-done", "true");
       localStorage.setItem("omb-locale", loc);
-      if (selected) localStorage.setItem("omb-selected", selected);
+      if (selected) sessionStorage.setItem("omb-window-chat", selected);
       if (desktop) {
         (globalThis as any).ogb = { platform: "win32", pointAt: async () => ({ ok: true }) };
       }
@@ -201,7 +203,7 @@ describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against
     removeTestData(home);
   }, 45_000);
 
-  it("PC: six sentences in order, live picture keeps moving under the mouse, Enter starts real chat once with complete turn-1 prompt gone on turn 2, and All six/Go on preserves draft and scroll", async () => {
+  it("PC: six sentences in order, live picture keeps moving under the mouse, Enter starts real chat once with complete turn-1 prompt gone on turn 2, and All six/Continue preserves draft and scroll", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     await api("PATCH", `/api/bots/${bot.id}`, { name: "Nova", modelSelection: { instanceId: "claude", model: "claude-fake" } });
 
@@ -222,7 +224,7 @@ describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against
       for (let i = 1; i < tops.length; i++) expect(tops[i]!).toBeGreaterThan(tops[i - 1]!);
 
       // Hover over line 2 updates subtitle and never starts
-      const line2 = page.getByRole("button", { name: /Come along on my phone\./ });
+      const line2 = page.getByRole("button", { name: /Use Wink on my phone\./ });
       await line2.hover();
       await page.getByText("Scan a code, this chat opens there.").waitFor({ timeout: 5_000 });
       expect(await page.getByText("Say one. I'll do it.").isVisible()).toBe(true);
@@ -282,21 +284,21 @@ describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against
       expect(secondPromptText).not.toContain("winter-menu.pdf");
       expect(secondPromptText).not.toContain("<wink-desktop>");
 
-      // Turn 1 finished the line. One that still waits for the person says "Go on", once turn 2 can no longer answer it
+      // Turn 1 finished the line. One that still waits for the person says "Continue", once turn 2 can no longer answer it
       await vi.waitFor(async () => {
         const current = (await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === bot.id);
         expect([current.busy, current.messages.at(-1).role]).toEqual([false, "bot"]);
       }, { timeout: 20_000 });
       await page.getByRole("button", { name: /^Menu$/ }).click();
-      await page.getByRole("button", { name: /What am I looking at\?/ }).click();
+      await page.getByRole("button", { name: /Screenshot and ask\./ }).click();
       await page.getByText("I step aside. You point.").waitFor({ timeout: 10_000 });
 
-      // Type a draft, click "Menu", verify "Go on" on left line, and come back without losing draft or messages
+      // Type a draft, click "Menu", verify "Continue" on left line, and come back without losing draft or messages
       await composer.fill("Unsent draft survives All six");
       await page.getByRole("button", { name: /^Menu$/ }).click();
       await page.getByText("Say one. I'll do it.").waitFor({ timeout: 5_000 });
-      const leftBtn = page.getByRole("button", { name: /What am I looking at\?/ });
-      await expect(leftBtn.textContent()).resolves.toContain("Go on");
+      const leftBtn = page.getByRole("button", { name: /Screenshot and ask\./ });
+      await expect(leftBtn.textContent()).resolves.toContain("Continue");
       await leftBtn.click();
       await page.getByRole("button", { name: /^Menu$/ }).waitFor({ timeout: 5_000 });
       expect(await composer.inputValue()).toBe("Unsent draft survives All six");
@@ -348,6 +350,29 @@ describe.skipIf(!PLAYWRIGHT_INFO)("start page in a real headless browser against
     } finally {
       await phone.context.close();
       await pc.context.close();
+    }
+  }, 60_000);
+
+  it("Start multiplayer greets the same empty group left by an older version", async () => {
+    const { bot } = (await api("POST", "/api/bots")).body;
+    const setup = { bulletin: "", defaultResponder: { kind: "everyone" } };
+    const { group } = (await api("POST", "/api/groups", { name: "New group", memberIds: [bot.id], setup })).body;
+    expect((await api("POST", `/api/rooms/${group.id}/guest-link`, {})).body.url).toBeTruthy();
+    const { context, page } = await openClient({ botId: bot.id });
+    try {
+      await page.addInitScript((flows: string) => {
+        localStorage.setItem("omb-start-flow", flows);
+        Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } });
+      }, JSON.stringify({ [group.threadId]: { line: "friend", bot: bot.id, done: [] } }));
+      await page.goto(uiBase, { waitUntil: "domcontentloaded" });
+      await page.locator('[data-start-line="friend"]').click();
+      const chat = page.locator("[data-room-transcript]");
+      await chat.getByRole("button", { name: /Copy the link/ }).waitFor({ timeout: 10_000 });
+      expect(await chat.getByRole("button", { name: /Add a bot/ }).count()).toBe(1);
+      const { groups } = (await api("GET", "/api/bots?messages=20")).body;
+      expect(groups.find((room: any) => room.id === group.id).messages).toMatchObject([{ from: { botId: bot.id } }]);
+    } finally {
+      await context.close();
     }
   }, 60_000);
 

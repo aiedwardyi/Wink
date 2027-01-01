@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { LiveFrame } from "@/lib/live-events";
 import { sectionIdFor } from "@/lib/sidebar-order";
-import { StoreProvider, useStoreDispatch, type Action, type Bot, type Group, type Message } from "@/state/store";
+import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
+import { StoreProvider, useStoreDispatch, useStoreRead, type Action, type Bot, type Group, type Message } from "@/state/store";
 
 import { Sidebar } from "./Sidebar";
 
@@ -43,6 +44,7 @@ afterEach(async () => {
   await unmount?.();
   unmount = null;
   FakeEventSource.last = null;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -60,7 +62,9 @@ async function mount(open = false, groups: Group[] = []) {
   }));
   vi.spyOn(console, "warn").mockImplementation(() => {});
   let dispatch!: (action: Action) => void;
+  let read!: ReturnType<typeof useStoreRead>;
   function Probe() {
+    read = useStoreRead();
     dispatch = useStoreDispatch();
     return null;
   }
@@ -81,7 +85,7 @@ async function mount(open = false, groups: Group[] = []) {
     await act(async () => change());
     return [...new Set(rows.drawn)].sort();
   };
-  return { host, emit, drawnBy, render, dispatch: (action: Action) => dispatch(action) };
+  return { host, read, emit, drawnBy, render, dispatch: (action: Action) => dispatch(action) };
 }
 
 it("draws only that bot's row again when a line lands in its chat", async () => {
@@ -124,6 +128,77 @@ it.each([true, false])("changes the list at once when the right pane turns folde
   expect([icons(), first()]).toEqual([folded, "b0"]);
   await act(async () => document.body.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })));
   expect([icons(), first()]).toEqual([folded, "b3"]);
+});
+
+function searchBox(host: HTMLElement) {
+  const input = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+  const type = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return { input, type };
+}
+
+it.each<[string, string, string[]]>([
+  ["old", "t2", []],
+  ["old", "earlier", []],
+  ["old", "earlier", ["older"]],
+  ["old", "earlier", ["oldx", "old"]],
+  ["검색", "earlier", ["검색어"]],
+])("keeps edits to %s while a hit in %s opens (%j)", async (query, threadId, edits) => {
+  const { host, read } = await mount();
+  const { input, type } = searchBox(host);
+  const hit = { threadId, botId: "b2", name: "Bot 2", messageId: "m2", role: "user", kind: "text", at: 1, snippet: query, matchStart: 0, matchLength: query.length, onActivePath: true };
+  let release!: (answer: Response) => void;
+  vi.mocked(fetch).mockImplementation(async url => {
+    if (String(url).startsWith("/api/search?")) return Response.json({ hits: [hit] });
+    if (url === "/api/bots/b2/tasks/earlier") return new Promise<Response>(resolve => { release = resolve; });
+    return Response.json({});
+  });
+  await type(query);
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-search-results] button")!.click());
+  if (threadId === "earlier") {
+    expect(input.value).toBe(query);
+    for (const edit of edits) await type(edit);
+    await act(async () => release(Response.json({ bot: { ...bot(2), threadId } })));
+  }
+  expect(read().focusMessage).toMatchObject({ threadId, messageId: "m2", query });
+  const current = edits.at(-1) ?? query;
+  expect(input.value).toBe(current === query ? "" : current);
+});
+
+it.each([
+  { edits: ["", "o", "ol", "old"], left: "old" },
+  { edits: ["oldx", "old"], left: "" },
+])("opens an older hit while $edits is typed between the steps of a chat save", async ({ edits, left }) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let idle!: IdleRequestCallback;
+  vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => { idle = run; return 1; });
+  vi.stubGlobal("cancelIdleCallback", vi.fn());
+  const { host, read } = await mount();
+  const { input, type } = searchBox(host);
+  const saved = () => localStorage.getItem(SNAPSHOT_CACHE_KEY);
+  const hit = { threadId: "earlier", botId: "b2", name: "Bot 2", messageId: "m2", role: "user", kind: "text", at: 1, snippet: "old", matchStart: 0, matchLength: 3, onActivePath: true };
+  let release!: (answer: Response) => void;
+  vi.mocked(fetch).mockImplementation(async url => {
+    if (String(url).startsWith("/api/search?")) return Response.json({ hits: [hit] });
+    if (url === "/api/bots/b2/tasks/earlier") return new Promise<Response>(resolve => { release = resolve; });
+    return Response.json({});
+  });
+  await act(async () => input.focus());
+  await type("old");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-search-results] button")!.click());
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  for (const edit of edits) {
+    await type(edit);
+    idle({ didTimeout: false, timeRemaining: () => 0 });
+    expect(saved()).toBeNull();
+  }
+  await act(async () => release(Response.json({ bot: { ...bot(2), threadId: "earlier" } })));
+  expect(read().focusMessage).toMatchObject({ threadId: "earlier", messageId: "m2", query: "old" });
+  expect({ text: input.value, typing: document.activeElement === input }).toEqual({ text: left, typing: left !== "" });
+  for (let i = 0; !saved() && i <= BOTS; i++) idle({ didTimeout: false, timeRemaining: () => 20 });
+  expect(JSON.parse(saved()!).selectedId).toBe("b2");
 });
 
 it("leaves the search field to the person typing in it when the right pane opens", async () => {

@@ -249,7 +249,7 @@ describe("question folding", () => {
         return [...this.querySelectorAll("button:not([hidden])")].reduce((width, chip) => width + 8 * (chip.textContent?.length ?? 0), 0);
       });
       vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-        return this.matches("[data-row-choices]") ? room : 0;
+        return this.matches("[data-row-choices]") || this.querySelector(":scope > [data-row-choices]") ? room : 0;
       });
       watchers.length = 0;
       vi.stubGlobal("ResizeObserver", class {

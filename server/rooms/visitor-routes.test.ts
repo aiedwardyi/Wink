@@ -217,6 +217,18 @@ it("refuses a bot, a chat of two bots, other groups and other methods", async ()
   expect(store.group(group.id)!.hosted).toBeUndefined();
 });
 
+it("offers no address or greeting when the relay goes offline while naming the link", async () => {
+  const group = store.createGroup("Crew", [store.createBot().id], false, undefined, { completed: true, friend: "en" });
+  shortLinks = { ...relayWith(), announceLinks: async () => { relay = null; return null; } };
+  const made = await ask("POST", `/api/rooms/${group.id}/guest-link`);
+  expect(made!.body.url).toBeUndefined();
+  expect(store.messagesFor(group.threadId)).toEqual([]);
+  relay = HOST;
+  const roomId = store.group(group.id)!.hosted!.roomId;
+  expect((await ask("POST", `/api/rooms/${roomId}/guest-link`))!.body.url).toBeTruthy();
+  expect(store.messagesFor(group.threadId)).toHaveLength(1);
+});
+
 it("says why a group cannot be shared now", async () => {
   const group = crew();
   relay = null;

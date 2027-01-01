@@ -24,8 +24,8 @@ const page = () => document.querySelector("[data-start-card]:not([data-leaving])
 const step = () => document.querySelector("[data-start-step]");
 const present = (selector: string) => Boolean(document.querySelector(selector));
 const words = (selector: string) => document.querySelector(selector)?.textContent?.trim() ?? "";
-const lines = ["Make me something.", "Come along on my phone.", "Let's bring a friend.", "Let two bots play.", "Change your brain.", "What am I looking at?"];
-const korean = ["뭐 하나 만들어 주세요.", "폰에서도 같이 해요.", "친구도 불러요.", "봇끼리 노는 거 볼래요.", "다른 AI로 바꿔 볼래요.", "이거 뭐예요?"];
+const lines = ["Make me something.", "Use Wink on my phone.", "Start multiplayer.", "Watch two bots team up.", "Switch AI model.", "Screenshot and ask."];
+const korean = ["뭐 하나 만들어 주세요.", "폰에서도 Wink 쓸래요.", "멀티플레이 시작해요.", "봇 둘이 같이 일하는 거 볼래요.", "AI 모델 바꿀래요.", "화면 찍어서 물어볼래요."];
 
 let child: ChildProcess;
 let origin: string;
@@ -248,9 +248,9 @@ async function nameBot(name = "Nova", ko = false) {
   await click(ko ? "대화 시작" : "Start chatting", '[aria-labelledby="create-bot-title"]');
   await until(() => expect(present('[aria-labelledby="create-bot-title"]')).toBe(false));
 }
-async function six(ko = false) {
+async function six(ko = false, last?: string) {
   await until(() => expect(page()?.querySelector("h2")?.textContent).toBe(ko ? "말만 하세요. 제가 할게요." : "Say one. I'll do it."));
-  expect([...page()!.querySelectorAll("[data-start-line] > span")].map((el) => el.textContent)).toEqual(ko ? korean : lines);
+  expect([...page()!.querySelectorAll("[data-start-line] > span")].map((el) => el.textContent)).toEqual(last ? [...lines.slice(0, 5), last] : ko ? korean : lines);
   expect(present(dialog)).toBe(false);
   expect(Boolean(composer())).toBe(true);
 }
@@ -621,7 +621,7 @@ it("resumes a returning user's first line after a sign-in in a second window", a
   await install();
   Object.assign(window, { ogb: undefined });
   await open();
-  await six();
+  await six(false, "Ask about a photo.");
   await press(lines[0]);
   await allow();
   await delivered(lines[0], "Dawn");

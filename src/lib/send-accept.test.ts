@@ -1,10 +1,14 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
+import { serverClockSample } from "../../server/send-clock";
+import { turnSummaries } from "../../server/turn-reply";
+import { serverTime } from "../../shared/send-clock";
 import { nextTurnSignals, type TurnSignals } from "./turn-stage";
+import { isShownMessage } from "./shown-message";
 import {
   acceptedSendPaint,
   chatSendOrder,
@@ -134,6 +138,55 @@ describe("inSendOrder", () => {
     expect(chatSendOrder(stored, undefined, "turn").streamBefore).toBeUndefined();
     expect(ids(chatSendOrder([...stored, next]).messages)).toEqual(["start", "reply", "first", "second", "next"]);
     expect(ids(stored)).toEqual(["start", "second", "reply", "first"]);
+  });
+
+  it("keeps a finished reply above the line that interrupted it when its first words are hidden", () => {
+    const root = line("Which one?", 1, 1);
+    const half = row("Blue", 3, { replyTurnId: "turn", beforeLine: true });
+    const follow = line("What else?", 2, 4, { sentAfterId: "stream:turn:Which one?", steered: true });
+    const whole = row("Blue pine", 5, { replyTurnId: "turn" });
+    const shown = (rows: Message[]) => ids(chatSendOrder(rows).messages.filter(isShownMessage));
+    expect(shown([root, half, follow])).toEqual(["Which one?", "Blue", "What else?"]);
+    const saved = [root, { ...half, summarized: true }, follow, whole];
+    expect(shown(saved)).toEqual(["Which one?", "Blue pine", "What else?"]);
+    expect(shown(structuredClone(saved))).toEqual(shown(saved));
+  });
+
+  it.each([
+    ["repeats the first and adds the new wish below the line", " The cake is ordered too.", ["ask", "me", "next"]],
+    ["says only the same words where the first stood", "", ["ask", "next", "me"]],
+  ])("a second answer %s", (_name, added, order) => {
+    const first = "Six apricots, two lemons and a bottle of milk are ordered. The courier comes tomorrow morning around nine.";
+    const me = line("me", 3, 4, { sentAfterId: "stream:turn:ask", steered: true });
+    const rows = [line("ask", 1, 1), me, ...[["began", first], ["next", first + added]].map(([id, text], i) => row(id!, 5 + i, { text, replyTurnId: "turn", replySource: "answer" }))];
+    const shown = () => ids(chatSendOrder(rows).messages.filter(isShownMessage));
+    expect(shown()).toEqual(["ask", "began", "me", "next"]);
+    const turn = turnSummaries((_thread, hidden) => { for (const one of rows) if (hidden.includes(one.id)) Object.assign(one, { summarized: true, restated: true }); });
+    for (const one of rows.slice(2)) turn.note("t", "turn", one.id, one.text!, false, one as never, me);
+    turn.settle("t", "turn");
+    expect(shown()).toEqual(order);
+    expect(chatSendOrder(rows).messages).toHaveLength(rows.length);
+  });
+
+  it.each([
+    ["by another message", [["second", "Blue pine"]], ["ask", "me", "second"]],
+    ["by the same message", [["first", "Blue pine"]], ["ask", "first", "me"]],
+    ["by an exact repeat", [["second", "Blue"]], ["ask", "second", "me"]],
+    ["after a note", [["note", "Checking."], ["second", "Blue pine"]], ["ask", "me", "note", "second"]],
+    ["after two notes", [["note", "Checking."], ["more", "Found it."], ["second", "Blue pine"]], ["ask", "me", "note", "more", "second"]],
+    ["by a note, before the answer", [["note", "Blue or green?"], ["second", "Take the pine."]], ["ask", "me", "note", "second"]],
+  ] as const)("orders a cut reply finished %s", (_name, later, order) => {
+    const me = line("me", 2, 2, { sentAfterId: "stream:turn:ask", steered: true });
+    const half = row("half", 3, { text: "Blue", replyTurnId: "turn", beforeLine: true, replySource: "commentary" });
+    const rows = later.map(([id, text], i) => row(id, 4 + i, { text, replyTurnId: "turn", replySource: i < later.length - 1 ? "commentary" : "final_answer" }));
+    const turn = turnSummaries((_thread, hidden, completed) => {
+      if (hidden.includes(half.id)) Object.assign(half, { summarized: true, restated: completed ? undefined : true });
+    });
+    turn.note("t", "turn", half.id, half.text!, true, half as never, me, "first");
+    for (const each of rows) turn.note("t", "turn", each.id, each.text!, false, each as never, me, each.id);
+    turn.settle("t", "turn");
+    const saved = structuredClone([line("ask", 1, 1), me, half, ...rows]);
+    expect(ids(chatSendOrder(saved).messages.filter(isShownMessage))).toEqual(order);
   });
 
   it("follows the newest row, not another PC's answer that waits while a turn runs here", () => {
@@ -306,6 +359,87 @@ describe("sendClock", () => {
       noteServerTime();
       vi.useRealTimers();
     }
+  });
+});
+
+describe("serverTime", () => {
+  it("knows a clock that is off, holds still on a late sample and runs on through a sleep", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(500_000);
+    try {
+      noteServerTime(380_000);
+      expect(serverTime()).toBe(380_000);
+      noteServerTime(376_000);
+      expect(serverTime()).toBe(380_000);
+      vi.setSystemTime(560_000);
+      expect(serverTime()).toBe(440_000);
+      noteServerTime(560_000);
+      expect(serverTime()).toBe(560_000);
+      noteServerTime(440_000, -120_000);
+      expect(serverTime()).toBe(440_000);
+    } finally {
+      noteServerTime();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("serverTime tells a late sample from a changed clock", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(500_000);
+    noteServerTime(500_000);
+    vi.advanceTimersByTime(30_000);
+  });
+  afterEach(() => {
+    noteServerTime();
+    vi.useRealTimers();
+  });
+
+  it.each([12_000, 25_000, 300_000])("a sample %i ms late changes nothing", (late) => {
+    noteServerTime(Date.now() - late);
+    expect(serverTime()).toBe(Date.now());
+  });
+
+  it("nor does a late one after a sleep", () => {
+    vi.setSystemTime(Date.now() + 3_600_000);
+    noteServerTime(Date.now() - 12_000);
+    expect(serverTime()).toBe(Date.now());
+  });
+
+  it.each([120_000, -120_000])("this device's clock set by %i ms is followed", (by) => {
+    const real = Date.now();
+    vi.setSystemTime(real + by);
+    noteServerTime(real);
+    expect(serverTime()).toBe(real);
+  });
+
+  it("a clock set forward is followed to the second though its sample is late", () => {
+    const real = Date.now();
+    vi.setSystemTime(real + 120_000);
+    noteServerTime(real - 12_000);
+    expect(Math.abs(serverTime() - real)).toBeLessThan(1_000);
+  });
+
+  it.each([120_000, -120_000])("the server's clock set by %i ms is followed", (by) => {
+    noteServerTime(Date.now() + by, by);
+    expect(serverTime()).toBe(Date.now() + by);
+  });
+
+  it("and the server tells by how much its clock was set", () => {
+    vi.useRealTimers();
+    const before = serverClockSample(), real = Date.now;
+    const set = vi.spyOn(Date, "now").mockImplementation(() => real() - 120_000);
+    const after = serverClockSample();
+    set.mockRestore();
+    expect(Math.abs(after.moved - before.moved + 120_000)).toBeLessThan(100);
+  });
+
+  it("an answer older than its question shows a server that came back with another clock", () => {
+    const asked = Date.now();
+    vi.advanceTimersByTime(200);
+    noteServerTime(Date.now() - 120_000, 0, asked);
+    expect(serverTime()).toBe(Date.now() - 120_000);
   });
 });
 

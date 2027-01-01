@@ -19,9 +19,59 @@ export type NotificationTarget = Pick<NotifyFrame, "botId" | "threadId"> & {
   terminalSessionId?: string;
 };
 
+const standalone = () => window.matchMedia?.("(display-mode: standalone)").matches || ("standalone" in navigator && navigator.standalone === true);
+
+// iPadOS calls itself a Mac.
+export function phoneTab() {
+  if (!globalThis.window?.isSecureContext || window.ogb || standalone()) return;
+  const ua = navigator.userAgent ?? "";
+  if (/iPhone|iPad|iPod/.test(ua) || (ua.includes("Macintosh") && navigator.maxTouchPoints > 1)) return "ios";
+  if (/Android.*Mobile/i.test(ua)) return "android";
+}
+
+function installBrowser() {
+  const tab = phoneTab();
+  if (!tab || /KAKAOTALK|Instagram|GSA\/|FBAN|FBAV|; wv\b/i.test(navigator.userAgent)) return;
+  if (tab === "android" || /CriOS\/|Version\/.*Safari\//.test(navigator.userAgent)) return tab;
+}
+
+declare global {
+  interface WindowEventMap {
+    beforeinstallprompt: Event & { prompt(): Promise<void> };
+  }
+}
+
+const INSTALL_KEY = "omb-home-screen";
+export const installTab = installBrowser();
+let used = false;
+let prompt: WindowEventMap["beforeinstallprompt"] | undefined;
+
+export function installOffer() {
+  if (used) return;
+  try { if (localStorage.getItem(INSTALL_KEY)) return; } catch { /* private tab */ }
+  return installTab === "ios" ? "ios" : prompt;
+}
+
+export function closeInstall() {
+  used = true;
+  prompt = undefined;
+  try { localStorage.setItem(INSTALL_KEY, "1"); } catch { /* kept for this tab */ }
+}
+
+if (installTab === "android") {
+  window.addEventListener("beforeinstallprompt", (event) => {
+    if (!(event.prompt instanceof Function)) return;
+    event.preventDefault();
+    if (!used) prompt = event;
+  });
+  window.addEventListener("appinstalled", closeInstall);
+}
+
+if (globalThis.window && !window.ogb && standalone()) closeInstall();
+
 // Samsung Internet leaves the installed app's permission question unanswered.
 export function samsungApp(): boolean {
-  return typeof window !== "undefined" && !window.ogb && navigator.userAgent?.includes("SamsungBrowser/") && window.matchMedia?.("(display-mode: standalone)").matches;
+  return Boolean(globalThis.window && !window.ogb && navigator.userAgent?.includes("SamsungBrowser/") && standalone());
 }
 
 /** Ask while handling the settings click. Browsers may reject permission

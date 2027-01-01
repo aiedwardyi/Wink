@@ -5,6 +5,7 @@ import { cn } from "@/lib/cn";
 import { isImeKey } from "@/lib/composer-enter";
 import { findHitIndex, findStops, setFindCurrent, stepFind, watchChatFindHighlight, type FindStop } from "@/lib/chat-find";
 import { landOnSearchHit, restoreChatChrome } from "@/lib/focus-message";
+import { holdFocus } from "@/lib/return-focus";
 import type { SearchHit } from "@/lib/search-hit";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { api, useStore } from "@/state/store";
@@ -28,11 +29,13 @@ export function ChatFindBar({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch, chatChoice } = useStore();
   // default skins draw a tool row as its name, so output must not match there
   const view = isTerminalSkin(useSkin()) ? "" : "&view=chips";
   const inputRef = useRef<HTMLInputElement>(null);
+  const returnFocus = useRef<() => void>(undefined);
   const requestRef = useRef(0);
+  const choiceRef = useRef(0);
   const anchorRef = useRef(initialMessageId);
   const anchorQueryRef = useRef(initialQuery);
   const hitsQueryRef = useRef("");
@@ -48,13 +51,21 @@ export function ChatFindBar({
   const stops = useMemo(() => findStops(hits), [hits]);
 
   useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
+    returnFocus.current = holdFocus(inputRef.current!.closest("[data-chat-find]"));
+    if (!anchorRef.current || !document.activeElement?.closest("[data-sidebar-search]")) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
     return () => {
       setFindCurrent(null);
       restoreChatChrome();
     };
   }, []);
+
+  const close = () => {
+    onClose();
+    if (document.getSelection()?.isCollapsed ?? true) returnFocus.current?.();
+  };
 
   // a page goes on from the last hit's place, which stays put even when a sync removes that row
   const searchPath = (text: string, before?: SearchHit, limit = PAGE) =>
@@ -64,6 +75,7 @@ export function ChatFindBar({
   useEffect(() => {
     const trimmed = query.trim();
     const request = ++requestRef.current;
+    choiceRef.current = chatChoice.current;
     pagingRef.current = false;
     setFindCurrent(null);
     setHits([]);
@@ -119,7 +131,7 @@ export function ChatFindBar({
     };
     // searchPath reads threadId and view, both listed
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch, query, threadId, view, turn, asking]);
+  }, [dispatch, query, threadId, view, turn, asking, chatChoice]);
 
   const land = (next: number, list: FindStop<SearchHit>[] = stops) => {
     const stop = list[next];
@@ -129,6 +141,7 @@ export function ChatFindBar({
     void landOnSearchHit(stop.hit, state, dispatch).catch((error) =>
       dispatch({ type: "error", message: error instanceof Error ? error.message : "That message is unavailable" }),
     );
+    choiceRef.current = chatChoice.current;
   };
   // Past the oldest loaded hit: fetch the next older page, then step into it.
   const loadOlder = () => {
@@ -143,7 +156,7 @@ export function ChatFindBar({
         const all = [...hits, ...page];
         setHits(all);
         setMore(body?.more === true && page.length > 0);
-        if (stepIntoPage.current) land(stops.length, findStops(all));
+        if (stepIntoPage.current && choiceRef.current === chatChoice.current) land(stops.length, findStops(all));
       })
       .catch((error) => {
         if (request !== requestRef.current) return;
@@ -162,7 +175,7 @@ export function ChatFindBar({
 
   // First result set starts on the clicked row, else the newest copy. Older pages keep the place.
   useEffect(() => {
-    if (!freshRef.current || !stops.length || hitsQueryRef.current !== query.trim()) return;
+    if (!freshRef.current || !stops.length || hitsQueryRef.current !== query.trim() || choiceRef.current !== chatChoice.current) return;
     const wanted = query.trim() === anchorQueryRef.current.trim() ? anchorRef.current : null;
     const next = findHitIndex(stops, wanted);
     // the newest hit alone, and the clicked row is further back: wait for the rest of the page
@@ -193,7 +206,7 @@ export function ChatFindBar({
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
-              onClose();
+              close();
             } else if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
               event.preventDefault();
               move(event.shiftKey ? -1 : 1);
@@ -229,7 +242,7 @@ export function ChatFindBar({
         </button>
         <button
           type="button"
-          onClick={onClose}
+          onClick={close}
           aria-label={t("find.close")}
           className="rounded-md p-1 text-ink-secondary hover:bg-raised hover:text-ink"
         >

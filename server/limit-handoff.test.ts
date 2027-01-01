@@ -75,6 +75,8 @@ async function world(main: Plan, { second, codex = false, mode = "pinned" }: { s
     dispatch: async () => { throw new Error("Opening a chat sends nothing"); },
   });
   return {
+    registry,
+    send: () => recoverAccount(waits, bots, registry, bot, bot.threadId, () => true),
     // What the chat view asks for when it opens: POST .../recover-account
     open: async () => Boolean(await recoverAccount(waits, bots, registry, bot, bot.threadId, () => true, bots.catalogInstanceId(bot.modelSelection))),
     uses: () => { const { instanceId, model, mode } = store.bot(bot.id)!.modelSelection; return `${instanceId}/${model}/${mode}`; },
@@ -82,6 +84,25 @@ async function world(main: Plan, { second, codex = false, mode = "pinned" }: { s
     line: () => store.messagesFor(bot.threadId).flatMap((row) => row.tool ?? []),
   };
 }
+
+it("waits for a new terminal login before handing a line to another account", async () => {
+  const w = await world("signed out", { second: "paid" });
+  const live = w.registry.get("claude")!;
+  live.snapshot = async () => ({ state: "available", signInPending: true });
+  await w.registry.recheck("claude");
+  let answer!: () => void;
+  const check = new Promise<void>((resolve) => { answer = resolve; });
+  live.afterSignInCheck = async (work) => {
+    await check;
+    live.snapshot = async () => ({ state: "available", authenticated: true });
+    await w.registry.recheck("claude");
+    return work({ authenticated: true });
+  };
+  const recovery = w.send();
+  answer();
+  expect(await recovery).toBe(false);
+  expect(w.runsOn()).toBe("claude");
+});
 
 it("leaves a hand-picked Claude model alone when its chat opens while Claude has no plan", async () => {
   const w = await world("free", { codex: true });

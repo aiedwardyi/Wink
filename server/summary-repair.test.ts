@@ -240,6 +240,25 @@ describe("summary repair queue", () => {
     expect(appended).toEqual([]);
   });
 
+  it("handles a rejection when the run expires as the helper starts and repairs the next chat", async () => {
+    let calls = 0;
+    const { threads, appended, repair } = setup(async (_, opts) => {
+      if (++calls === 1) {
+        vi.advanceTimersByTime(8 * MINUTE);
+        opts!.signal!.throwIfAborted();
+      }
+      return "SUMMARY\nrepaired b";
+    });
+    for (const id of ["a", "b"]) {
+      threads.set(id, fallbackThread(id));
+      repair.onSettled(id, id);
+    }
+    await repair.idle();
+    await settle();
+    expect(calls).toBe(2);
+    expect(appended.map((item) => item.threadId)).toEqual(["b"]);
+  });
+
   it("pauses every repair for 30 minutes after three straight timeouts", async () => {
     const generateText = vi.fn(async () => {
       throw new Error("Claude review timed out");

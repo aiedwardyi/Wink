@@ -172,7 +172,7 @@ export const holdsTag = (line: string) => [...line.matchAll(/@/g)].some(({ index
 const afterAt = (line: string, at: number) => line.slice(at + 1).replace(/^[\u200B\u200D\u2060\uFEFF]+/, "");
 
 /** Fenced code shows words, it speaks to no one. Same length, so positions stay right. */
-const FENCE = /^[ \t]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?![ \t]*\1[`~]*[ \t]*$)[^\n]*)*(?:\n[^\n]*)?/gm;
+const FENCE = /^([ \t]*)(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n(?!(?:\1)? {0,3}\2[`~]*[ \t]*$)[^\n]*)*(?:\n[^\n]*)?/gm;
 const spoken = (text: string) => fold(text).replace(FENCE, (block) => " ".repeat(block.length));
 export const withoutFences = (text: string) => text.replace(FENCE, "");
 

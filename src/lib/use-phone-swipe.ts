@@ -494,7 +494,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.setAttribute("data-sheet-moving", "");
       sheet.style.willChange = "translate";
       sheet.style.translate = `0 ${offset}px`;
-      if (stays) followSheet(sheet);
+      if (stays && offset > 0) followSheet(sheet);
     };
     const spring = (to: number, done: () => void, ms = SWIPE_MOTION_MS, easing = SWIPE_SPRING) => {
       sheet.style.transition = `translate ${ms}ms ${easing}`;

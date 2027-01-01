@@ -115,7 +115,7 @@ it("leads back from a no and from a move that failed, and starts only the last p
   await vi.waitFor(() => expect(button("ChatGPT")?.disabled).toBe(false));
   expect(said()).toEqual([]);
   await act(async () => host.querySelector<HTMLButtonElement>("[data-start-bar] button")?.click());
-  await press("Change your brain.");
+  await press("Switch AI model.");
   instances = [engine("claude", "claudeAgent", true), instances[1]!];
   await frame({ kind: "instances", instances }, "s:2");
   expect(said()).toEqual([]);

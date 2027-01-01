@@ -138,7 +138,7 @@ describe("a picture picked from disk for a bot that opens it as a file", () => {
   it("is a chip at once, goes by its own path and names the copy saved for the person's other PCs", async () => {
     const fetcher = saves();
     const { attachments, copies } = await pick(file("cat.png", "image/png"));
-    expect(attachments).toEqual([{ kind: "file", id: expect.any(String), path: "/Users/me/cat.png", name: "cat.png", size: 10, type: "image/png" }]);
+    expect(attachments).toEqual([{ kind: "file", id: expect.any(String), path: "/Users/me/cat.png", local: true, name: "cat.png", size: 10, type: "image/png" }]);
     expect(fetcher).not.toHaveBeenCalled();
     expect(copies.map(({ id }) => id)).toEqual([attachments[0]!.id]);
     const sent = [{ ...attachments[0], copy: await copies[0]!.save() } as FileAttachment];

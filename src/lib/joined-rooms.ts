@@ -133,10 +133,13 @@ export function forgetJoinedRoom(roomId: string) {
   publish(rooms.filter((each) => each.roomId !== roomId));
 }
 
-const watch = (watcher: () => void) => {
+export const watchJoinedRooms = (watcher: () => void) => {
   watchers.add(watcher);
   return () => void watchers.delete(watcher);
 };
+
+/** True until the list is read. */
+export const holdsJoinedRoom = (roomId: string) => rooms === NONE || rooms.some((room) => room.roomId === roomId);
 
 export function useJoinedRooms(): JoinedView[] {
   useEffect(() => {
@@ -148,7 +151,7 @@ export function useJoinedRooms(): JoinedView[] {
 
 /** The list as last loaded; never starts a load. */
 export function useLoadedJoinedRooms(): JoinedView[] {
-  return useSyncExternalStore(watch, () => rooms);
+  return useSyncExternalStore(watchJoinedRooms, () => rooms);
 }
 
 /** The active joined room detail if already loaded by its view, otherwise its summary; never starts a load. */

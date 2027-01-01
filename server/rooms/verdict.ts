@@ -92,6 +92,22 @@ function finalChoice(text: string) {
   return { pick, decision, reason: redactSecretsInText(reason.trim()), more: more.join("\n") };
 }
 
+function abstentionListed(question: string, key: string) {
+  // "잘 모르겠으면," says when to abstain; the noodles in "냉면, 라면," are choices
+  const unsure = "(?:\\b(?:if|when|unless)\\b[^,]*|(?:[으하되르들로이다러시]|려우|갈리)면|모[르를]\\S* (?:때|경우)\\S*)\\s*";
+  const beside = `,(?![^,]*${unsure}(?:$|[?.!]))|[/|]|or\\b|아니면|중|이?랑|이?나|과|와`;
+  const before = `(?:(?<!${unsure})[,/|•-]|\\d+[.)]|\\bor\\b|아니면|랑|나|과|와)`;
+  const named = `\\s*["'“‘*「]*${key}["'”’*」]*\\s*`;
+  // alone in a sentence or after a colon it is a choice only with another beside it: "Pick: abstain or train", not "Unsure? Abstain."
+  const option = new RegExp(`${before}${named}(?=$|[?.!]|${beside})|^${named}(?=[?]|${beside})|:${named}(?=${beside})`);
+  const asides: string[] = [];
+  const lines = question.replace(/[(（](?!\d+[)）])([^()（）]*)[)）]/g, (_, aside: string) => (asides.push(aside), "()")).split("\n");
+  return lines.some(line => new RegExp(`^${named}[.!]?$`).test(plainCase(line))) || [...lines, ...asides].flatMap(line => line.split(/(?<=[.!?。！？])(?<!\b\d+\.)\s+/)).some(line => {
+    const part = plainCase(line).trim().replace(/^(?:@\S+\s+)+/, "");
+    return !/^(?:if|when|unless|unsure|not sure)\b/.test(part) && option.test(part);
+  });
+}
+
 /** What a pick hangs on, when the reply says it beside the pick: "Yes" and "only if it is dry" is no plain yes. */
 function condition({ pick, reason, more }: { pick: string; reason: string; more: string }) {
   const first = HANGS_FIRST.exec(reason) ?? (pick === "yes" || pick === "no" ? YES_HANGS_FIRST.exec(reason) : null) ?? HANGS.exec(reason);
@@ -113,7 +129,7 @@ export function readVote(texts: string[], question: string): CouncilVote {
   const opening = marked && !(plain && plain.at > marked.at) ? marked : plain ?? short;
   const parts = texts.slice(opening?.at ?? 0).join("\n").split(FINAL);
   const found = parts.length > 1 ? finalChoice(parts.at(-1)!) : opening;
-  if (!found || (NO_PICK.test(found.pick) && !inQuestion(asked, found.pick)) || redactSecretsInText(found.decision) !== found.decision) return {};
+  if (!found || (NO_PICK.test(found.pick) && !abstentionListed(question, found.pick)) || redactSecretsInText(found.decision) !== found.decision) return {};
   const { pick, decision } = found;
   const reason = summarize(found.reason, 200);
   const hangs = hangsOn(pick) ? undefined : condition(found);

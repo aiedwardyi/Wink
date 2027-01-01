@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import { closeShow } from "@/lib/show-pane";
-import { endStartFlows, landStart, startFlow, startLanding } from "@/lib/start-flow";
+import { beginStartFlow, endStartFlows, landStart, startFlow, startLanding, START_LINES, wroteHere } from "@/lib/start-flow";
 import { StoreProvider, useStoreSelect, type Bot, type InstanceInfo, type Message } from "@/state/store";
+import { makeLine } from "../../shared/app-maker";
 import { ChatView } from "./ChatView";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -50,6 +51,11 @@ let instances: InstanceInfo[];
 let paired: { id: string; phone: { id: string; name: string } } | null;
 const event = (frame: object) => act(async () => FakeEventSource.last?.onmessage?.({ data: JSON.stringify(frame), lastEventId: `s:${++events}` }));
 const said = (message: Message) => event({ kind: "message", threadId: nova.threadId, message });
+const typed = async (message: Message) => {
+  const sendId = crypto.randomUUID();
+  await act(async () => wroteHere(nova.threadId, sendId));
+  await said({ ...message, sendId });
+};
 const text = () => host.querySelector("[data-orbit-transcript]")?.textContent ?? "";
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-start-step] button")].find((each) => each.textContent === name);
 const make = async () => {
@@ -125,6 +131,19 @@ describe.each(["en", "ko"] as const)("a phone straight from the scan (%s)", (loc
     expect(text()).not.toContain(words.landed);
   });
 
+  it("keeps asking while the PC orders and picks an idea", async () => {
+    landStart(nova.threadId);
+    await open({ locale });
+    await said({ ...before[0]!, text: makeLine[locale] });
+    await said(ideas);
+    expect(host.querySelector("[data-start-step] h3")?.textContent).toBe(words.landed);
+    expect(host.querySelector("[data-pending-question]")).toBeNull();
+    await said(before[2]!);
+    expect(startLanding(nova.threadId)).toBe("asked");
+    await act(async () => button(words.yes)!.click());
+    await vi.waitFor(() => expect(sends()[0]?.sendId).toMatch(/^app-maker-scan-/));
+  });
+
   it("finds the six behind Menu, and never the question again", async () => {
     landStart(nova.threadId);
     await open({ locale });
@@ -139,10 +158,21 @@ describe.each(["en", "ko"] as const)("a phone straight from the scan (%s)", (loc
     expect(text()).not.toContain(words.landed);
   });
 
+  it("keeps Menu open over history when the PC asks for ideas", async () => {
+    messages = [{ id: "old", at: 1, role: "user", kind: "text", text: "Hello" }];
+    landStart(nova.threadId);
+    await open({ locale });
+    await act(async () => button(words.menu)!.click());
+    await said({ ...before[0]!, parentId: "old" });
+    await said(ideas);
+    expect(text()).toContain(words.six);
+    expect(host.querySelector("[data-pending-question]")).not.toBeNull();
+  });
+
   it("keeps the six behind Menu after a no in own words", async () => {
     landStart(nova.threadId);
     await open({ locale });
-    await said({ id: "no", at: 2, role: "user", kind: "text", text: "No." });
+    await typed({ id: "no", at: 2, role: "user", kind: "text", text: "No." });
     expect(text()).not.toContain(words.landed);
     const bar = await vi.waitFor(() => {
       const found = host.querySelector<HTMLButtonElement>("[data-start-bar] button");
@@ -183,12 +213,13 @@ it("keeps a refusal when the phone scans back into the same conversation", async
   landStart(nova.threadId);
   await open();
   messages = [{ id: "no", at: 2, role: "user", kind: "text", text: "Please don’t." }];
-  await said(messages[0]!);
+  await typed(messages[0]!);
   expect(startLanding(nova.threadId)).toBe("no");
   await unmount();
   landStart(nova.threadId);
   await open();
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-start-bar] button")!.click());
+  expect(text()).toContain(SAID.en.landed);
+  await act(async () => button(SAID.en.menu)!.click());
   await make();
   await vi.waitFor(() => expect(sends()[0]?.sendId).toMatch(/^app-maker-ideas-/));
 });
@@ -197,7 +228,7 @@ it.each(["Menu", "own words", "a reload"])("looks at no file name on Make after 
   landStart(nova.threadId);
   await open();
   if (left === "own words") {
-    await said({ id: "no", at: 2, role: "user", kind: "text", text: "No, not my files." });
+    await typed({ id: "no", at: 2, role: "user", kind: "text", text: "No, not my files." });
     await act(async () => host.querySelector<HTMLButtonElement>("[data-start-bar] button")!.click());
   } else await act(async () => button("Menu")!.click());
   if (left === "a reload") {
@@ -242,7 +273,7 @@ it.each([
   ["a phone that did not scan", undefined, true, []],
   ["a phone that scanned in another chat", "thread-mira", true, []],
   ["the PC", nova.threadId, false, []],
-  ["a chat with messages", nova.threadId, true, [{ id: "old", at: 1, role: "user", kind: "text", text: "Hello" }]],
+  ["a Settings scan in an old chat", undefined, true, [{ id: "old", at: 1, role: "user", kind: "text", text: "Hello" }]],
 ] as const)("asks nothing of %s", async (_, landed, phone, before) => {
   if (landed) landStart(landed);
   messages = [...before] as Message[];
@@ -253,15 +284,166 @@ it.each([
   expect(startFlow(nova.threadId)).toBeUndefined();
 });
 
+const before: Message[] = [
+  { id: "said", at: 2, role: "user", kind: "text", text: "Make me something.", sendId: "app-maker-first" },
+  ideas,
+  { id: "pick", at: 4, parentId: "ideas", role: "user", kind: "text", text: "Timer", answersCard: "ideas" },
+  { id: "page", at: 5, parentId: "pick", role: "bot", kind: "text", text: "[Timer](timer.html)" },
+];
+
+it("leaves the PC's ideas open when the unanswered phone opens again", async () => {
+  landStart(nova.threadId);
+  await open();
+  await unmount();
+  messages = before.slice(0, 2);
+  await open();
+  expect(text()).toContain(SAID.en.landed);
+  expect(host.querySelector("[data-pending-question]")).toBeNull();
+  expect(fetch).not.toHaveBeenCalledWith("/api/bots/nova/cards/ideas", expect.anything());
+});
+
+const picks = () => [...host.querySelectorAll("[data-start-step] button b")].map((each) => each.textContent);
+const ordered = async (phone: boolean) => {
+  await open({ phone });
+  await make();
+  await vi.waitFor(() => expect(sends()).toHaveLength(1));
+  const order: Message = { id: "said", at: 2, role: "user", kind: "text", text: sends()[0].text, sendId: sends()[0].sendId };
+  await said(order);
+  return order;
+};
+const menu = async () => {
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-start-menu]")!.click());
+};
+const dismissed = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/cards/ideas"));
+
+it.each([["phone", true], ["PC", false]] as const)("goes back to the same ideas by Continue on the %s, also after a reload, and sends nothing again", async (_, phone) => {
+  const order = await ordered(phone);
+  await said(ideas);
+  for (const reload of [false, true]) {
+    if (reload) {
+      await unmount();
+      messages = [order, ideas];
+      await open({ phone });
+    }
+    await vi.waitFor(() => expect(picks()).toEqual(ideas.card!.options));
+    await menu();
+    await vi.waitFor(() => expect(host.querySelector('[data-start-line="build"] .start-go')?.textContent).toBe("Continue"));
+    await make();
+    await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+    expect(picks()).toEqual(ideas.card!.options);
+  }
+  expect(sends()).toHaveLength(1);
+  expect(dismissed()).toEqual([]);
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>("[data-start-step] button")].find((each) => each.textContent?.includes("Timer"))!.click());
+  await vi.waitFor(() => expect(sends()[1]).toMatchObject({ cardId: "ideas", text: "Timer" }));
+});
+
+it("asks for ideas anew when Make is pressed after another line", async () => {
+  await ordered(false);
+  await said(ideas);
+  await menu();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-start-line="model"]')!.click());
+  await vi.waitFor(() => expect(startFlow(nova.threadId)?.line).toBe("model"));
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  await menu();
+  await make();
+  await vi.waitFor(() => expect(sends()).toHaveLength(2));
+});
+
+it("keeps the phone's own ideas when it scans the code again", async () => {
+  const order = await ordered(true);
+  await said(ideas);
+  await unmount();
+  messages = [order, ideas];
+  landStart(nova.threadId);
+  await open();
+  await vi.waitFor(() => expect(picks()).toEqual(ideas.card!.options));
+  expect(text()).not.toContain(SAID.en.landed);
+  await menu();
+  await vi.waitFor(() => expect(text()).toContain(SAID.en.six));
+  expect(dismissed()).toEqual([]);
+});
+
+it("takes no ideas from the PC by the Menu of a second scan", async () => {
+  const order = await ordered(true);
+  await unmount();
+  messages = [order];
+  landStart(nova.threadId);
+  await open();
+  expect(text()).toContain(SAID.en.landed);
+  await act(async () => button(SAID.en.menu)!.click());
+  await said(ideas);
+  await vi.waitFor(() => expect(host.querySelector("[data-pending-question]")).not.toBeNull());
+  expect(dismissed()).toEqual([]);
+});
+
+it.each([["model", undefined, true], ["phone", "scan", false], ["phone", undefined, true]] as const)("shows on the PC what the bot asks the phone, but not while the code stands: %s %s", async (line, sign, shown) => {
+  messages = [{ ...before[0]!, sendId: "app-maker-phone-1" }, { ...ideas, card: { ...ideas.card!, subtitle: "What is your business called?", options: [] } }];
+  beginStartFlow(nova.threadId, line, { sign, after: line === "phone" ? ideas.id : undefined });
+  await open({ phone: false });
+  expect(host.querySelector("[data-pending-question], [data-box-question]") !== null).toBe(shown);
+});
+
+it.each([1, 2, 3, 4])("leads on after Make with %i rows already there", async (count) => {
+  messages = before.slice(0, count);
+  landStart(nova.threadId);
+  await open();
+  expect(host.querySelector("[data-start-step] h3")?.textContent).toBe(SAID.en.landed);
+  expect(host.querySelector("[data-pending-question]")).toBeNull();
+  await act(async () => button(SAID.en.yes)!.click());
+  await vi.waitFor(() => expect(sends()[0]?.sendId).toMatch(/^app-maker-scan-/));
+  expect(text()).toContain("Make me something.");
+});
+
+it.each(START_LINES)("asks again on a phone that last used %s and keeps Menu open over history", async (line) => {
+  messages = [{ id: "old", at: 1, role: "user", kind: "text", text: "Hello" }];
+  beginStartFlow(nova.threadId, line, { open: true });
+  landStart(nova.threadId);
+  await open({ locale: "ko" });
+  expect(text()).toContain(SAID.ko.landed);
+  expect(host.querySelector("[data-start-card]")).toBeNull();
+  await act(async () => button(SAID.ko.menu)!.click());
+  await vi.waitFor(() => expect(text()).toContain(SAID.ko.six));
+  await make();
+  await vi.waitFor(() => expect(sends()[0]?.sendId).toMatch(/^app-maker-ideas-/));
+});
+
+it("accepts a no in words after history, ignoring a late bot reply", async () => {
+  messages = before.slice(0, 1);
+  landStart(nova.threadId);
+  await open();
+  await said(ideas);
+  expect(text()).toContain(SAID.en.landed);
+  expect(host.querySelector("[data-pending-question]")).toBeNull();
+  await typed({ id: "no", at: 4, parentId: "ideas", role: "user", kind: "text", text: "No." });
+  expect(startLanding(nova.threadId)).toBe("no");
+  expect(text()).not.toContain(SAID.en.landed);
+  expect(text()).toContain("No.");
+});
+
 describe("the PC beside it", () => {
   const scanned = async (locale: "en" | "ko" = "en") => {
     await open({ phone: false, locale });
+    if (messages.length) await act(async () => host.querySelector<HTMLButtonElement>("[data-start-menu]")!.click());
+    await vi.waitFor(() => expect(host.querySelector('[data-start-line="phone"]')).not.toBeNull());
     await act(async () => host.querySelector<HTMLButtonElement>('[data-start-line="phone"]')!.click());
-    await vi.waitFor(() => expect(host.querySelector("[data-pairing-code]")).not.toBeNull());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await vi.waitFor(() => expect(host.querySelector("[data-pairing-code]")).not.toBeNull(), { timeout: 8000 });
     paired = { id: "code", phone: { id: "p", name: "iPhone" } };
     await vi.waitFor(() => expect(startFlow(nova.threadId)?.sign).toBe("phoneIn"), { timeout: 8000 });
   };
-  const order: Message = { id: "said", at: 2, role: "user", kind: "text", text: "Make me something.", sendId: "app-maker-1" };
+  const order: Message = { id: "said", at: 2, role: "user", kind: "text", text: "Make me something.", sendId: "app-maker-scan-1" };
+
+  it("keeps the direction to the phone after a page until the new order", async () => {
+    messages = before;
+    beginStartFlow(nova.threadId, "build");
+    await scanned();
+    expect(text()).toContain(SAID.en.look);
+    await said({ ...order, id: "next", at: 6, parentId: "page" });
+    expect(text()).not.toContain(SAID.en.look);
+    expect(text()).toContain("Timer");
+  }, 15_000);
 
   it("offers setup on the PC after Skip and returns to the paired chat on connection", async () => {
     localStorage.setItem("omb-no-ai-yet", "true");

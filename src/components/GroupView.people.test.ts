@@ -21,7 +21,8 @@ vi.mock("@/state/store", async (importOriginal) => {
 
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import { forgetTranslations } from "@/lib/room-translate";
-import { lastShown } from "@/lib/show-pane";
+import { closeShow, groupTabKind, lastShown } from "@/lib/show-pane";
+import { friendHelloId } from "../../shared/visitors";
 import { bubbleBot } from "./ChatBubble";
 import { Transcript } from "./GroupView";
 
@@ -59,6 +60,29 @@ async function show(messages: Message[], joins?: RoomJoin[], readOnly = false, o
 }
 
 describe("people in a shared group's chat", () => {
+  it("keeps both invite choices after copying the current short link and opening Members", async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const shortUrl = "https://wink.test/team";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url.endsWith("/guest-link") ? { url: "https://wink.test/long", shortUrl, guests: [] } : {})));
+    const hello: Message = { id: "b1", role: "bot", kind: "text", at: day, text: "We're in!", from: { botId: "bot-1", name: "Mira", color: "blue" }, roomEntryId: friendHelloId("r1") };
+    group.visitors = { since: 1, here: 0 };
+    try {
+      const host = await show([hello, { ...hello, id: "b2", roomEntryId: "other" }]);
+      const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".orbit-question-card button")];
+      expect(buttons()).toHaveLength(2);
+      expect(host.querySelector('[data-mid="b2"] .orbit-question-card')).toBeNull();
+      await act(async () => buttons()[0].click());
+      expect(writeText).toHaveBeenCalledWith(shortUrl);
+      await act(async () => buttons()[1].click());
+      expect(groupTabKind(group.threadId)).toBe("people");
+      expect(buttons().map(button => button.disabled)).toEqual([false, false]);
+    } finally {
+      delete group.visitors;
+      closeShow();
+    }
+  });
+
   it("marks a teammate's bubble as a peer and counts joined room rows from the room in Modal", async () => {
     const host = await show([{ ...theirs, id: "m-peer", text: "Hello from teammate" }]);
     expect.soft(host.querySelector('[data-mid="m-peer"] [data-orbit-message]')?.getAttribute("data-orbit-message")).toBe("peer");

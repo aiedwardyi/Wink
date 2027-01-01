@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { closeShow, closeTab, paneTabs, showItem, tabKey, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, linkedFileSrc, paneTabs, showItem, tabKey, type ShowItem } from "@/lib/show-pane";
 import { notePageIn } from "@/lib/use-when-back";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ShowPane } from "./ShowPane";
@@ -103,4 +103,28 @@ it("asks no second time for a file it could not show with the link up", async ()
   const asked = reads;
   await act(async () => {});
   expect(reads).toBe(asked);
+});
+
+it.each(["its tab closed", "the pane shut"])("a link to a line leaves nothing for the next link without one: %s before it loaded", async (how) => {
+  const item = { threadId: "t1", path: "C:\\w\\long.md", kind: "text" } as const;
+  const text = "line\n".repeat(200);
+  let up = false;
+  vi.mocked(fetch).mockImplementation(async (url) => !String(url).includes("linked-file") ? Response.json([]) : up ? new Response(text) : new Promise<Response>(() => {}));
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (this: Range) {
+    return new DOMRect(0, (text.slice(0, this.startOffset).split("\n").length - 1) * 20, 0, 20);
+  });
+  const show = async (next: ShowItem) => {
+    await act(async () => showItem(next));
+    await act(async () => root.render(createElement(ShowPane, { item: next, source: { threadId: "t1", messages: [], hasMore: false }, hidden: false })));
+  };
+  await show({ ...item, src: linkedFileSrc("t1", `${item.path}:120`) });
+  await act(async () => {
+    if (how === "the pane shut") closeShow();
+    else closeTab("t1", tabKey(item), null);
+    root.render(null);
+  });
+  up = true;
+  await show(item);
+  expect(host.querySelector(".show-stage pre")!.textContent).toBe(text);
+  expect(host.querySelector(".show-stage pre")!.scrollTop).toBe(0);
 });

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { persistPreference } from "@/lib/i18n";
 import { noteArrival, resetArrivalGlow } from "@/lib/arrival-glow";
+import { useSearchFindSeed } from "@/lib/chat-find";
 import { hapticTick } from "@/lib/phone-swipe";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import {
@@ -25,6 +26,7 @@ import { usePhoneSwipe } from "@/lib/use-phone-swipe";
 import { formatTime, StoreProvider, useStore, type Bot } from "@/state/store";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
+import { ChatFindBar } from "./ChatFindBar";
 import { ProfileFields } from "./ProfileFields";
 import { compactSidebarModelLabel, Sidebar } from "./Sidebar";
 
@@ -3109,6 +3111,68 @@ describe("Sidebar phone drawer", () => {
       await act(async () => render(true));
       await find();
       expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each(["unchanged", "Escape and retype", "compositionstart", "Korean composition"])("hands focus to find only for the clicked search (%s)", async (edit) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let release!: (response: Response) => void;
+    const hit = { threadId: "old", messageId: "m1", botId: "b", name: "b", role: "user", kind: "text", at: 1, snippet: "needle", matchStart: 0, matchLength: 6, onActivePath: true };
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      if (path === "/api/bots?messages=200") return Response.json({ bots: [bot("b")], groups: [] });
+      if (path.startsWith("/api/search")) return Response.json({ hits: [hit] });
+      if (path === "/api/bots/b/tasks/old") return new Promise<Response>((send) => { release = send; });
+      return Response.json({ error: "not in this test" }, { status: 404 });
+    }));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    function Find() {
+      const { findSeed, closeFind } = useSearchFindSeed("old");
+      return findSeed && createElement(ChatFindBar, { threadId: "old", initialQuery: findSeed.query, initialMessageId: findSeed.messageId, onClose: closeFind });
+    }
+    const render = (open: boolean) => act(async () => root.render(createElement(StoreProvider, null, createElement(Sidebar, { open, onClose() {} }), createElement(Find))));
+    try {
+      await render(true);
+      await act(async () => FakeEventSource.current!.onmessage?.({
+        data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }), lastEventId: "",
+      }));
+      const search = host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+      const type = (value: string, isComposing = false) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value);
+        search.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing }));
+      });
+      await act(async () => search.focus());
+      await type("needle");
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-search-results] button")!.click());
+      expect(release).toBeTypeOf("function");
+      const land = () => act(async () => release(Response.json({ bot: { ...bot("b"), threadId: "old" } })));
+      if (edit === "unchanged") {
+        await land();
+        expect(search.value).toBe("");
+        expect(document.activeElement).toBe(host.querySelector("[data-chat-find] input"));
+        return;
+      }
+      await render(false);
+      await render(true);
+      await act(async () => search.focus());
+      const composing = edit !== "Escape and retype";
+      if (composing) {
+        await act(async () => search.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+      } else {
+        await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+        expect(search.value).toBe("");
+      }
+      const next = edit === "Korean composition" ? "needleㅎ" : "needle";
+      if (edit !== "compositionstart") await type(next, composing);
+      expect(search.value).toBe(next);
+      await land();
+      expect(search.value).toBe(next);
+      expect(document.activeElement).toBe(search);
     } finally {
       await act(async () => root.unmount());
       host.remove();

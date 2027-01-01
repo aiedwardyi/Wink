@@ -443,7 +443,7 @@ it.each(["before", "preparing", "reapproved", "unchanged"])("checks approval bef
     hostShutdownStarted: false, isSendCancelled: () => false, engineReady: defer, turnStartedByUser, turnStartsByItself,
     limitWaits: { held: () => false }, botHasLiveTurn: () => false, privateChat: h.deps, threadSyncV2: undefined,
     wokenTurns: new Set(), routineTriggerIsUnattended: () => false, markUnattended() {}, keepGoing: h.mode,
-    markChatLatency() {}, dispatchKeys: new Map(), broadcast: (e: { kind: string }) => events.push(e.kind),
+    markChatLatency() {}, dispatchKeys: new Map(), workStarts: new Map(), broadcast: (e: { kind: string }) => events.push(e.kind),
   }, stripTypeScriptTypes(begin + "}") + "\nreturn (id, text, opts, onWake) => startClaimedTurn(id, text, { ...opts, onWake });", "dispatch");
   const done = h.mode.check(botId);
   await Promise.race([started.promise, done]);

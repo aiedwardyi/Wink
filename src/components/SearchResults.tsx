@@ -3,6 +3,7 @@
 // across every bot task and room, and a click lands on the message — right
 // bot, right task, right branch — rather than just opening the chat.
 import { GitBranch, Wrench } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
 import { useStoreDispatch, useStoreRead, useStoreSelect } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { dayOrTime } from "./DaySeparator";
@@ -24,17 +25,25 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
   const q = query.trim();
   const state = useStoreSelect((store) => (q.length >= MIN_QUERY ? store : null));
   const { hits, error } = useMessageSearch(q.length >= MIN_QUERY ? q : "", 40);
+  const landing = useRef(0);
+  const typed = useRef(query);
+  // A typo taken back is still this search. An emptied field starts a new one.
+  useLayoutEffect(() => {
+    typed.current = query;
+    if (!query) landing.current++;
+  }, [query]);
 
   if (q.length < MIN_QUERY) return null;
 
   const shown = hits && state && listedSearchHits(hits, state.groups);
 
   const land = async (hit: SearchHit) => {
+    const request = ++landing.current;
     const store = readStore();
     if (store.selectedId === (hit.botId ?? hit.groupId)) onReselect?.();
     try {
       // the find bar looks for the whole search, which a line found by its words apart does not hold
-      if (await landOnSearchHit(hit, store, dispatch, hit.matches === 0 ? undefined : q)) onLanded();
+      if (await landOnSearchHit(hit, store, dispatch, hit.matches === 0 ? undefined : q) && request === landing.current && typed.current === query) onLanded();
     } catch (e) {
       dispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
     }

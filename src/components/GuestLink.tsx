@@ -8,7 +8,7 @@ import { useSavedField } from "@/lib/saved-field";
 import { endGuestLink, keepGuestLink, makeGuestLink, readGuestLink, removeGuest, type GuestLinkAnswer } from "@/lib/guest-link";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { revealInPane } from "@/lib/reveal-on-open";
-import { useGuestLinkAsk } from "@/lib/show-pane";
+import { useMemberAction } from "@/lib/show-pane";
 import { joinedSelection, turnOnPhoneAccess, type JoinedView } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStoreDispatch, type Group } from "@/state/store";
@@ -72,7 +72,7 @@ function GuestLinkRow({ group }: { group: LinkGroup }) {
     setAsks((count) => count + 1);
     setOpen(next);
   };
-  useGuestLinkAsk("joined" in group ? joinedSelection(group.joined) : group.threadId, () => show(true));
+  useMemberAction("joined" in group ? joinedSelection(group.joined) : group.threadId, "guestLink", () => show(true));
   useLayoutEffect(() => (asks && open ? revealInPane(box.current) : undefined), [asks, open]);
   return (
     <div ref={box}>

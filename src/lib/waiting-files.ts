@@ -18,7 +18,7 @@ export const needsUpload = (chips?: readonly Attachment[]): boolean => Boolean(c
 /** What a composer line passes along of its files. When some have not reached the PC, its own copy learns the final text and chips. */
 export function filesOf(line: { requestText: string; attachments: Attachment[] }) {
   const attached = boxFiles(line.attachments);
-  if (!needsUpload(line.attachments)) return { attached };
+  if (!needsUpload(line.attachments)) return { attached, finished: attached.length ? line.attachments : undefined };
   return {
     attached,
     attachments: line.attachments,

@@ -81,7 +81,7 @@ function openChat(id: string, threadId: string) {
     startHeldTurn: noop, startedTurn, isSendCancelled, takenBack, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
     instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
     botAccounts: { messageModel: identity }, turnStartedByUser, startupTiming: { starting: () => false },
-    plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },
+    plans, planPaneDelivery, workStarts: new Map(), get messagesBeforeSummary() { return store.activePath(threadId); },
     coldLoad: load, promptChat: loadsWhole(load), skipOutside,
   });
   const routes = createBotChatRoutes({

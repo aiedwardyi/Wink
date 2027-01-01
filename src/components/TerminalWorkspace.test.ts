@@ -180,6 +180,10 @@ it("joins the snapshot to live output once and retains the renderer across visib
   root = createRoot(host);
   const render = (visible: boolean) => root.render(createElement(TerminalWorkspace, { bot, visible, focusBlocked: false, onClose: vi.fn() }));
   await act(async () => render(true));
+  const find = document.body.appendChild(document.createElement("input"));
+  find.setAttribute("data-chat-find", "");
+  find.focus();
+  terminal.focus.mockClear();
   await act(async () => {
     receive({ id: "session-1", data: "already in snapshot", seq: 1 });
     receive({ id: "session-1", data: "next", seq: 2 });
@@ -187,6 +191,8 @@ it("joins the snapshot to live output once and retains the renderer across visib
   });
   await act(async () => { await Promise.resolve(); });
   expect(terminal.write.mock.calls.map(([text]) => text)).toEqual(["snapshot", "next"]);
+  find.remove();
+  expect(terminal.focus).not.toHaveBeenCalled();
   expect(host.textContent).toContain("work");
   await act(async () => render(false));
   await act(async () => { receive({ id: "session-1", data: "while hidden", seq: 3 }); });
@@ -372,14 +378,15 @@ it("forwards Enter to the PTY after a full-screen turn settles", async () => {
   expect(write).toHaveBeenCalledWith("session-tui", "second\r");
 });
 
-it("reapplies active DEC modes after historical replay", async () => {
-  const output = "\x1b[?1049hscreen";
+it.each([true, false])("reapplies DEC modes without moving the cursor, full screen=%s", async (active) => {
+  const output = "\x1b[?1049hscreen" + (active ? "" : "\x1b[?1049lmore\r\n$ ");
   const open = vi.fn(async () => ({
     id: "session-modes",
     cwd: "C:\\work",
     shell: "pwsh.exe",
     output,
-    modes: [1, 25, 1000, 1002, 1004, 1006, 1015, 2004, 1049],
+    modes: [1, 25, 1000, 1002, 1004, 1006, 1015, 2004, ...(active ? [1049] : [])],
+    resetModes: active ? [] : [7, 1049],
     seq: 1,
     exitCode: null as number | null,
   }));
@@ -389,7 +396,7 @@ it("reapplies active DEC modes after historical replay", async () => {
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(terminal.write.mock.calls.map(([text]) => text)).toEqual([
     output,
-    "\x1b[?1h\x1b[?25h\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h\x1b[?1015h\x1b[?2004h",
+    (active ? "" : "\x1b[?7l") + "\x1b[?1h\x1b[?25h\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h\x1b[?1015h\x1b[?2004h",
   ]);
 });
 
@@ -1048,13 +1055,16 @@ it("draws each piece of history at its own size, then fits, and what comes meanw
     await act(parse);
     expect(steps).toEqual(["120x30", "wide", "48x30", "narrow", "100x20", "", "fit", "live"]);
     steps.length = 0;
+    terminal.refresh.mockClear();
     const done = vi.fn();
     await act(async () => {
       live({ id: "sized", seq: 3, data: "\x1bcwidenarrow", sizes: [sizes[0]!, { at: 6, cols: 48, rows: 30 }], done });
       live({ id: "sized", seq: 4, data: "later" });
+      live({ id: "sized", seq: 5, data: "end", sizes: [{ at: 0, cols: 80, rows: 22 }] });
+      live({ id: "sized", seq: 6, data: "last", done: () => expect(terminal.refresh).not.toHaveBeenCalled() });
     });
     await act(parse);
-    expect(steps).toEqual(["120x30", "\x1bcwide", "48x30", "narrow", "later"]);
+    expect(steps.filter(Boolean)).toEqual(["120x30", "\x1bcwide", "48x30", "narrow", "later", "80x22", "end", "last"]);
     expect(done).toHaveBeenCalledOnce();
     expect(terminal.refresh).toHaveBeenCalled();
   } finally {
@@ -2598,6 +2608,39 @@ it("runs on a web bridge prop with no preload, without new-shell controls, and h
   await act(async () => { exit({ id: "session-web", exitCode: 1 }); });
   expect(host.textContent).toMatch(/The terminal closed\./i);
   expect([...host.querySelectorAll("button")].some((el) => /New shell|Restart|새 셸/i.test(el.textContent ?? ""))).toBe(false);
+});
+
+it.each(["is gone", "still fades out"])("takes no typing when a closed dialog %s, since the person was not in it", async (how) => {
+  const f = paneFixture();
+  await f.render();
+  await f.render({ ...f.props, focusBlocked: true });
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.appendChild(document.createElement("input")).focus();
+  if (how === "is gone") dialog.remove();
+  else dialog.setAttribute("inert", "");
+  terminal.focus.mockClear();
+  try {
+    await f.render();
+    expect(terminal.focus).not.toHaveBeenCalled();
+  } finally {
+    dialog.remove();
+  }
+});
+
+it.each(["input", "textarea"])("leaves the cursor in the %s after closing search", async (tag) => {
+  const f = paneFixture();
+  await f.render();
+  await f.render({ ...f.props, focusBlocked: true });
+  const field = document.body.appendChild(document.createElement(tag));
+  field.focus();
+  terminal.focus.mockClear();
+  try {
+    await f.render();
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field);
+  } finally {
+    field.remove();
+  }
 });
 
 it("keeps the keyboard in the chat box when the docked worker pane closes on its own", async () => {

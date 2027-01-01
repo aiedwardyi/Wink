@@ -18,7 +18,7 @@ import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useAskAgain } from "@/lib/use-when-back";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
-import { roomStepClock } from "@/lib/turn-origin";
+import { workStart } from "@/lib/turn-origin";
 import { joinedActivity, withOwnAsks } from "@/lib/activity-pages";
 import { helperJobs, roomAway, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
 import { answerOwnerAsk, canEditRoom, joinedLines, joinedPhase, joinedRoomBase, joinedSelection, joinedSharedBots, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, settleQuestion, workingLine, type JoinedEntry, type RoomLine, type RoomQuestion } from "@/lib/team-rooms";
@@ -316,7 +316,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             avatar={<RoomBotAvatar bot={bot.local ?? { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, portrait: bot.portrait }} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible={Boolean(bot.working)}
             label={t("teamRoom.botWorking", { name: bot.name })}
-            since={roomStepClock(roomId, bot)}
+            since={workStart(bot)}
           />
         )).concat(others.map((bot) => (
           <TurnPresence
@@ -325,7 +325,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible
             label={bot.label}
-            since={roomStepClock(roomId, bot)}
+            since={workStart(bot)}
           />
         )))}
       />

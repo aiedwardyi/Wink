@@ -171,6 +171,20 @@ describe("launch rows while streaming", () => {
     expect(stream.streaming.t1).toBeUndefined();
   });
 
+  it.each(["user", "bot"])("keeps a written reply through a %s voice line", async (role) => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    await mountOriginStore([{ id: "u1", at: 1, role: "user", kind: "text", text: "Which tree?" }], true);
+    await delta("Tall pine");
+    expect(buffersForTurn(stream, "t1", "u1").streaming).toBe("Tall pine");
+    await emit({ kind: "message", threadId: "t1", message: {
+      id: "voice", parentId: "u1", at: 2, role, kind: "text", text: "Hello", call: { id: "c-0123456789ab", voice: role === "bot" || undefined },
+    } });
+    expect.soft(buffersForTurn(stream, "t1", "voice").streaming).toBe("Tall pine");
+    await delta(" trees");
+    expect(buffersForTurn(stream, "t1", "voice").streaming).toBe("Tall pine trees");
+  });
+
   it("keeps both shown and pending reply text when a tool starts", async () => {
     vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());

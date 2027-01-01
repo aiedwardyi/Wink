@@ -885,6 +885,40 @@ describe("paged transcripts", () => {
     expect(back.style.containIntrinsicBlockSize || back.style.getPropertyValue("contain-intrinsic-block-size")).toBe("auto 100px");
   });
 
+  it.each(["chat", "room"] as const)("keeps the older %s rows while a finger comes back to the end, and lets them go with the next line", async (view) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+    const thread = Array.from({ length: 200 }, (_, i) => chained(i));
+    const threadId = view === "chat" ? "thread-a" : "thread-g";
+    pagedServer(threadId, thread, view === "chat" ? { bots: [bot(thread, false)], groups: [] } : { bots: [], groups: [room(thread, false)] });
+    const host = await mount(view);
+    await vi.waitFor(() => expect(host.textContent).toContain("row 199;"));
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const mounted = () => scroller.querySelectorAll("[data-mid]").length;
+    const end = () => scroller.scrollHeight - scroller.clientHeight;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => mounted() * 100 });
+    await act(async () => button(host, "Show earlier messages")!.click());
+    const opened = mounted();
+    expect(opened).toBeGreaterThan(20);
+
+    const finger = (type: string, clientY: number) => act(async () => {
+      scroller.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: type === "touchend" ? [] : [{ clientX: 0, clientY }] }));
+    });
+    await finger("touchstart", 300);
+    scroller.scrollTop = end() - 10;
+    await finger("touchmove", 250);
+    expect(mounted()).toBe(opened);
+    expect(scroller.hasAttribute("data-compact-transcript")).toBe(false);
+    await finger("touchend", 250);
+    expect(mounted()).toBe(opened);
+    expect(scroller.scrollTop).toBe(end() - 10);
+
+    await arrive(threadId, chained(200));
+    expect(mounted()).toBeLessThan(opened);
+    expect(scroller.textContent).toContain("row 200;");
+    expect(scroller.scrollTop).toBeGreaterThanOrEqual(end());
+  });
+
   it("pages back to a search hit older than every loaded page", async () => {
     const thread = rows(0, 600);
     pagedServer("thread-a", thread, { bots: [bot(thread.slice(-200), true)], groups: [] });

@@ -171,6 +171,25 @@ describe("a file picked while another one's upload is unfinished", () => {
   const pick = (at: number) => new File([Uint8Array.from({ length: 100 }, (_, i) => (i === at ? 0 : i + 1))], "disk.img", { lastModified: 7 });
   const bytesOf = async (file: File) => Buffer.from(await file.arrayBuffer());
 
+  it("keeps both files when another device finishes before the first chunk arrives", async () => {
+    openPc();
+    const [first, second] = [pick(0), pick(1)];
+    const send = fetch;
+    let other: string | undefined;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.includes("/chunk")) {
+        vi.stubGlobal("fetch", send);
+        other = (await startUpload(second)).path;
+      }
+      const response = await send(path, init);
+      if (response.status === 409) window.dispatchEvent(new Event("online"));
+      return response;
+    });
+    const original = await startUpload(first);
+    expect(readFileSync(original.path)).toEqual(await bytesOf(first));
+    expect(readFileSync(other!)).toEqual(await bytesOf(second));
+  });
+
   /** An upload of `file` whose page closed after `bytes` arrived. */
   async function leave(file: File, bytes: number, except: string[] = []): Promise<string> {
     const { name, size, type, lastModified } = file;

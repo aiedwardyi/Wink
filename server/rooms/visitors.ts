@@ -7,7 +7,7 @@ import type { GroupPlan } from "../../shared/group-steps.ts";
 import { LINK_CODE_ALPHABET, LINK_CODE_LENGTH } from "../../shared/link-name.ts";
 import { GUEST_LINKS_PER_PC, type GuestLinkName } from "../../shared/relay-protocol.ts";
 import { steadyNow } from "../../shared/steady-time.ts";
-import { VISITOR_KEY_RE, type RoomJoin } from "../../shared/visitors.ts";
+import { friendHelloId, VISITOR_KEY_RE, type RoomJoin } from "../../shared/visitors.ts";
 import { hasTable, makeTable } from "../lazy-table.ts";
 import { mintToken, sameText, sha256 } from "../phone-devices.ts";
 import { recordRoomJoin, roomsDatabase, type RoomEntry } from "./db.ts";
@@ -262,7 +262,7 @@ export function visitorDeletions(visitor: Visitor, after: number): string[] {
 
 /** The one rule for everything a guest gets of their room's log: nothing from before their link was made. */
 export const mayRead = (visitor: Pick<Visitor, "roomId" | "since">, entry: RoomEntry): boolean =>
-  entry.seq >= visitor.since && !entry.askEnd && !(entry.seat && oldLine(visitor.roomId, entry.seq));
+  entry.seq >= visitor.since && entry.id !== friendHelloId(visitor.roomId) && !entry.askEnd && !(entry.seat && oldLine(visitor.roomId, entry.seq));
 
 /** The same rule for a bot's plan. A teammate's clock can be wrong and their plan can come late, so both its times count. */
 export const mayReadPlan = (visitor: Visitor, { updatedAt, savedAt = updatedAt }: GroupPlan): boolean => Math.min(updatedAt, savedAt) > visitor.linkAt;
@@ -272,10 +272,10 @@ export function visitorJoins(visitor: Visitor): RoomJoin[] {
   return roomsDatabase().prepare(`
     SELECT j.person_id AS personId, j.name, j.at,
       (SELECT l.id FROM log l WHERE l.room_id = j.room_id AND l.seq BETWEEN ?1 AND j.after_seq
-        AND l.ask_end IS NULL AND NOT EXISTS (SELECT 1 FROM visitor_old_lines o WHERE o.room_id = l.room_id AND o.seq = l.seq)
+        AND l.id <> ?5 AND l.ask_end IS NULL AND NOT EXISTS (SELECT 1 FROM visitor_old_lines o WHERE o.room_id = l.room_id AND o.seq = l.seq)
         ORDER BY l.seq DESC LIMIT 1) AS afterId
     FROM room_joins j LEFT JOIN room_host_seats h ON h.room_id = j.room_id AND h.person_id = j.person_id
     WHERE j.room_id = ?2 AND j.person_id != ?3 AND j.rowid > ?4 AND j.after_seq >= ?1 - 1 AND h.person_id IS NULL
     ORDER BY j.rowid
-  `).all(visitor.since, visitor.roomId, visitor.id, visitor.afterJoin) as unknown as RoomJoin[];
+  `).all(visitor.since, visitor.roomId, visitor.id, visitor.afterJoin, friendHelloId(visitor.roomId)) as unknown as RoomJoin[];
 }

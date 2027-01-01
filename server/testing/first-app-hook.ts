@@ -6,6 +6,11 @@ import { makeFakeDriver } from "./fake-driver.ts";
 import { testHome } from "./test-home.ts";
 
 testHome();
+const host = process.env.TEST_RELAY_HOST;
+if (host) {
+  const { PhoneAccess } = await import("../phone-access.ts");
+  PhoneAccess.prototype.status = () => ({ state: "connected", host, enabled: true, configured: true, relayRttMs: null, poolIdle: 0, certNotAfter: null, lastError: null, nextRetryAt: null }) as ReturnType<typeof PhoneAccess.prototype.status>;
+}
 for (const driver of BUILT_IN_DRIVERS) {
   const provider = driver.driverKind;
   const fake = makeFakeDriver({ kind: provider });

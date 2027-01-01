@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 
-import { beginStartFlow, endStartFlows, hasLanded, landStart, patchStartFlow, roomStartFlow, startFlow, startLanding, tickStartFlow } from "./start-flow";
+import type { Message } from "@/state/store";
+import { makeLine } from "../../shared/app-maker";
+import { chatNeedsYou } from "./open-question";
+import { beginStartFlow, endStartFlows, hasLanded, landStart, patchStartFlow, roomStartFlow, startFlow, startLanding, tickStartFlow, wroteHere } from "./start-flow";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -74,10 +77,37 @@ it("begins a line with nothing of the one before but the other ticks", () => {
   beginStartFlow("nova", "duo", { after: "row-1", open: true });
   roomStartFlow("nova", "nova", "duo", { id: "r", threadId: "room" });
   expect(startFlow("nova")).toMatchObject({ room: "r", open: true });
+  wroteHere("nova", "own-line");
+  expect(startFlow("nova")?.written).toEqual(["own-line"]);
+  patchStartFlow("nova", { open: true });
   tickStartFlow("nova", "duo");
   tickStartFlow("nova", "model");
   beginStartFlow("nova", "duo", { after: "row-2" });
   expect(startFlow("nova")).toEqual({ line: "duo", done: ["model"], after: "row-2", open: true });
+});
+
+it("leaves an order only for another line, not for the six after a second scan", () => {
+  beginStartFlow("nova", "build");
+  patchStartFlow("nova", { sendId: "mine" });
+  beginStartFlow("nova", undefined, { open: true });
+  expect(startFlow("nova")?.left).toBeUndefined();
+  patchStartFlow("nova", { sendId: "mine" });
+  beginStartFlow("nova", "phone");
+  expect(startFlow("nova")?.left).toEqual(["mine"]);
+});
+
+it("lets a chat glow for another screen's question, not while the code stands in it", () => {
+  const messages: Message[] = [
+    { id: "make", at: 1, role: "user", kind: "text", text: makeLine.en, sendId: "app-maker-phone-1" },
+    { id: "asks", at: 2, parentId: "make", role: "bot", kind: "options", card: { title: "Q", subtitle: "What is your business called?", options: [], askUser: true, staysOpen: true } },
+  ];
+  const chat = { id: "nova", threadId: "nova", messages };
+  expect(chatNeedsYou(chat)).toBe(true);
+  beginStartFlow("nova", "phone", { after: "asks", sign: "scan" });
+  expect(chatNeedsYou(chat)).toBe(false);
+  expect(chatNeedsYou({ ...chat, threadId: "mira" })).toBe(true);
+  beginStartFlow("nova", "model", { after: "asks" });
+  expect(chatNeedsYou(chat)).toBe(true);
 });
 
 it("ends in every chat at once", async () => {

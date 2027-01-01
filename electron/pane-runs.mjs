@@ -117,6 +117,7 @@ export function createPaneRuns(file) {
     }
   };
   let saved = false;
+  let adoption = null;
   const save = () => saved = put(file, [...runs.values()].filter((run) => !apart || run.state !== "closed"));
   const saveClosed = () => put(closedFile, closedRuns()) && (apart = true);
   const saveOne = (run) => run.state === "closed" ? saveClosed() : save();
@@ -377,7 +378,13 @@ export function createPaneRuns(file) {
       if (!run || !(prior.delete(id) || waiting.delete(id))) return;
       if (generation) run.generation = generation;
       delete run.kept;
-      save();
+      if (run.state === "ended") return save();
+      saved = false;
+      // Panes replayed together share a save before their new generations go to the page.
+      return adoption ??= Promise.resolve().then(() => {
+        adoption = null;
+        return saved || save();
+      });
     },
     /** A worker host this start cannot reach may still run the pane: nothing resumes or drops it meanwhile. */
     held(id) {

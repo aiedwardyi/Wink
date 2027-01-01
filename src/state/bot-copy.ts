@@ -51,6 +51,7 @@ const COPY = {
   earlierReplies: "of the moment",
   busy: "of the moment",
   workingThreadId: "of the moment",
+  workingSince: "of the moment",
   dispatchKey: "of the moment",
   activity: "of the moment",
   pendingModelSelection: "of the moment",

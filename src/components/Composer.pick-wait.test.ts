@@ -50,6 +50,7 @@ afterEach(async () => {
 
 async function mount({ images = true, picture }: { images?: boolean; picture?: Promise<string | void> } = {}) {
   const sent: string[] = [];
+  const sentTo: string[] = [];
   const uploads: string[] = [];
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -63,6 +64,7 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
     if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: { images } }] });
     if (init?.method === "POST" && path.endsWith("/messages")) {
       sent.push(JSON.parse(String(init.body)).text);
+      sentTo.push(path);
       return Response.json({ ok: true, threadId: bot.threadId }, { status: 202 });
     }
     return Response.json({ error: "not in this test" }, { status: 404 });
@@ -71,7 +73,8 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(createElement(StoreProvider, null, createElement(Engines), createElement(Composer, { bot }))));
+  const show = (open: Bot) => act(async () => root.render(createElement(StoreProvider, null, createElement(Engines), createElement(Composer, { key: open.threadId, bot: open }))));
+  await show(bot);
   unmount = async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -80,7 +83,7 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
     FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
   });
   await vi.waitFor(() => expect(engines).toBe(1));
-  const box = host.querySelector("textarea")!;
+  let box = host.querySelector("textarea")!;
   const removes = () => [...host.querySelectorAll<HTMLElement>('[data-attachment-tray] button[aria-label^="Remove"]')];
   return {
     pick: (...picked: File[]) =>
@@ -96,6 +99,7 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
         window.dispatchEvent(event);
       }),
     sent,
+    sentTo,
     uploads,
     pasteFiles: (...files: File[]) =>
       act(async () => {
@@ -104,7 +108,11 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
         box.dispatchEvent(event);
       }),
     host,
-    box,
+    get box() { return box; },
+    go: async (open: Bot) => {
+      await show(open);
+      box = host.querySelector("textarea")!;
+    },
     type: (value: string) =>
       act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
@@ -127,6 +135,148 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
 }
 
 const onDisk = ({ name }: File) => `C:\\pics\\${name}`;
+
+it("checks just the new file and sends without waiting for the disk", async () => {
+  let wake!: (gone: boolean) => void;
+  const disk = new Promise<boolean>((resolve) => (wake = resolve));
+  const fileGone = vi.fn(() => disk);
+  vi.stubGlobal("ogb", { getPathForFile: onDisk, fileGone });
+  const ui = await mount();
+  for (const name of ["plan.txt", "notes.txt"]) await ui.pick(new File(["x"], name, { type: "text/plain" }));
+  await ui.type("review");
+  await ui.send();
+  const before = [...ui.sent];
+  await act(async () => wake(false));
+  expect(before).toEqual([expect.stringMatching(/review[\s\S]*plan\.txt[\s\S]*notes\.txt/)]);
+  expect(fileGone.mock.calls).toHaveLength(2);
+});
+
+it("keeps a missing file warning in its chat until the file returns", async () => {
+  let first!: (missing: boolean) => void;
+  const fileGone = vi.fn(async () => true).mockImplementationOnce(() => new Promise<boolean>((resolve) => (first = resolve)));
+  vi.stubGlobal("ogb", { getPathForFile: onDisk, fileGone });
+  const ui = await mount();
+  await ui.pick(new File(["x"], "moved.txt", { type: "text/plain" }));
+  await ui.type("review");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => first(false));
+  await ui.send();
+  expect(ui.sent).toEqual([]);
+  expect(ui.box.value).toBe("review");
+  expect(ui.chips()).toEqual(["moved.txt"]);
+  expect(ui.host.textContent).toContain("That file no longer exists");
+  await ui.go({ ...bot, id: "bot-2", threadId: "thread-2" });
+  expect(ui.host.textContent).not.toContain("That file no longer exists");
+  await ui.go(bot);
+  expect(ui.host.textContent).toContain("That file no longer exists");
+  expect(fileGone).toHaveBeenCalledTimes(3);
+  fileGone.mockResolvedValue(false);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await ui.send();
+  expect(ui.sent).toEqual([expect.stringContaining("moved.txt")]);
+  expect(fileGone).toHaveBeenCalledTimes(4);
+});
+
+it("checks only missing files on a refused Enter and notices their return without leaving the window", async () => {
+  const missing = new Set(["C:\\pics\\one.txt", "C:\\pics\\two.txt"]);
+  const fileGone = vi.fn(async (path: string) => missing.has(path));
+  vi.stubGlobal("ogb", { getPathForFile: onDisk, fileGone });
+  const ui = await mount();
+  await ui.pick(...["one.txt", "two.txt", "here.txt"].map((name) => new File(["x"], name, { type: "text/plain" })));
+  await ui.type("review");
+  fileGone.mockClear();
+  missing.delete("C:\\pics\\one.txt");
+  await ui.send();
+  expect(fileGone.mock.calls).toEqual([["C:\\pics\\one.txt"], ["C:\\pics\\two.txt"]]);
+  expect(ui.host.textContent).toContain("That file no longer exists");
+  missing.clear();
+  await ui.send();
+  expect(ui.sent).toEqual([]);
+  expect(ui.box.value).toBe("review");
+  expect(ui.host.textContent).not.toContain("That file no longer exists");
+  await ui.send();
+  expect(ui.sent).toEqual([expect.stringMatching(/review[\s\S]*one\.txt[\s\S]*two\.txt[\s\S]*here\.txt/)]);
+  expect(fileGone.mock.calls).toEqual([["C:\\pics\\one.txt"], ["C:\\pics\\two.txt"], ["C:\\pics\\two.txt"]]);
+});
+
+it("keeps a missing file and its words until the path is back", async () => {
+  const path = "C:\\pics\\rain.txt";
+  let gone = true;
+  const fileGone = vi.fn(async () => gone);
+  vi.stubGlobal("ogb", { getPathForFile: onDisk, fileGone });
+  const ui = await mount();
+  await ui.pick(new File(["notes"], "rain.txt", { type: "text/plain" }));
+  await ui.type("what day?");
+  await ui.send();
+  expect(ui.sent).toEqual([]);
+  expect(ui.box.value).toBe("what day?");
+  expect(ui.chips()).toEqual(["rain.txt"]);
+  expect(ui.host.textContent).toContain("That file no longer exists");
+  expect(fileGone).toHaveBeenCalledWith(path);
+  gone = false;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await ui.send();
+  await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringMatching(/what day\?[\s\S]+rain\.txt/)]));
+});
+
+describe("a picked file still being looked at after Enter", () => {
+  const start = async () => {
+    let answer!: (gone: boolean) => void;
+    const looked = new Promise<boolean>((resolve) => (answer = resolve));
+    vi.stubGlobal("ogb", {
+      getPathForFile: onDisk,
+      fileGone: vi.fn(() => looked),
+      localMediaFile: ({ path }: { path: string }) => looked.then((gone) => (gone ? null : path)),
+    });
+    const ui = await mount();
+    await ui.pick(new File(["notes"], "plan.txt", { type: "text/plain" }));
+    await ui.type("first");
+    await ui.send();
+    return { ui, answer: (gone: boolean) => act(async () => answer(gone)) };
+  };
+  const FIRST = expect.stringMatching(/^first\s[\s\S]*plan\.txt/);
+
+  it("goes once with the words of that Enter, and what was typed and dropped since stays", async () => {
+    const { ui, answer } = await start();
+    await ui.send();
+    await ui.type("second");
+    await ui.drop(new File(["x"], "later.txt", { type: "text/plain" }));
+    await answer(false);
+    await vi.waitFor(() => expect(ui.sent).toEqual([FIRST]));
+    expect(ui.sent[0]).not.toContain("later.txt");
+    expect(ui.box.value).toBe("second");
+    expect(ui.chips()).toEqual(["later.txt"]);
+  });
+
+  it("goes to its own chat when the person is in another one by then", async () => {
+    const { ui, answer } = await start();
+    await ui.go({ ...bot, id: "bot-2", threadId: "thread-2" });
+    await ui.type("for the other chat");
+    await answer(false);
+    await vi.waitFor(() => expect(ui.sent).toEqual([FIRST]));
+    expect(ui.sentTo).toEqual(["/api/bots/bot-1/messages"]);
+    expect(ui.box.value).toBe("for the other chat");
+    await ui.go(bot);
+    expect([ui.box.value, ui.chips()]).toEqual(["", []]);
+  });
+
+  it("goes before the line sent right after it", async () => {
+    const { ui, answer } = await start();
+    await ui.type("second");
+    await ui.send();
+    await answer(false);
+    await vi.waitFor(() => expect(ui.sent).toEqual([FIRST, "second"]));
+  });
+});
+
+it("keeps the note and picture from one paste in order", async () => {
+  const ui = await mount();
+  await ui.pasteFiles(new File(["notes"], "plan.txt", { type: "text/plain" }), new File(["map.png"], "map.png", { type: "image/png" }));
+  await vi.waitFor(() => expect(ui.chips()).toContain("map.png"));
+  expect(ui.chips()).toEqual(["plan.txt", "map.png"]);
+  await ui.send();
+  await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringMatching(/plan\.txt[\s\S]+map\.png/)]));
+});
 
 it.each(["pasteFiles", "pick"] as const)("%s: demotes an image to a file without the image-support notice", async (way) => {
   const notice = () => [en["composer.imageUnsupported"], en["composer.imageLoading"]].filter((text) => document.body.textContent!.includes(text));
@@ -184,6 +334,18 @@ describe("a picture still being prepared", () => {
     await ui.send();
     await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringContaining('describe this\n\n<attached-image path="C:\\att\\small.png" />')]));
     expect(ui.sent[0]).toContain('name="big.png"');
+  });
+
+  it("keeps a picture ahead of the file dropped while its preview is made", async () => {
+    vi.stubGlobal("ogb", { getPathForFile: onDisk });
+    const ui = await mount();
+    await ui.drop(new File([new Uint8Array(6 * 1024 * 1024)], "big.png", { type: "image/png" }));
+    await ui.drop(new File(["notes"], "plan.txt", { type: "text/plain" }));
+    expect(ui.chips()).toEqual(["plan.txt"]);
+    await act(async () => shrink.done("C:\\att\\small.png"));
+    expect(ui.chips()).toEqual(["big.png", "plan.txt"]);
+    await ui.send();
+    await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringMatching(/big\.png[\s\S]+plan\.txt/)]));
   });
 
   it("comes into the box open now when the chat was left meanwhile", async () => {

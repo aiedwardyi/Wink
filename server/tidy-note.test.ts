@@ -463,12 +463,13 @@ describe("the chat a shortened session gets back", () => {
       } });
       for (const transcript of [
         replay([copy, reply], { referenceMessages: [source, copy, reply] }),
-        replay([source, copy, reply]),
+        replay([{ ...source, summarized: true }, copy, reply]),
         replay([source, copy, reply, summary]),
       ]) {
         expect(transcript.at(-1)?.text).toContain(order);
         expect.soft(note({ transcript })).toContain("[replying to an older line of Assistant, left out here]");
       }
+      expect(note({ transcript: replay([source, copy, reply]) })).toContain(`[replying to Assistant: “${order}”]`);
     });
 
     it("keeps the quote when the source follows the reply in replay order", () => {

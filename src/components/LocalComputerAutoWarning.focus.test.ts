@@ -35,6 +35,15 @@ it("opens on Cancel, so a stray Enter never turns Auto on", async () => {
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
+it("gives the focus back to the field it came from", async () => {
+  const field = document.body.appendChild(document.createElement("input"));
+  field.focus();
+  await show();
+  await act(async () => root.render(createElement(LocalComputerAutoWarning, { open: false, onCancel, onConfirm })));
+  expect(document.activeElement === field).toBe(true);
+  field.remove();
+});
+
 it("leaves the focus where the person moved it, and Escape cancels", async () => {
   await show();
   button("OK").focus();

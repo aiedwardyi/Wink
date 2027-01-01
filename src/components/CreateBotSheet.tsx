@@ -17,6 +17,7 @@ import { noAiYet } from "@/lib/no-ai-yet";
 import { BotAvatar } from "./Avatar";
 import { FirstDial } from "./ModelPicker";
 import { useSubmittedField } from "@/lib/saved-field";
+import { useReturnFocus } from "@/lib/return-focus";
 import { useI18n } from "@/lib/i18n";
 import { Presence } from "@/lib/use-presence";
 import { trackFeature } from "@/lib/usage-stats";
@@ -102,6 +103,7 @@ export function CreateBotSheet({
     }
   };
 
+  useReturnFocus(dialogRef, !closing);
   useEffect(() => {
     if (!closing) (saving ? typedRef : inputRef).current?.focus();
   }, [closing, saving]);
@@ -213,7 +215,11 @@ export function CreateBotSheet({
       data-closing={closing || undefined}
       inert={closing}
       className="animate-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px]"
-      onMouseDown={(event) => event.target === event.currentTarget && close()}
+      onMouseDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        close();
+      }}
     >
       <div
         ref={dialogRef}

@@ -2024,6 +2024,22 @@ describe("paged transcripts", () => {
     type: "olderMessages", threadId: "thread-a", before: "m271", messages: [question, ...rows(201, 271)], hasMore: true,
   });
 
+  it.each(["bot", "group"])("clears Thinking only for a delivered %s send on idle reconnect before receipt", (where) => {
+    const snapshot = (state: AppState, messages: Message[]) => where === "bot"
+      ? hydrate(state, [bot(messages, false)])
+      : hydrate(state, [], [group(messages, false)]);
+    const opened = snapshot(initialState, []);
+    const sent = reducer(opened, where === "bot"
+      ? { type: "send", botId: "a", text: "which tree?", sendId: "s1", posting: true }
+      : { type: "sendGroup", groupId: "g", text: "which tree?", sendId: "s1" });
+    const line: Message = { ...row(1), role: "user", text: "which tree?", sendId: "s1" };
+    const answer: Message = { ...row(2), role: "bot", text: "Pine", parentId: line.id };
+    expect(snapshot(sent, [{ ...line, sendId: "other" }]).acceptedSends["thread-a"]).toMatchObject([{ sendId: "s1", posting: true }]);
+    const back = snapshot(sent, [line, answer]);
+    expect(back.acceptedSends["thread-a"]).toBeUndefined();
+    expect(back.bots[0]?.busy).toBeFalsy();
+  });
+
   it("ignores a pick that lost its row before it landed", () => {
     const opened = hydrate(initialState, [bot([], false)], [group([], false)]);
     const picked = reducer(opened, { type: "select", id: "a" });

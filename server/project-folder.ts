@@ -73,9 +73,7 @@ const chatScans = new WeakMap<object, ChatScan>();
 
 const PATH_IN_TEXT =
   /(?:^|[\s"'`])((?:~(?:\/[^\s"'`]*)?|\/[^\s"'`]+|[a-zA-Z]:[\\/][^\s"'`]+|file:\/\/[^\s)"']+))/gi;
-const QUOTED = /"([^"\n]{1,200})"|'([^'\n]{1,200})'/g;
-const EN_NEGATION =
-  /\b(?:[Nn]ot(?:\s+[Uu]sing)?|[Dd]o(?:n['’]t|\s+[Nn]ot)\s+(?:[Uu]se|[Uu]sing|look\s+at|[Oo]pen|[Pp]ick|[Cc]hoose|[Tt]ouch))\s+(?:(?:[Tt]he|[Aa])\s+)?(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^\s"'`,.;:!?]+(?:[ \t]+[A-Z가-힣][^\s"'`,.;:!?]*)*))/g;
+const QUOTED = /"([^"\n]{1,200})"|(?<!\p{L})'([^'\n]{1,200})'/gu;
 const KO_NEGATION =
   /(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|([^\s"'`]+?))(?:\s+(?:폴더|프로젝트|워크스페이스))?(?:에서|은|는|을|를)?\s*(?:말고|아니|안\s*돼|싫어요|빼\s*(?:주|줘)|(?:쓰|사용하|열|보|작업하)지\s*(?:마|말))/gu;
 const TRAILING_KIND = /\s+(folder|project|directory|dir|workspace|폴더|프로젝트|워크스페이스)$/iu;
@@ -325,6 +323,7 @@ export function projectSearchRoots(home = homedir()): string[] {
 
 const KO_NAME_PARTICLES = "에서|으로|로|을|를";
 const EN_REFUSAL = "\\b(?:not(?:\\s+using)?|(?:don['’]t|do\\s+not)\\s+(?:use|using|look\\s+at|open|pick|choose|touch))\\s+(?:(?:the|a)\\s+)?";
+const EN_NEGATION = new RegExp(EN_REFUSAL + /(?:"([^"\n]{1,200})"|'([^'\n]{1,200})'|(?=((?:[^\n"'`,.;:!?]|\.(?=[\p{L}\p{N}])){1,200})))/u.source, "giu");
 
 function mentionPattern(name: string): RegExp {
   const cached = mentionPatterns?.get(name);
@@ -356,8 +355,8 @@ function normalizeNegatedName(value: string): string {
   return value
     .replace(/^["'`]+|["'`]+$/g, "")
     .replace(/^(?:using|use|looking\s+at)\s+/iu, "")
-    .replace(TRAILING_KIND, "")
-    .trim();
+    .trim()
+    .replace(TRAILING_KIND, "");
 }
 
 function negatedProjectNames(text: string, known: (name: string) => boolean): string[] {
@@ -366,9 +365,11 @@ function negatedProjectNames(text: string, known: (name: string) => boolean): st
   for (const pattern of [EN_NEGATION, KO_NEGATION]) {
     pattern.lastIndex = 0;
     for (const match of said.matchAll(pattern)) {
-      const name = normalizeNegatedName(match[1] ?? match[2] ?? match[3] ?? "");
+      const quoted = match[1]?.trim() ?? match[2]?.trim();
+      const name = quoted ?? normalizeNegatedName(match[3] ?? "");
       if (!name) continue;
       found.push(name);
+      if (quoted && !known(quoted)) found.push(normalizeNegatedName(quoted) || quoted);
       if (!match[3]) continue;
       if (pattern === EN_NEGATION) {
         for (const gap of [...name.slice(0, 200).matchAll(/\s+/g)].reverse()) {
@@ -493,10 +494,10 @@ function namedMatchesInText(
   }
 
   // Finder keeps Korean and accents in a disk name as separate letters; mentionsName reads both in one form.
-  const said = text.normalize("NFC");
+  const said = text.normalize("NFC").toLowerCase();
   // "Atlas" inside a refused "Atlas Archive" names nothing.
   const heard = (name: string) => isSignificantMention(name, quoted, homeWalk) &&
-    mentionsName(refused.reduce((rest, longer) => longer.length > name.normalize("NFC").length ? rest.replaceAll(longer, " ") : rest, said), name);
+    mentionsName(refused.reduce((rest, longer) => longer.length > name.normalize("NFC").length ? rest.replaceAll(longer.toLowerCase(), " ") : rest, said), name);
   const mentioned = candidates.filter((cwd) => {
     if (folderExcluded(cwd, excluded, scoutName)) return false;
     if (heard(basename(cwd))) return true;

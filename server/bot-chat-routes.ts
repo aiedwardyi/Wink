@@ -718,6 +718,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (body.threadId !== undefined && (typeof body.threadId !== "string" || !/^[\w-]+$/.test(body.threadId))) {
         return json(res, 400, { error: "threadId must be a task id" });
       }
+      if (body.shownQuestion !== undefined && typeof body.shownQuestion !== "string") {
+        return json(res, 400, { error: "shownQuestion must be a question card id or empty" });
+      }
       const parsedCard = body.cardId === undefined ? undefined : cardIdSchema.safeParse(body.cardId);
       if (parsedCard && !parsedCard.success) {
         return json(res, 400, { error: "cardId must be a question card id" });
@@ -766,21 +769,27 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const call = parseCallTag(body.call);
       const queuedSend = queueId && sendId ? queuedSteeredMessage(bot.id, threadId, sendId) : null;
       const promotedCard = queuedSend && queuedSend.id === queueId ? queuedSend.answersCard : undefined;
-      const typed = parsedCard || queueId || replyTo || call || deps.botCaller?.(req) ? undefined
+      const fromBox = !call && !deps.botCaller?.(req);
+      const shownQuestion: string | undefined = fromBox ? body.shownQuestion : undefined;
+      const canPick = fromBox && !parsedCard && !queueId && !replyTo;
+      const visible = canPick && shownQuestion ? await storedCard(threadId, shownQuestion) : undefined;
+      const typed = !canPick ? undefined
+        : shownQuestion !== undefined ? visible && questionAnsweredBy([visible], text)?.id
         : typedPick(text, store.loaded(threadId) ? store.activePath(threadId) : store.openCards(threadId, store.activeLeaf(threadId)) ?? [], () => store.activePathBack(threadId));
-      const cardId = promotedCard ?? parsedCard?.data ?? (typed && !queuedCardAnswer(bot.id, threadId, typed) && !await settledCard(threadId, typed) ? typed : undefined);
+      // An empty link also prevents transcript replay from guessing a different question.
+      const unlinked = shownQuestion === undefined || (replyTo && shownQuestion) ? undefined : "";
+      const answersCard = promotedCard ?? parsedCard?.data ?? (typed && !queuedCardAnswer(bot.id, threadId, typed) && !await settledCard(threadId, typed) ? typed : unlinked);
       const acted = typeof body.actedAt === "number" && Number.isFinite(body.actedAt) && body.actedAt >= 0 ? body.actedAt : undefined;
       // the clock is read as the send arrives: waiting for the chat below must not raise the cap a stamp ahead of it is held to
       const cap = acted === undefined ? undefined : serverClockCap();
       // only a stamp ahead of the clock is held to the chat's newest one
       const ahead = acted !== undefined && acted > cap!;
       const newest = ahead ? await coldNewestStamp(store, threadId) : undefined;
-      const card = cardId === undefined ? undefined : await storedCard(threadId, cardId);
+      const card = answersCard ? await storedCard(threadId, answersCard) : undefined;
       const asked = card && isAskUserCard(card) ? card : undefined;
-      if (cardId !== undefined && !asked) {
+      if (answersCard && !asked) {
         return json(res, 404, { error: "no such question card" });
       }
-      const answersCard = asked?.id;
       // a tapped choice is recorded with its answer, never before it
       const answered = answersCard ? (promotedCard ? undefined : askUserCardPatchSchema.parse(body).answered) ?? shownAnswer({ role: "user", kind: "text", text, answersCard }) : undefined;
       // two screens answering one question take turns, so the second sees the first's answer; the chat's next lines do not wait for that

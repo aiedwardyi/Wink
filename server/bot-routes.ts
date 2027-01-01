@@ -76,6 +76,11 @@ export function createBotRoutes(deps: BotRouteDeps) {
     resumePaneWakes,
   } = deps;
   const patchTurns = new Map<string, Promise<unknown>>();
+  const waitForSelection = (selection: unknown) => {
+    const target = (selection as { instanceId?: unknown } | null)?.instanceId;
+    const account = typeof target === "string" && deps.accountBots?.routedAccount(target.trim());
+    if (account) return registry.waitForLogin(account);
+  };
   const applyProfile =(id: string, input: BotProfilePatchInput) => {
     const parsed = parseBotProfilePatch(input, true);
     if (!parsed.ok) return { status: 400, error: parsed.error };
@@ -136,6 +141,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (body.modelSelection === undefined) {
         selection = await defaultSelection();
       } else {
+        await waitForSelection(body.modelSelection);
         const checked = checkedModelSelection(body.modelSelection, false, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
         selection = checked.selection.mode === "automatic" ? await defaultSelection(checked.selection) : checked.selection;
@@ -283,7 +289,9 @@ export function createBotRoutes(deps: BotRouteDeps) {
       const switchOnly = Object.keys(body).every((key) => ["modelSelection", "holdForSwitch", "requireAvailableModel", "continueRefusal"].includes(key));
       const refusal = z.object({ threadId: z.string(), messageId: z.string() }).optional().safeParse(body.continueRefusal);
       if (!refusal.success || (refusal.data && (!switchOnly || body.holdForSwitch))) return json(res, 400, { error: "invalid model switch" });
-      const turn = (patchTurns.get(m[1]) ?? Promise.resolve()).then(() => deps.restoreWait?.(switchOnly && typeof target === "string" ? target.trim() : undefined));
+      const turn = (patchTurns.get(m[1]) ?? Promise.resolve())
+        .then(() => deps.restoreWait?.(switchOnly && typeof target === "string" ? target.trim() : undefined))
+        .then(() => waitForSelection(body.modelSelection));
       patchTurns.set(m[1], turn);
       await turn;
       if (patchTurns.get(m[1]) === turn) patchTurns.delete(m[1]);

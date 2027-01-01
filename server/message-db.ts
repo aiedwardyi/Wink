@@ -19,6 +19,7 @@ import { setImmediate } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 
 import { askStates, isOpenRequest, shownAnswer, takenBack, webhookWork } from "../shared/open-question.ts";
+import { placesBefore } from "../shared/path-rows.ts";
 import { linkOldLines, roomOrder, type RoomLine } from "../shared/room-order.ts";
 import { termVerb } from "../shared/tool-verb.ts";
 import { answerRows, isNewReply, isWorkingNote } from "../src/lib/shown-message.ts";
@@ -1563,6 +1564,34 @@ export function activePathBackOn(database: DatabaseSync, threadId: string, kept?
   })();
 }
 
+/** activePathBackOn for an unread count: every row down to the first one not `shown`, then only the text rows stamped after `since` and the row `mark`. */
+export function* unreadPathBackOn(database: DatabaseSync, threadId: string, shown: ReadonlySet<string>, since: number, mark?: string | null): Generator<Message> {
+  const seen = new Set<string>();
+  let next: string | null | undefined;
+  for (const row of activePathBackOn(database, threadId) ?? []) {
+    yield row;
+    seen.add(row.id);
+    next = row.parentId;
+    if (!shown.has(row.id)) break;
+  }
+  if (!next) return;
+  const places = database.prepare("SELECT rowid AS position, id FROM messages WHERE thread_id = ?1 AND at > ?2 AND kind = 'text' UNION SELECT rowid, id FROM messages WHERE thread_id = ?1 AND id = ?3 ORDER BY 1")
+    .all(threadId, since, mark ?? null).filter((row) => !seen.has(String(row.id))).map((row) => Number(row.position));
+  const read = database.prepare("SELECT json FROM messages WHERE rowid = ?");
+  let left = places.length;
+  for (const { top, bottom } of left ? stretchesUp(threadId, next, 0, stepsPendingOn(database, threadId), database) : []) {
+    for (let i = placesBefore(places, top + 1) - 1; places[i]! >= bottom; i--) {
+      const found = read.get(places[i]!);
+      if (!found) continue;
+      const row = rowToMessage({ json: String(found.json) });
+      if (seen.has(row.id)) return;
+      seen.add(row.id);
+      yield row;
+      if (!--left) return;
+    }
+  }
+}
+
 /** Reads a row by id with its parent: flat legacy rows omit theirs, while an explicit null ends the branch. */
 function linkedRowOn(database: DatabaseSync, threadId: string): (id: string) => Message | undefined {
   const row = database.prepare("SELECT rowid AS position, json FROM messages WHERE thread_id = ? AND id = ?");
@@ -2423,7 +2452,7 @@ export function searchMessagesOn(
   // SAFETY: matching selects a FoundRow.
   // SQLite ends a text at NUL and stores a lone surrogate as another letter, so only the scan finds what those match
   const rows = index && !threadId && !/\p{Cs}/u.test(needle) && !needle.includes("\0")
-    ? index.hits(needle, (from, to) => matching(`rowid >= ?3 AND rowid < ?4 AND ${scope}`).iterate(...args, from, to) as unknown as Iterator<FoundRow>, check as (row: number) => FoundRow | undefined)
+    ? index.hits(words ? [needle, ...words] : [needle], (from, to) => matching(`rowid >= ?3 AND rowid < ?4 AND ${scope}`).iterate(...args, from, to) as unknown as Iterator<FoundRow>, check as (row: number) => FoundRow | undefined)
     : matching(scope).iterate(...args);
   const path = forBot && threadId ? recallPathOn(handle, threadId, forBot.branch) : undefined;
   const hidden = path && handle.prepare("SELECT 1 FROM messages WHERE rowid = ? AND (kind <> 'text' OR json_extract(json, '$.takenBack') IS 1 OR json_extract(json, '$.summarized') IS 1)");

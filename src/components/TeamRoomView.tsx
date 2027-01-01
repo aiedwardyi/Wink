@@ -44,7 +44,8 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const draftId = groupDraftId(group);
   const [heldSlot, setHeldSlot] = useState<HTMLDivElement | null>(null);
   const { replyTo, selectReply, clearReply, consumeReply, restoreReply } = useTeamRoomReply(base, draftId, group.messages);
-  const names = useMemo(() => reactionNames(roomPeople(group)), [group]);
+  const people = roomPeople(group);
+  const names = useMemo(() => reactionNames(people, host, teamBots), [people, host, teamBots]);
   const noticeEntry = group.notice?.entryId;
   const missing = Boolean(group.room && "missing" in group.room);
   const skin = useSkin();

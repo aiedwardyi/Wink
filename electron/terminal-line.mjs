@@ -57,11 +57,11 @@ function wholeQuestion(screenText, program) {
 }
 
 /** The question that stands in a pane: one object for as long as its rows and the pane's width stay, another one behind any look without it. A key goes out only while the one it was meant for stands. */
-export function standing(session) {
+export function standing(session, text) {
   // For a new size the screen only cuts its rows: until the program draws, the question from before stands.
   if (session.stood) return session.stood;
   const { question: was, cols } = session;
-  const rows = wholeQuestion(session.screen.text(), session.shellExecuting && session.engine);
+  const rows = wholeQuestion(text ?? session.screen.text(), session.shellExecuting && session.engine);
   if (rows && was?.cols === cols && was.join("\n") === rows.join("\n")) return was;
   return session.question = rows && Object.assign(rows, { cols, since: was?.cols === cols ? was.since : {} });
 }
@@ -80,8 +80,7 @@ function inBox(screen, line) {
 export function lineReceipt(screen, before, text) {
   const line = compact(text);
   let seen = inBox(before, line);
-  return () => {
-    const after = screen.text();
+  return (after = screen.text()) => {
     if (inBox(after, line)) { seen = true; return false; }
     return after !== before && (seen || times(compact(after), line) > times(compact(before), line));
   };

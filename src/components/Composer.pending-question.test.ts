@@ -694,6 +694,15 @@ describe("pinned ask_user question", () => {
     endStartFlows();
   });
 
+  it("shows the reasons for the ideas even after a line of the person's own", async () => {
+    const start: Message = { id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: "app-maker-1" };
+    const ideas = ask({ options: ["Timer", "Colors"], details: ["Time a pour", "Match the menu"], staysOpen: true });
+    const aside: Message = { id: "aside", role: "user", kind: "text", at: 3, text: "What is a timer?" };
+    await mount({ bot: bot([start, ideas, aside]) });
+    if (row()) await act(async () => row()!.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    expect(card()?.textContent).toContain("Time a pour");
+  });
+
   it.each([["a label", "Timer", true], ["a label after a question of their own", "Timer", true], ["other words", "Make me a timer", false]])("takes %s typed on a screen where nothing was started like the tap", async (what, words, picked) => {
     const start: Message = { id: "start", role: "user", kind: "text", at: 1, text: "Make me something.", sendId: "app-maker-1" };
     const ideas = ask({ options: ["A universe", "Timer", "Colors"], staysOpen: true });

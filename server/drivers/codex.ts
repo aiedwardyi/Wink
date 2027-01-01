@@ -14,9 +14,12 @@
 // thread's next turn with the same spawn shape skips straight to turn/start.
 import { readCliText } from "./cli-output.ts";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 
+import { SIGNED_OUT, SIGN_IN_UNCONFIRMED } from "../../shared/chat-error.ts";
 import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput, wholeAsk } from "../auto-approve.ts";
@@ -275,8 +278,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const baseHome = input.account ? baseAccount(input.account.of, DRIVER_KIND, { ...process.env, ...input.environment }).home : undefined;
     const turnPolicy = input.account ? { ...launchPolicy, accountBaseHome: baseHome } : launchPolicy;
     let engineAccount: CodexAccount = {};
-    let admitted = !input.account;
+    let checking = false;
     let accountBlocked = false;
+    const admitted = () => {
+      if (accountBlocked) return false;
+      if (!input.account) return true;
+      if (checking && !existsSync(join(input.account.home, "auth.json"))) return;
+      return engineAccount.type === "chatgpt" && (!input.account.identity || input.account.identity === engineAccount.identity);
+    };
     let astraConfirmed = false;
     let astraScope = 0;
     let astraAccount: string | undefined;
@@ -306,8 +315,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       resetAstraAvailability();
     };
     const observeEngineAccount = (account: CodexAccount) => {
+      if (account.authenticated === undefined) return;
       engineAccount = account;
-      if (account.authenticated !== undefined) observeAccount(account.identity ?? account.type);
+      observeAccount(account.identity ?? account.type);
     };
     const childEnv = (): Record<string, string | undefined> => {
       const env: Record<string, string | undefined> = {
@@ -390,10 +400,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const resolved = await readCodexModelCatalog(childEnv(), fetch, config.cli, {
           account: input.account,
           baseHome,
-          onAccount: input.account ? (account) => {
-            observeEngineAccount(account);
-            admitted = account.type === "chatgpt";
-          } : undefined,
+          onAccount: input.account ? observeEngineAccount : undefined,
           onCatalog: (catalog, userAgent) => {
             observeAstraIdentity();
             observeVersion(userAgent);
@@ -501,7 +508,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     });
 
     const sendTurn = async (turn: SendTurnInput) => {
-      if (!admitted || accountBlocked) throw new Error("Sign in to this Codex account before starting a turn");
+      if (!admitted()) throw new Error("Sign in to this Codex account before starting a turn");
       requireCodexPromoAccount(retirementHome, input.account?.generation ?? 0);
       if (input.account && turn.model && decodeCodexSelection(turn.model).modelProvider !== "openai") throw new Error("Unsupported subscription model");
       // One driver instance serves many threads. Interrupt state belongs to
@@ -775,7 +782,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const ownChat = () => actualModel === CODEX_ASTRA.id && subscription && !turn[voiceTurn] && !turn.readOnly && !turn.webhook && turn.chatBack;
       const prepareLine = async (id: string) => {
         const history = ownChat();
-        if (!history || !namesReads || !current.length || !workCount || state.lastText || unread.size || asks.size || !admitted || accountBlocked) return;
+        if (!history || !namesReads || !current.length || !workCount || state.lastText || unread.size || asks.size || !admitted()) return;
         const pending: { id: string; line?: string } = { id };
         pendingLine = pending;
         try {
@@ -1098,7 +1105,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 // Only a line ready at this boundary can precede the next action.
                 const { line } = pendingLine;
                 pendingLine = undefined;
-                if (line && ownChat() && !unread.size && !state.lastText && admitted && !accountBlocked) {
+                if (line && ownChat() && !unread.size && !state.lastText && admitted()) {
                   sentLine = line;
                   void steer(line);
                 }
@@ -1432,9 +1439,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           } catch {}
           if (state.settled || stopRequested) return;
         }
-        if (turn.canContinue && (input.account || turn.expectedIdentity)) {
+        if (input.account?.identity || (turn.canContinue && (input.account || turn.expectedIdentity))) {
           const current = parseCodexAccount(await request("account/read", { refreshToken: false }));
-          if (!current.identity || current.identity !== (turn.expectedIdentity ?? account.identity)) return settle(false, "interrupted");
+          if (state.settled || stopRequested) return;
+          if (!current.identity || current.identity !== (turn.expectedIdentity ?? input.account?.identity ?? account.identity)) {
+            const unknown = current.authenticated === undefined || (current.type === "chatgpt" && !current.identity);
+            emit({ ...base(threadId, turnId), type: "runtime.error", message: unknown ? SIGN_IN_UNCONFIRMED : SIGNED_OUT });
+            return settle(false, "auth_required");
+          }
         }
         if (turn.exactModel && model !== turn.exactModel) return settle(false, "interrupted");
         const cursor = cursorForModel(model);
@@ -1636,8 +1648,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   };
 
   const accountStatus = cachedSignIn(async () => {
-    observeEngineAccount(await readCodexAccount(config.cli, childEnv(), input.account));
-    return engineAccount;
+    const answer = await readCodexAccount(config.cli, childEnv(), input.account);
+    observeEngineAccount(answer);
+    return answer;
   }, (value) => value.authenticated === true);
   const lateStatus = lateSignIn<boolean | undefined>(undefined, (answer) => answer);
   const signedIn = cachedSignIn(() => lateStatus.wait(new Promise<boolean | undefined>((resolve) => {
@@ -1650,15 +1663,17 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   })));
   lateStatus.onLate((answer) => { if (answer !== undefined) signedIn.keep(answer); });
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
+    checking = true;
     const env = childEnv();
     const { version, failure } = await checkCliVersion(config.cli, { timeout: SIGN_IN_ANSWER_MS, env, ...launchPolicy }, opts?.rescan);
     if (failure) return failure;
     observeAstraIdentity();
     observeVersion(version);
     const force = opts?.rescan || opts?.refresh;
-    const authenticated = input.account ? (await accountStatus(force)).authenticated && engineAccount.type === "chatgpt" : await signedIn(force);
-    if (input.account) admitted = authenticated === true;
-    const metadata = input.account ? engineAccount : { label: authenticated ? codexAccount(env) : undefined };
+    const answer = input.account && await accountStatus(force);
+    checking = answer?.authenticated === undefined;
+    const authenticated = answer ? answer.authenticated && answer.type === "chatgpt" : await signedIn(force);
+    const metadata = answer ?? { label: authenticated ? codexAccount(env) : undefined };
     // childEnv drops OPENAI_API_KEY on purpose — turns run on the ChatGPT login
     return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(authenticated === undefined && lateStatus.pending() && { signInPending: true }), ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated, ...(engineAccount.planType && { planType: engineAccount.planType }) } : {}), billing: "subscription" };
   };
@@ -1666,8 +1681,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   return {
     instanceId,
     ...(input.account ? { account: input.account } : {}),
-    invalidateAccount: input.account ? () => { admitted = false; resetAstraAvailability(); listeners.clear(); } : undefined,
-    ...(input.account ? { accountBusy: () => active.size > 0 || text.busy() } : {}),
+    invalidateAccount: input.account ? () => { engineAccount = {}; resetAstraAvailability(); listeners.clear(); } : undefined,
+    ...(input.account ? { accountBusy: () => active.size > 0 || text.busy(), matchesLogin: admitted } : {}),
     setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
     driverKind: DRIVER_KIND,
     displayName: input.displayName,
@@ -1688,15 +1703,15 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     onSignInChanged: (listener) => lateStatus.onLate((authenticated) => listener({ authenticated, account: authenticated ? codexAccount(childEnv()) : undefined })),
     loginConfig: () => ({ cli: config.cli, env: childEnv() }),
     generateText: (prompt, options) => {
-      if (!admitted || accountBlocked) return Promise.reject(new Error("Sign in to this Codex account before using helpers"));
+      if (!admitted()) return Promise.reject(new Error("Sign in to this Codex account before using helpers"));
       return traceHelperCall("codex", options?.onUsage, () => text.generateText(prompt, options));
     },
-    keepText: (options) => { if (admitted && !accountBlocked) text.keepText(options); },
+    keepText: (options) => { if (admitted()) text.keepText(options); },
     get textModel() { return models.default; },
     textTimeoutMs: CODEX_TEXT_TIMEOUT_MS,
     fork: (side) => {
       const last = lastThread.get(side.threadId);
-      if (!last || !admitted || accountBlocked) return null;
+      if (!last || !admitted()) return null;
       const env = childEnv();
       return forkCodex({ cli: config.cli, args: ["app-server", ...codexLocalProviderArgs(env, last.model), "-c", 'web_search="disabled"'], env, cwd: last.cwd, policy: turnPolicy, home: retirementHome, cursor: last.cursor }, side);
     },

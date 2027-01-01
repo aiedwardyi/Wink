@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 
 import { CARD_BUTTON } from "@/lib/button-style";
 import { useI18n } from "@/lib/i18n";
+import { useReturnFocus } from "@/lib/return-focus";
 import { usePresence } from "@/lib/use-presence";
 import { useBackLayer } from "@/lib/use-back-layer";
 
@@ -17,9 +18,11 @@ export function LocalComputerAutoWarning({
 }) {
   const { t } = useI18n();
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const presence = usePresence(open);
   useBackLayer(open, onCancel);
 
+  useReturnFocus(panelRef, open);
   useEffect(() => {
     if (open) cancelRef.current?.focus();
   }, [open]);
@@ -43,9 +46,14 @@ export function LocalComputerAutoWarning({
       data-closing={presence.closing || undefined}
       inert={presence.closing}
       className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px]"
-      onMouseDown={(event) => event.target === event.currentTarget && onCancel()}
+      onMouseDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onCancel();
+      }}
     >
       <div
+        ref={panelRef}
         role={presence.closing ? undefined : "dialog"}
         aria-modal={!presence.closing || undefined}
         aria-labelledby="local-auto-warning-title"
