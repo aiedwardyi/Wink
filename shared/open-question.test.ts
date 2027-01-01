@@ -26,6 +26,14 @@ describe("team room rows and open questions", () => {
 });
 
 describe("an answer to an older question", () => {
+  it("keeps the other Make open when both ask the same question", () => {
+    const pc = { ...ask, id: "pc", turnLineId: "make", card: { ...ask.card, staysOpen: true as const, subtitle: "Which one?", options: ["Timer"] } };
+    const phone = { ...pc, id: "phone", turnLineId: "scan" };
+    const pick = { role: "user", kind: "text", text: "Timer", answersCard: phone.id };
+    expect(scanQuestion([pc, phone, pick])).toBe(pc);
+    expect(scanQuestion([pc, { ...phone, turnLineId: pc.turnLineId }, pick])).toBeNull();
+  });
+
   it("names its question only when a newer question follows", () => {
     const older = { role: "bot", kind: "options", card: { askUser: true as const, subtitle: "Ship\n it?", staysOpen: true as const } };
     const newer = { role: "bot", kind: "options", card: { askUser: true as const, subtitle: "Which branch?", staysOpen: true as const } };

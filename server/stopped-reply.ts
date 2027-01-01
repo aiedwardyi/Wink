@@ -22,7 +22,7 @@ export const STOPPED_PREFIX = "[You were stopped mid-reply; the person saw only 
 const STOPPED_HEAD = "[Wink note, automated: your last reply was stopped before you finished it. The person saw only this part:]";
 
 /** A group member turn, set once as it starts: every row it saves takes its bot and line from here. An ask's own end row ends an ask turn. */
-export type GroupTurn = { from: NonNullable<Message["from"]>; turnLineId?: string; ask: boolean; stopped?: true };
+export type GroupTurn = { from: NonNullable<Message["from"]>; turnLineId?: string; ask: boolean; since?: number; stopped?: true };
 type Open = { turnId?: string; itemId?: string; text: string; engine?: string; turn?: GroupTurn; /** its words so far stand above a line, and the engine can still go on with them */ saved?: boolean; /** the bot chose no reply after them */ quiet?: boolean };
 export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId" | "askEnd" | "replyTurnId"> & { unfinished?: true };
 

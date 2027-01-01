@@ -107,6 +107,26 @@ function redactMessage(message: Message): Message {
 const redactMessages = (messages: Message[]) => messages.map(redactMessage);
 
 let dropped = false;
+let revision = 0;
+
+export function idleSnapshotCache(snapshot: CachedSnapshot) {
+  const started = ++revision;
+  const messages = [...snapshot.bots, ...snapshot.groups].flatMap(chat => [...chat.workerPermissions ?? [], ...chat.messages]);
+  let next = 0;
+  return (deadline?: IdleDeadline) => {
+    // A pagehide save may already have written a newer snapshot.
+    if (dropped || started !== revision) return true;
+    const { scheduling } = navigator as Navigator & { scheduling?: { isInputPending?(options: { includeContinuous: boolean }): boolean } };
+    const end = performance.now() + 6;
+    while (true) {
+      if (deadline && (deadline.timeRemaining() < 2 || performance.now() >= end || scheduling?.isInputPending?.({ includeContinuous: true }))) return false;
+      if (next === messages.length) break;
+      redactMessage(messages[next++]!);
+    }
+    writeSnapshotCache(snapshot);
+    return true;
+  };
+}
 
 /** Signed out: forgets the snapshot and refuses every later write from this page (pagehide, timers). */
 export function dropSnapshotCache(explicit?: Storage): void {
@@ -119,17 +139,17 @@ export function dropSnapshotCache(explicit?: Storage): void {
 }
 
 /** Chat tails kept per save try, least needed first; -1 also gives up task lists and engine icons. The bot list and profile stay. */
-const TRIMS = [Infinity, "history", 10, 1, 0, -1] as const;
+const TRIMS = ["all", Infinity, 10, 1, 0, -1] as const;
 
 function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
-  if (keep === Infinity) return snapshot;
-  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [], ...(keep < 0 && { tasks: undefined }) });
-  const joinedRoom = keep > 0 && snapshot.joinedRoom ? { ...snapshot.joinedRoom, entries: snapshot.joinedRoom.entries.slice(-keep), hasMore: true } : undefined;
+  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, earlierRequests: undefined, messages: keep === Infinity ? chat.messages : keep > 0 ? chat.messages.slice(-keep) : [], ...(keep < 0 && { tasks: undefined }) });
+  const joinedRoom = keep === Infinity ? snapshot.joinedRoom : keep > 0 && snapshot.joinedRoom ? { ...snapshot.joinedRoom, entries: snapshot.joinedRoom.entries.slice(-keep), hasMore: true } : undefined;
   return { ...snapshot, live: undefined, liveItems: undefined, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), joinedRoom, ...(keep < 0 && { instances: undefined }) };
 }
 
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
   if (dropped) return;
+  revision++;
   const redacted: CachedSnapshot = {
     ...snapshot,
     bots: snapshot.bots.map((b) => ({ ...b, workerPermissions: b.workerPermissions && redactMessages(b.workerPermissions), messages: redactMessages(b.messages) })),
@@ -141,7 +161,7 @@ export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage)
   };
   for (const keep of TRIMS) {
     try {
-      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(keep === "history" ? { ...redacted, live: undefined, liveItems: undefined } : trimmed(redacted, keep)));
+      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(keep === "all" ? redacted : trimmed(redacted, keep)));
       return;
     } catch (error) {
       // over quota: shorter tails next; blocked: a reload just shows the connecting screen

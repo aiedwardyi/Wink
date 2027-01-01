@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { composeMessage, fileAttachment } from "@/lib/composer-attachments";
-import { rowsSince, type StartFlow } from "@/lib/start-flow";
+import { phoneOrdered, questionsHere, rowsSince, startQuestion, type StartFlow } from "@/lib/start-flow";
 import type { Message } from "@/state/store";
 import { appMakerId, makeLine } from "../../shared/app-maker";
 import { finished, ownLines, signWords, startSign, type StartScene } from "./start-signs";
@@ -73,9 +73,75 @@ it.each([
   ["builds the pick", [start, ideas, picked], true, "n_build"],
   ["is done", [start, ideas, picked, row("built", { text: "[Quiz](quiz.html)" })], false, "y_next"],
 ] as const)("tells the PC what the phone that came in ordered: %s", (_name, rows, busy, expected) => {
-  const scene = { rows: [row("old"), ...rows], busy };
+  const scene = { rows: [row("old"), { ...start, sendId: appMakerId("scan-") }, ...rows.slice(1)], busy };
   expect(sign({ flow: flow({ line: "phone", sign: "phoneIn" }), ...scene })).toBe(expected);
   expect(sign({ flow: flow({ line: "phone", done: ["phone"] }), ...scene })).toBe(expected);
+});
+
+it("keeps the code and its sign through a late Make, even when the server replaced its row", () => {
+  const code = flow({ line: "phone", sign: "scan", after: "temporary" });
+  const rows = [start, { ...ideas, parentId: start.id }];
+  expect(phoneOrdered(code, rows)).toBe(false);
+  expect(startQuestion(code, [rows[1]!], rows)).toBeUndefined();
+  expect(sign({ flow: code, rows, busy: true })).toBe("y_scan");
+  expect(sign({ flow: { ...code, sign: "phoneIn" }, rows })).toBe("n_phone");
+});
+
+it("follows the row that asked, even when two Makes are in the chat", () => {
+  const code = flow({ line: "phone", sign: "scan", after: start.sendId });
+  const scan = { ...start, id: "scan", sendId: appMakerId("scan-") };
+  const late = { ...ideas, parentId: start.id };
+  const mine = { ...ideas, id: "mine", parentId: scan.id };
+  const rows = [start, scan, late, mine];
+  expect(startQuestion(code, [late], rows)).toBeUndefined();
+  expect(startQuestion(code, [mine], rows)).toBe(mine);
+  expect(startQuestion(code, [ideas], [start, scan, said("own"), ideas])).toBeUndefined();
+  expect(phoneOrdered(code, [start, late])).toBe(false);
+  expect(phoneOrdered(code, rows)).toBe(true);
+});
+
+it("does not count old words or pictures when the server replaces the last send", () => {
+  const point = flow({ line: "point", after: "same-send" });
+  const rows = [photo, said("one"), said("two"), said("saved", { sendId: "same-send" })];
+  expect(ownLines(rows, point)).toBe(0);
+  expect(sign({ flow: point, rows })).toBe("y_point");
+});
+
+it("leaves the dial and the pointer in charge when Make asks late", () => {
+  const rows = [start, { ...ideas, parentId: start.id }];
+  expect(sign({ flow: flow({ line: "model", after: start.id }), rows })).toBe("y_dial");
+  expect(sign({ flow: flow({ line: "point", after: start.id }), rows })).toBe("y_point");
+});
+
+it("dismisses only the abandoned Make even when its own send arrived after the switch", () => {
+  const code = flow({ line: "phone", sign: "scan", left: [start.sendId!] });
+  const other = question("other", ["Yes", "No"]);
+  const rows = [row("old"), start, ideas, said("own"), other];
+  expect(questionsHere(code, false, [ideas, other], rows)).toEqual({ here: [other], own: [], left: [ideas] });
+});
+
+it("keeps each Make on its card when the other one asks later, and shows both questions", () => {
+  const scan = { ...start, id: "scan", sendId: appMakerId("scan-") };
+  const phone = { ...ideas, id: "phone", parentId: scan.id };
+  const pc = { ...ideas, id: "pc", parentId: start.id };
+  const rows = [scan, phone, start, pc];
+  for (const [order, card] of [[scan, phone], [start, pc]] as const) {
+    const current = flow({ sendId: order.sendId });
+    expect(questionsHere(current, false, [phone, pc], rows)).toEqual({ here: [phone, pc], own: [card], left: [] });
+    expect(sign({ flow: current, rows: [...rows, said("picked", { answersCard: pc.id }), row("built", { turnLineId: start.id, text: "[Quiz](quiz.html)" })] })).toBe(order === scan ? "y_idea" : "y_next");
+  }
+});
+
+it("hides another screen's question only under the code and right after the scan, and counts no turn for it there", () => {
+  const typed = { ...question("typed", []), parentId: start.id };
+  const rows = [row("old"), start, typed, said("hi", { sendId: "hi", parentId: "old" })];
+  for (const line of [undefined, "friend", "duo", "model", "point"] as const) expect(questionsHere(flow({ line }), false, [typed], rows).here).toEqual([typed]);
+  const code = flow({ line: "phone", sign: "scan", written: ["hi"] });
+  expect(questionsHere(code, false, [typed], rows)).toEqual({ here: [], own: [], left: [] });
+  expect(questionsHere(undefined, true, [typed], rows)).toEqual({ here: [], own: [], left: [] });
+  expect(sign({ flow: code, rows })).not.toBe("y_ans");
+  const order = { ...start, id: "scan", sendId: appMakerId("scan-") };
+  expect(questionsHere(code, false, [typed], [...rows, order]).here).toEqual([typed]);
 });
 
 it("asks for words, not for an idea, where the bot's question has no choices", () => {
@@ -85,11 +151,12 @@ it("asks for words, not for an idea, where the bot's question has no choices", (
 });
 
 it("has the phone in only once it came in, whatever the bot said meanwhile", () => {
-  const rows = [row("old"), said("What is a ferry?"), row("A boat.")];
+  const rows = [row("old"), said("What is a ferry?", { sendId: "ferry" }), row("A boat.")];
   expect(sign({ flow: flow({ line: "phone", sign: "scan" }), rows })).toBe("y_scan");
   expect(sign({ flow: flow({ line: "phone", sign: "expired" }), rows })).toBe("y_new");
   expect(finished(sign({ flow: flow({ line: "phone" }), rows }))).toBe(false);
-  expect(sign({ flow: flow({ line: "phone", sign: "phoneIn" }), rows })).toBe("y_next");
+  expect(sign({ flow: flow({ line: "phone", sign: "phoneIn" }), rows })).toBe("n_phone");
+  expect(sign({ flow: flow({ line: "phone", sign: "phoneIn", written: ["ferry"] }), rows })).toBe("y_next");
   expect(sign({ flow: flow({ line: "phone", done: ["phone"] }), rows })).toBe("y_next");
   expect(sign({ flow: flow({ line: "phone" }), handheld: true, rows })).toBe("y_next");
 });
@@ -136,9 +203,14 @@ it("ticks a line only once it has brought something", () => {
 });
 
 it("counts only lines the person wrote themselves, and only since the last start", () => {
-  const rows = [said("before"), row("old"), start, names, looked, said("one"), row("answer"), said("two", { placeholder: true }), said("three")];
+  const rows = [said("before"), row("old"), start, names, looked, said("one", { sendId: "a" }), row("answer"), said("two", { sendId: "b", placeholder: true }), said("three", { sendId: "c" }), said("elsewhere", { sendId: "d" })];
   expect(rowsSince(rows, "old")[0]).toBe(start);
-  expect(ownLines(rows, flow())).toBe(2);
+  expect(ownLines(rows, flow({ written: ["a", "b", "c"] }))).toBe(2);
+});
+
+it("still counts own lines when the row a start line began after is no longer loaded", () => {
+  const rows = ["a", "b", "c"].map((sendId) => said(sendId, { sendId }));
+  expect(ownLines(rows, flow({ after: "row-above-the-loaded-page", written: ["a", "b", "c"] }))).toBe(3);
 });
 
 it("gives a Korean name the ending it is read with", () => {

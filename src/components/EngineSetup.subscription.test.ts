@@ -21,10 +21,11 @@ it.each(["free", "pro"])("shows account requirements before sending with a %s su
   const source = readFileSync(new URL("../../server/drivers/claude.ts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const schema = source.match(/const claudeAuthSchema = .*?;/)![0];
   const answer = source.match(/function claudeAuthAnswer\([\s\S]+?\n}/)![0];
+  const signIn = source.match(/const signInAnswer = .*/)![0];
   const snapshot = source.match(/const snapshot = async \(opts\?: \{ rescan\?: boolean; refresh\?: boolean \}\): Promise<ProviderSnapshot> => \{[\s\S]+?\n    };/)![0];
   const stdout = JSON.stringify({ loggedIn: true, email: "account@example.test", authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType });
   const data = await runInNewContext(stripTypeScriptTypes(schema + answer +
-    "\nlet cliVersion; const authStatus = () => claudeAuthAnswer({stdout, stable: () => true});\n" + snapshot + "\nsnapshot()"),
+    "\nlet cliVersion; const authStatus = () => claudeAuthAnswer({stdout, stable: () => true});\n" + signIn + "\n" + snapshot + "\nsnapshot()"),
     { z, stdout, claudeAccountAdmission, accountLabel, input: {}, probeVersion: async () => ({ version: "fixture" }) });
   const engine = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", models: { default: "sample", options: [] }, snapshot: data };
   const modelSelection = { instanceId: engine.instanceId, model: "sample" };

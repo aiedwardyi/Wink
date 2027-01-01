@@ -8,14 +8,14 @@ interface Page {
   more: boolean;
 }
 
-const mock = vi.hoisted(() => ({ landed: new Array<string>(), asked: new Array<string>(), answers: new Array<(body: Page | Promise<Page>) => void>(), dispatch: vi.fn() }));
+const mock = vi.hoisted(() => ({ landed: new Array<string>(), asked: new Array<string>(), answers: new Array<(body: Page | Promise<Page>) => void>(), dispatch: vi.fn(), chatChoice: { current: 0 } }));
 
 const hit = (messageId: string, row = 7) => ({ threadId: "t", messageId, at: 1, row, role: "bot", kind: "text", snippet: "q", matchStart: 0, matchLength: 1, matches: 1 });
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- the bar talks to the API and the store; this test answers each request by hand.
 vi.mock("@/state/store", () => ({
   // the store's dispatch is stable, as useReducer's is
-  useStore: () => ({ state: {}, dispatch: mock.dispatch }),
+  useStore: () => ({ state: {}, dispatch: mock.dispatch, chatChoice: mock.chatChoice }),
   api: (path: string) => {
     mock.asked.push(path);
     return new Promise<Page>((resolve) => { mock.answers.push(resolve); });
@@ -99,12 +99,45 @@ describe("ChatFindBar first hit", () => {
     expect(label()).toBe("find.of 1/1");
   });
 
+  it("lands on the clicked message without taking focus from a new sidebar search", async () => {
+    const sidebar = document.body.appendChild(document.createElement("div"));
+    sidebar.dataset.sidebarSearch = "";
+    const search = sidebar.appendChild(document.createElement("input"));
+    const blur = vi.fn();
+    search.addEventListener("blur", blur);
+    search.focus();
+    const type = (text: string) => act(async () => {
+      for (const letter of text) {
+        const input = document.activeElement as HTMLInputElement;
+        input.setRangeText(letter, input.selectionStart!, input.selectionEnd!, "end");
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, data: letter, inputType: "insertText" }));
+      }
+    });
+    await type("bask");
+    expect(search.value).toBe("bask");
+    const { answer } = await open("m5");
+    await answer({ hits: [hit("m5")], more: false });
+    expect(mock.landed).toEqual(["m5"]);
+    await type("et");
+    expect({ query: search.value, focused: document.activeElement === search, blurs: blur.mock.calls.length })
+      .toEqual({ query: "basket", focused: true, blurs: 0 });
+  });
+
   it("waits for the rest of the page when the clicked row is further back", async () => {
     const { answer } = await open("m5");
+    expect(document.activeElement).toBe(document.querySelector("[data-chat-find] input"));
     await answer({ hits: [hit("m0")], more: true });
     expect(mock.landed).toEqual([]);
     await answer({ hits: [hit("m0"), ...rest], more: false });
     expect(mock.landed).toEqual(["m5"]);
+  });
+
+  it("does not land again after a second sidebar hit starts opening", async () => {
+    const { answer } = await open("m5");
+    await answer({ hits: [hit("m0")], more: true });
+    mock.chatChoice.current++;
+    await answer({ hits: [hit("m0"), ...rest], more: false });
+    expect(mock.landed).toEqual([]);
   });
 
   it("moves to the next hit when a sync took the newest one before the rest came", async () => {

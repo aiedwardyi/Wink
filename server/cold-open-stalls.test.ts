@@ -58,7 +58,7 @@ describe("server stalls in the cold-open record", () => {
     await receiveColdOpen(post({ label: open.label, displayMode: open.displayMode, visibility: open.visibility, userAgent: open.userAgent, sse: { created: 1, errors: 1, lastError: 4_000 } }), dir, "local");
     const [record] = lines(dir);
     expect(record.server.stalls.at(-1).cause).toMatch(/^GET \/api\/bots, \d+ ms in SELECT held\(\) AS held$/);
-    expect(said.mock.calls[0]![0]).toMatch(/^\[loop-stall\] \d+ ms: GET \/api\/bots, /);
+    expect(said.mock.calls[0]![0]).toMatch(/^\[loop-stall\] \d+ ms \(cpu \d+, gc \d+, faults \d+\): GET \/api\/bots, /);
     block(2_500);
     await vi.waitFor(() => expect(said).toHaveBeenCalledTimes(2));
     await receiveColdOpen(post(open), dir, "local");

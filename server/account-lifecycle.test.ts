@@ -272,6 +272,18 @@ describe("account lifecycle", () => {
     expect(f.controller.signInResult(added.id, "pc:")).toEqual({ state: "duplicate", existingId: "claude" });
   });
 
+  it.each([true, false])("keeps a successful sign-in through a slow check only for the confirmed login (matches: %s)", async (matches) => {
+    const f = await fixture();
+    const account = await f.add();
+    Object.assign(f.registry.get(account.id)!, { matchesLogin: () => matches });
+    vi.spyOn(f.registry, "readSignInSnapshot").mockResolvedValueOnce({ state: "available", authChecked: true });
+    await f.controller.signIn(account.id, false, "pc:");
+    await f.controller.settled(account.id);
+    expect(f.controller.signInResult(account.id, "pc:")?.state).toBe(matches ? "complete" : "failed");
+    expect(f.registry.accountBlocked(account.id)).toBe(!matches);
+    expect(f.accounts.get(account.id)?.identity).toBe(account.identity);
+  });
+
   it("lets another engine sign in during an added account's verification", async () => {
     const f = await fixture();
     const account = await f.add();
@@ -848,6 +860,14 @@ describe("account lifecycle", () => {
     expect(f.registry.get(added.id)).toBeNull();
   });
 
+  it("keeps a login just confirmed by Add Account through its first slow refresh", async () => {
+    const f = await fixture();
+    const added = await f.add();
+    f.statuses.set(added.id, { state: "available", signInPending: true });
+    await f.registry.recheck(added.id);
+    expect(f.registry.accountAvailable(added.id, true)).toBe(true);
+  });
+
   it("replaces a stale rescan row after login changes its generation", async () => {
     const f = await fixture();
     const added = await f.add();
@@ -861,9 +881,10 @@ describe("account lifecycle", () => {
     });
   });
 
-  it("backs off unknown probes from one second to a sixty-second cap", async () => {
+  it.each([true, false])("backs off unknown probes to a sixty-second cap (confirmed this run: %s)", async (confirmed) => {
     const f = await fixture();
     const account = await f.add();
+    if (!confirmed) f.registry.checkAccount(account.id);
     f.invalidate.mockClear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     f.statuses.set(account.id, { state: "unavailable" });
@@ -876,7 +897,7 @@ describe("account lifecycle", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(retry).toHaveBeenCalledTimes(index + 1);
       expect(f.accounts.get(account.id)).toEqual(account);
-      expect(f.registry.accountBlocked(account.id)).toBe(true);
+      expect(f.registry.accountBlocked(account.id)).toBe(!confirmed);
     }
     expect(f.invalidate).not.toHaveBeenCalled();
   });

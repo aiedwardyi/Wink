@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { z } from "zod";
 
-import { leavesOut, leftUntranslated, mayBeInBoth, needsTranslation, onlyRepeats, readersHalf, saysNothingNew } from "../../shared/message-language.ts";
+import { leavesOut, leftUntranslated, mayBeInBoth, needsTranslation, onlyRepeats, readersHalf, saysNothingNew, translationNames } from "../../shared/message-language.ts";
 import type { BotAccounts } from "../bot-accounts.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { usageLimitFromError } from "../drivers/rate-limits.ts";
@@ -14,6 +14,7 @@ import type { Store } from "../store.ts";
 import { committedRoomText, roomEntry, roomPeople, roomTranslations } from "./db.ts";
 import { joinedEntries, joinedEntry, joinedRoom, joinedTranslations } from "./joined.ts";
 import { respellsName } from "./name-spelling.ts";
+import { teamBots } from "./team-bots.ts";
 import { protectTranslationNames, UnusableAnswer } from "./translation-names.ts";
 
 const ROUTE = /^\/api\/(joined\/)?rooms\/([\w-]{1,64})(?:\/entries\/([\w-]{1,64}))?\/translate$/;
@@ -215,7 +216,7 @@ function generateOnce(key: string, lang: string, generate: (signal: AbortSignal,
 type Lang = "en" | "ko";
 interface RoomLine { text: string; at: number; author: { kind: string; id: string; name: string } }
 interface RouteDeps {
-  store: Pick<Store, "groups"> & Partial<Pick<Store, "row">>; instances: readonly TextEngine[] | (() => readonly TextEngine[]); key?: string; hostName?: string;
+  store: Pick<Store, "groups"> & Partial<Pick<Store, "row" | "bot">>; instances: readonly TextEngine[] | (() => readonly TextEngine[]); key?: string; hostName?: string;
 }
 
 /** One hosted or joined room as this PC holds it. */
@@ -240,6 +241,9 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
       const room = joined ? joinedRoom(roomId) : null;
       const names = room ? [room.me.name, room.state?.host ?? "", ...(room.state?.people.map((person) => person.name) ?? [])]
         : [deps.hostName ?? "", ...roomPeople(roomId).map((person) => person.name)];
+      const group = !room && deps.store.groups.find((group) => group.hosted?.roomId === roomId);
+      const bots = group ? [...group.memberIds.flatMap((id) => deps.store.bot?.(id)?.name ?? []), ...teamBots(roomId).map((bot) => bot.name)]
+        : [...room?.state?.bots ?? [], ...room?.state?.teamBots ?? []].map((bot) => bot.name);
       return ids.flatMap((id) => {
         const line = entry(id);
         const own = room ? line?.author.kind === "person" && line.author.id === room.me.id || Boolean(room.me.host) && line?.author.kind === "host"
@@ -251,7 +255,8 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
         const both = line.author.kind === "bot" && mayBeInBoth(protectedNames.without(line.text));
         const checkedLang = both ? `${namedLang}:both-v3` : namedLang;
         const cacheLang = local(id) ? `${checkedLang}:text:${createHash("sha256").update(line.text).digest("hex")}` : checkedLang;
-        const untranslated = (text: string) => leftUntranslated(protectedNames.without(line.text), protectedNames.without(text), lang);
+        const words = translationNames(line.text, [...names, line.author.name, ...bots]);
+        const untranslated = (text: string) => leftUntranslated(words.without(), words.without(text), lang);
         const saved = () => {
           const row = store.saved(roomId, id, cacheLang);
           // Older versions saved an answer that was still the source; the next save replaces it.
@@ -271,7 +276,7 @@ function translatedRoom(deps: RouteDeps, roomId: string, joined: boolean) {
         };
         return [{
           id, line, lang, saved, names: protectedNames, key, same, both, usable,
-          foreign: () => needsTranslation(protectedNames.without(line.text), lang),
+          foreign: () => needsTranslation(words.without(), lang, protectedNames.without(line.text)),
           /** What Auto may show. A message that says it all in both languages is its own translation. */
           usableByAuto(answer: string, retried = false): string {
             const { mark, body } = splitMark(answer, line.text);

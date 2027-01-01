@@ -954,7 +954,7 @@ describe("native send path", () => {
     const sending = claim({
       currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, switched: false, resolvedBotSelection: runSelector(scope),
-      markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(), hostShutdownStarted: false,
+      markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(), workStarts: new Map(), hostShutdownStarted: false,
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, turnStartedByUser: () => true, OFFICIAL_CODEX_PROVIDER,
       // the send reads the task record before its line is saved
       taskPacketForWrite: (thread: string) => store.taskPacket(thread),

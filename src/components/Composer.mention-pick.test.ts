@@ -128,6 +128,8 @@ it.each([
   const ui = await mount(members, idle(members.map((m) => m.id)), where === "chat" ? member("me", "Willow", "steers", false) : undefined);
   await ui.send(typed);
   expect(ui.box.value).toBe(picked);
+  await act(async () => ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", repeat: true, bubbles: true, cancelable: true })));
+  expect(ui.box.value).toBe(picked);
 });
 
 it("distinguishes a typed archived name from an older client's broadcast", async () => {
@@ -197,7 +199,7 @@ describe("a name with more than 24 letters", () => {
     const members = [...Array.from({ length: 7 }, (_, i) => member(`more-${i}`, `${long} ${i}`, "steers", false)), member("first", long, "steers", false)];
     const ui = await mount(members, idle(members.map((m) => m.id)));
     await ui.type(`@${long}`);
-    expect([...ui.host.querySelectorAll('[role="option"]')]).toHaveLength(6);
+    expect(ui.host.querySelector('[role="option"][aria-selected="true"] .font-medium')?.textContent).toBe(long);
     await ui.send(`@${long}`);
     await ui.send(`@${long} hi`);
     expect(ui.sent()).toEqual([expect.objectContaining({ mentionIds: ["first"] })]);
@@ -225,6 +227,42 @@ it("keeps the chosen helper when a private chat asks another bot", async () => {
   await ui.send("@Sam Lee has the figures");
   const { text, mentionIds } = ui.posts.find((post) => post.path === `/api/bots/${codex.id}/messages`)!.body as { text: string; mentionIds?: string[] };
   expect(mentionedBots(text, peers, mentionIds).map((bot) => bot.id)).toEqual(["one"]);
+});
+
+it("lists every bot and person of a group after a bare @, and the arrows keep the marked one in view", async () => {
+  const members = ["Wink", "NBS", "RAG"].map((name) => member(name, name, "steers", false));
+  const teamBots = ["포키", "커맨더", "법률 · 강아지", "Rose", "법률 · 김채송화"].map((name) => ({ id: name, name, owner: "p-jj", color: "blue" }));
+  const ui = await mount(members, { ...idle(members.map((m) => m.id)), hosted: { roomId: "r1" }, room: { name: "Team", people: [{ id: "p-jj", name: "JJ" }], joins: [], teamBots } });
+  await ui.type("@");
+  const rows = () => [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+  for (const name of ["everyone", ...members.map((m) => m.name), ...teamBots.map((b) => b.name), "JJ"]) {
+    expect(rows().filter((row) => row.textContent?.includes(name)), name).not.toEqual([]);
+  }
+  expect(rows()).toHaveLength(10);
+  const seen: Element[] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { seen.push(this); });
+  await act(async () => ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })));
+  expect(seen.at(-1)).toBe(rows().at(-1));
+});
+
+it.each([["down", 0, 200, "Koda"], ["up", 9, 0, "Mira"]])("Enter takes the row marked in view after the list was moved %s by hand", async (_way, arrows, top, marked) => {
+  const names = ["Atlas", "Juno", "Mira", "Rowan", "Koda", "Aspen", "Zest", "Hazel", "Yarrow", "Jasper"];
+  const ui = await mount(names.map((name) => member(name, name, "steers", false)), idle(names));
+  const row = (el: HTMLElement) => [...el.parentElement!.children].indexOf(el);
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) { return this.role === "option" ? row(this) * 40 : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.role === "option" ? 40 : 160; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(160);
+  const seen = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  await ui.type("@");
+  for (let i = 0; i < arrows; i += 1) await act(async () => ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })));
+  const list = ui.host.querySelector<HTMLElement>('[role="listbox"]')!;
+  seen.mockClear();
+  list.scrollTop = top;
+  await act(async () => list.dispatchEvent(new Event("scroll")));
+  expect(ui.host.querySelector('[role="option"][aria-selected="true"] .font-medium')?.textContent).toBe(marked);
+  expect(seen).not.toHaveBeenCalled();
+  await act(async () => ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true })));
+  expect(ui.box.value).toBe(`@${marked} `);
 });
 
 describe("two bots with one name", () => {

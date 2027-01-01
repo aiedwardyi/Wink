@@ -139,7 +139,8 @@ export async function verifiedRemoval(git, operation, norm, absent) {
 
 const PRIVATE = /^(?:\.git|\.env(?:\..*)?|\.npmrc|\.pypirc|\.ssh|\.aws|(?:credentials|secrets?)\.json|.*\.(?:db|sqlite3?|db3|mdb)(?:-(?:wal|shm|journal))?)$/i;
 // Packages ship files with these names too; one that came in later is somebody's.
-const SHIPPED = /^(?:credentials.*|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:pem|key|pfx|p12|kdbx|sql|local)(?:\..*)?)$/i;
+const PACKAGE_KEY = /^(?:id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:pem|key|crt|cer|pfx|p12)(?:\..*)?)$/i;
+const SHIPPED = /^(?:credentials.*|secrets?(?:\..*)?|.*\.(?:kdbx|sql|local)(?:\..*)?)$/i;
 // Compilers and bundlers write these from source.
 const COMPILED = /\.(?:[cm]?js|css|map|wasm|pyc|tsbuildinfo|d\.ts)$/i;
 // What package managers, bundlers and test runs write beside those, each under its own name: any other name may be somebody's.
@@ -198,19 +199,25 @@ export function ignoredFile(git, target, index, absent, canonical) {
   };
   const installed = async (file, parts) => {
     const at = parts.lastIndexOf("node_modules");
-    if (at < 0) return NaN;
+    if (at < 0) return {};
     const depth = at + (parts[at + 1]?.startsWith("@") ? 3 : 2);
-    if (parts.length <= depth || parts[at + 1].startsWith(".")) return NaN;
+    if (parts.length <= depth || parts[at + 1].startsWith(".")) return {};
     const root = path.join(file, ...parts.slice(depth).map(() => ".."));
     const manifest = path.join(root, "package.json");
     if (!packages.has(root)) packages.set(root, await absent(manifest) ? NaN : (await fsp.lstat(manifest)).birthtimeMs);
-    return packages.get(root);
+    return { came: packages.get(root), beside: parts.length === depth + 1 };
   };
   const onlyCopy = async (file, relative, stat) => {
     const name = path.basename(relative);
     const parts = relative.split(path.sep);
-    const came = await installed(file, parts);
-    if (PRIVATE.test(name) || SHIPPED.test(name) && !(stat.birthtimeMs - came < 600_000)) return true;
+    const { came, beside } = await installed(file, parts);
+    if (PRIVATE.test(name)) return true;
+    if (PACKAGE_KEY.test(name)) {
+      if (!(came >= 0)) return true;
+      // A fresh write beside the manifest has no older archive timestamp to identify it as a copy.
+      const unpacked = stat.birthtimeMs - came < 30_000 && (!beside || stat.mtimeMs < stat.birthtimeMs);
+      if (!(stat.nlink > 1 || unpacked)) return true;
+    } else if (SHIPPED.test(name) && !(stat.birthtimeMs - came < 600_000)) return true;
     if (stat.isDirectory() || stat.isSymbolicLink()) return false;
     if (!stat.isFile()) return true;
     if (came >= 0 || COMPILED.test(name) || WRITTEN.test(parts.join("/")) || await built(file, name)) return false;

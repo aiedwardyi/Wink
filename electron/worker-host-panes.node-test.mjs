@@ -41,6 +41,7 @@ async function fixture(t, { client: clientOptions = {}, ...options } = {}) {
   const connected = await client.prewarm();
   const hostPid = client.state().host?.pid ?? null;
   const owner = { id: 7, mainFrame: {}, isDestroyed: () => false, send(channel, value) {
+    if (channel === "terminal:opened") host.watch({ sender: owner }, value.id);
     if (channel === "terminal:data") seen.text += value.data;
     if (channel === "terminal:exit") seen.exits.push(value);
   } };

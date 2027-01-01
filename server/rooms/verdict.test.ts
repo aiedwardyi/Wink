@@ -187,6 +187,10 @@ it.each([
   ["Which bookstore is better?", "Ok.\n\nLet me look.", undefined],
   ["Is 17 prime?", "No\n\nI think not.", "No"],
   ["Train or bus?", "Yes, on it.\n\nOne moment.", undefined],
+  ["Salad, Fries, or None. If unsure, abstain. Abstentions do not count.", "**Abstain**\n\nNo preference.", undefined],
+  ["No clear pick does not count. Salad, Fries or None?", "**No clear pick**\n\nNo preference.", undefined],
+  ["뚜렷한 선택 없음 표는 무효입니다. 샐러드, 감자튀김, 없음 중 어느 쪽?", "**뚜렷한 선택 없음**\n\n둘 다 좋아요.", undefined],
+  ["기권은 무효입니다. 샐러드, 감자튀김, 없음 중 어느 쪽?", "기권", undefined],
   ["Train or bus?", "**No clear pick**\n\nBoth are fine.", undefined],
   ["기차, 버스?", "**뚜렷한 선택 없음**\n\n둘 다 좋아요.", undefined],
   ["기차, 버스?", "**뚜렷한 선택이 없음**\n\n둘 다 좋아요.", undefined],
@@ -198,6 +202,20 @@ it.each([
   ["찬성, 반대, 기권?", "기권\n\n둘 다 좋아요.", "기권"],
   ["Train, bus or abstain?", "**Abstain**\n\nBoth are fine.", "Abstain"],
   ["Train or bus?", "**Abstain**\n\nBoth are fine.", undefined],
+  ["Pick one: train, bus, or 'abstain'.", "**Abstain**\n\nBoth are fine.", "Abstain"],
+  ["Pick one: abstain, train or bus.", "**Abstain**\n\nBoth are fine.", "Abstain"],
+  ["@alice @bob abstain, train, or bus?", "**Abstain**\n\nBoth are fine.", "Abstain"],
+  ["점심으로 뭐가 좋을까 (김밥, 라면, 없음)?", "**없음**\n\n둘 다 별로예요.", "없음"],
+  ["점심으로 뭐가 좋을까 (없음, 김밥, 라면)?", "**없음**\n\n둘 다 별로예요.", "없음"],
+  ["Lunch (pizza, salad, or abstain)?", "**Abstain**\n\nBoth are fine.", "Abstain"],
+  ["Train or bus (abstain if unsure)?", "**Abstain**\n\nBoth are fine.", undefined],
+  ["Train or bus? Do not pick both (abstain).", "**Abstain**\n\nBoth are fine.", undefined],
+  ["기차나 버스나 기권 중에서 골라줘.", "**기권**\n\n둘 다 좋아요.", "기권"],
+  ["기권이나 기차 중에 골라줘.", "**기권**\n\n둘 다 좋아요.", "기권"],
+  ["@철수 @영희 기권, 기차, 버스 중 뭐가 나을까?", "**기권**\n\n둘 다 좋아요.", "기권"],
+  ["Train or bus? If nothing fits: abstain.", "**Abstain**\n\nBoth are fine.", undefined],
+  ["Train or bus? Please do not choose: abstain.", "**Abstain**\n\nBoth are fine.", undefined],
+  ["기차, 버스? 모르면: 기권.", "**기권**\n\n둘 다 좋아요.", undefined],
   ["Which key?", "**sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789**\n\nIt works.", undefined],
 ])("reads %s %s as %s", (question, reply, decision) => {
   expect(readVote([reply], question).decision).toBe(decision);
@@ -213,6 +231,42 @@ it("counts an explicit Korean option even when the option is no topping", () => 
   const verdict = readVerdict("VERDICT: 없음\nAGREE: 1, 2", question, answers);
   const view = councilView("q", { seats, verdict }, rows);
   expect([view.decided, view.sides[0]?.decision, view.percent]).toEqual([true, "없음", 67]);
+});
+
+it.each([
+  ["점심 뭐 먹을까 (김밥, 라면, 없음)?", "없음"],
+  ["점심 뭐 먹을까 (없음, 김밥, 라면)?", "없음"],
+  ["점심 뭐 먹을까 (냉면, 라면, 없음)?", "없음"],
+  ["냉면, 라면, 없음?", "없음"],
+  ["언제 만날까 (1) 아침 (2) 기권?", "기권"],
+  ["기차? 버스? 기권?", "기권"],
+  ["Train or bus (or abstain)?", "Abstain"],
+  ["When do we meet (morning, evening, abstain)?", "Abstain"],
+  ["1. Train\n2. Bus\n3. Abstain", "Abstain"],
+  ["Which one?\nTrain\nBus\nAbstain", "Abstain"],
+])("counts %j for %s, which it offers", (question, pick) => {
+  expect(readVote(["**" + pick + "**\n\nNo preference."], question).decision).toBe(pick);
+});
+
+it.each([
+  ["Train or bus (if unsure, abstain)?", "Abstain"],
+  ["Train or bus (abstain if unsure)?", "Abstain"],
+  ["Train or bus (abstain, if unsure)?", "Abstain"],
+  ["Train or bus (unsure? abstain)?", "Abstain"],
+  ["Train or bus (unsure - abstain)?", "Abstain"],
+  ["Train or bus (abstain)?", "Abstain"],
+  ["Train or bus? Unsure? Abstain.", "Abstain"],
+  ["Train, bus, or, if unsure, abstain?", "Abstain"],
+  ["If nothing fits (rare), abstain. Train or bus?", "Abstain"],
+  ["Train or bus, or abstain (if unsure)?", "Abstain"],
+  ["기차, 버스 (모르면 기권)?", "기권"],
+  ["기차, 버스 (잘 모르겠으면, 기권)?", "기권"],
+  ["기차, 버스 (기권, 모르겠으면)?", "기권"],
+  ["기차, 버스? 잘 모르겠으면, 기권.", "기권"],
+  ["기차, 버스, 고르기 어려우면, 기권?", "기권"],
+  ["기차, 버스 (맞는 게 없으면, 없음)?", "없음"],
+])("leaves out the %j vote for %s, which is only for the unsure", (question, pick) => {
+  expect(readVote(["**" + pick + "**\n\nNo preference."], question)).toEqual({});
 });
 
 it.each(["없음", "**없음**", "치즈", "**치즈**"])("counts the offered name %s alone, including on a recount", (label) => {

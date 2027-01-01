@@ -17,13 +17,13 @@ const pictures = process.env.PHONE_ORDER_PICTURES;
 const LONG = '<p style="margin-top:1500px">The end</p>';
 const WORDS = {
   en: {
-    line: "Come along on my phone.", landed: "I'm on your PC now. May I look at the file names?", yes: "Look at the names", look: "Look at your phone.", send: "Send message", menu: "Menu", six: "Say one. I'll do it.",
+    line: "Use Wink on my phone.", landed: "I'm on your PC now. May I look at the file names?", yes: "Look at the names", look: "Look at your phone.", send: "Send message", menu: "Menu", six: "Say one. I'll do it.",
     which: "Which one should I make for you?", ideas: ["Pitch page: your coffee", "Pour timer", "Menu colors"], details: ["You roast beans for cafes", "Time each pour", "A palette for the menu"],
     asks: "What does your business do?\nIts name and one or two sentences are enough.", says: "Moru Coffee. We roast beans in Busan for small cafes.",
     photo: "Add a photo", change: "Make the cups smaller.",
   },
   ko: {
-    line: "폰에서도 같이 해요.", landed: "저 지금 PC에 있어요. 파일 이름만 봐도 될까요?", yes: "이름만 보세요", look: "이제 폰을 봐 주세요.", send: "메시지 보내기", menu: "메뉴", six: "말만 하세요. 제가 할게요.",
+    line: "폰에서도 Wink 쓸래요.", landed: "저 지금 PC에 있어요. 파일 이름만 봐도 될까요?", yes: "이름만 보세요", look: "이제 폰을 봐 주세요.", send: "메시지 보내기", menu: "메뉴", six: "말만 하세요. 제가 할게요.",
     which: "어떤 걸 만들어 드릴까요?", ideas: ["제안서: 원두 납품", "드립 타이머", "메뉴판 색"], details: ["카페에 원두를 볶아 보내시네요", "붓는 시간을 재요", "메뉴판에 쓸 색이에요"],
     asks: "어떤 일을 하세요?\n이름과 한두 문장이면 충분해요.", says: "모루커피예요. 부산에서 작은 카페에 보낼 원두를 볶아요.",
     photo: "사진 추가", change: "컵을 더 작게 해 주세요.",
@@ -31,7 +31,7 @@ const WORDS = {
 };
 
 describe.skipIf(!playwright)("from the scan to the page on both screens", () => {
-  const app = firstApp();
+  const app = firstApp({ TEST_RELAY_HOST: "abcdefghijklmnop.wink.test" });
   let vite: ViteDevServer;
   let browser: any;
   let url: string;
@@ -47,7 +47,13 @@ describe.skipIf(!playwright)("from the scan to the page on both screens", () => 
         proxy: { "/api": {
           target: app.origin(), followRedirects: false,
           configure(proxy) {
-            proxy.on("proxyReq", req => req.setHeader("authorization", "Bearer " + token));
+            proxy.on("proxyReq", req => {
+              req.setHeader("authorization", "Bearer " + token);
+              for (const name of ["host", "origin"]) {
+                const from = req.getHeader(name);
+                if (from) req.setHeader(name, String(from).replace("phone.localhost", "127.0.0.1"));
+              }
+            });
           },
         } },
       },
@@ -64,9 +70,9 @@ describe.skipIf(!playwright)("from the scan to the page on both screens", () => 
     await vite?.close();
   });
 
-  type Look = { locale: "en" | "ko"; dark?: boolean; size?: { width: number; height: number } };
+  type Look = { locale: "en" | "ko"; dark?: boolean; size?: { width: number; height: number }; host?: string };
 
-  async function windows(bot: string, { locale, dark = false, size = { width: 390, height: 844 } }: Look) {
+  async function windows(bot: string, { locale, dark = false, size = { width: 390, height: 844 }, host = "127.0.0.1" }: Look) {
     const open = async (phone: boolean) => {
       const context = await browser.newContext({
         colorScheme: dark ? "dark" : "light",
@@ -78,8 +84,9 @@ describe.skipIf(!playwright)("from the scan to the page on both screens", () => 
       await page.addInitScript(({ bot, phone, locale }: { bot: string; phone: boolean; locale: string }) => {
         localStorage.setItem("omb-onboarding-done", "true");
         localStorage.setItem("omb-locale", locale);
+        Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } });
         if (!phone) {
-          localStorage.setItem("omb-selected", bot);
+          sessionStorage.setItem("omb-window-chat", bot);
           (globalThis as any).ogb = { platform: "win32" };
         }
       }, { bot, phone, locale });
@@ -88,19 +95,25 @@ describe.skipIf(!playwright)("from the scan to the page on both screens", () => 
     const [pc, phone] = [await open(false), await open(true)];
     // Pairing needs a public address: only its own answers are played, the pages are the real ones.
     let code: string | undefined;
+    let opening = 0;
     let paired: object | null = null;
     await pc.route("**/api/phone-relay/status", (route: any) => route.fulfill({ json: { available: true, configured: true, base: "wink.test", enabled: true, state: "connected", host: "pc.wink.test", relayRttMs: 12, certNotAfter: null, lastError: null, nextRetryAt: null, problem: null } }));
     await pc.route("**/api/phone/devices", (route: any) => route.fulfill({ json: { phones: paired ? [{ id: "p", name: "iPhone" }] : [], paired } }));
     await pc.route("**/api/phone/pairing", (route: any) => {
-      if (route.request().method() === "POST") code = route.request().postDataJSON()?.bot;
-      return route.fulfill({ json: { id: "code", url: "https://pc.wink.test/pair#k=1", code: "123451", expiresAt: Date.now() + 120_000, remainingMs: 120_000 } });
+      if (route.request().method() === "POST") {
+        code = route.request().postDataJSON()?.bot;
+        opening++;
+      }
+      return route.fulfill({ json: { id: String(opening), url: "https://pc.wink.test/pair#k=1", code: "123451", expiresAt: Date.now() + 120_000, remainingMs: 120_000 } });
     });
     await pc.goto(url, { waitUntil: "domcontentloaded" });
-    const scan = async () => {
+    const scan = async (before?: () => Promise<void>) => {
+      code = undefined;
       await pc.getByRole("button", { name: WORDS[locale].line }).click();
       await vi.waitFor(() => expect(code).toBe(bot), { timeout: 10_000 });
-      paired = { id: "code", phone: { id: "p", name: "iPhone" } };
-      await phone.goto(url + "/?" + new URLSearchParams({ bot, thread: bot }), { waitUntil: "domcontentloaded" });
+      await before?.();
+      paired = { id: String(opening), phone: { id: "p", name: "iPhone" } };
+      await phone.goto(url.replace("127.0.0.1", host) + "/?" + new URLSearchParams({ bot, thread: bot }), { waitUntil: "domcontentloaded" });
     };
     const close = () => Promise.all([pc.context().close(), phone.context().close()]);
     return { pc, phone, scan, close };
@@ -113,6 +126,285 @@ describe.skipIf(!playwright)("from the scan to the page on both screens", () => 
     return turn.text;
   };
   const preview = (page: any) => page.frameLocator(".show-stage[data-ready] iframe:visible");
+
+  const friendRooms = async (bot: string) => (await app.api("bots?messages=20")).groups.filter((group: any) => group.friend?.lead === bot);
+  const greeted = async (page: any) => {
+    const room = page.locator("[data-room-transcript]");
+    await room.getByRole("button", { name: /Copy the link|링크 복사/ }).waitFor({ timeout: 10_000 });
+    expect(await room.getByRole("button", { name: /Add a bot|봇 추가/ }).count()).toBe(1);
+  };
+  // A phone's first tap shows the line, the second starts it. Twice on one spot is a double tap, which clicks once.
+  const press = async (page: any, line: string) => {
+    const row = page.locator('[data-start-line="' + line + '"]');
+    await row.tap({ position: { x: 12, y: 12 } });
+    await row.locator(".start-go").tap();
+  };
+  const look = async (name: string, page: any) => {
+    if (!process.env.JOIN_PICTURES) return;
+    mkdirSync(process.env.JOIN_PICTURES, { recursive: true });
+    await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
+    await page.screenshot({ path: join(process.env.JOIN_PICTURES, name + ".png"), scale: "css" });
+  };
+
+  it("keeps the phone's question while the PC opens the friend's group and comes back", async () => {
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, { locale: "en" });
+    try {
+      await scan();
+      const question = phone.getByText(WORDS.en.landed);
+      await question.waitFor();
+      await pc.getByText(WORDS.en.look).waitFor();
+      await look("pc-phone-line", pc);
+      await look("phone-question", phone);
+      await pc.locator("[data-start-bar] button").click();
+      await pc.locator('[data-start-line="friend"]').click();
+      await greeted(pc);
+      await look("pc-friend", pc);
+      expect(await question.isVisible()).toBe(true);
+      await pc.locator("[data-start-bar] button").click();
+      await pc.getByText(WORDS.en.six).waitFor();
+      await look("pc-back", pc);
+      await phone.getByRole("button", { name: WORDS.en.yes }).tap();
+      expect(await asks(chat, WORDS.en.which, WORDS.en.ideas.map((label, i) => ({ label, detail: WORDS.en.details[i]! })))).toContain("winter-menu.pdf");
+      await phone.locator("[data-start-step] .start-tiles button").nth(2).waitFor();
+      await pc.getByText("Make me something.", { exact: true }).first().waitFor({ state: "attached" });
+      expect(await pc.locator("[data-pending-question], [data-start-step] .start-tiles").count()).toBe(0);
+      await pc.locator('[data-start-line="friend"]').click();
+      await greeted(pc);
+      const rooms = await friendRooms(chat.id);
+      expect(rooms.map((room: any) => room.messages.length)).toEqual([1]);
+      expect(await phone.locator("[data-start-step] .start-tiles button").count()).toBe(3);
+    } finally { await close(); }
+  }, 90_000);
+
+  it("asks on the phone when its code is scanned while the friend's group is being made", async () => {
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, { locale: "en" });
+    let make!: () => void;
+    const made = new Promise<void>(done => { make = done; });
+    try {
+      await pc.locator('[data-start-line="build"]').click();
+      await chat.offer();
+      await pc.locator("[data-start-bar] button").click();
+      await scan(async () => {
+        await pc.locator("[data-pairing-code]").waitFor();
+        await pc.route("**/api/groups", async (route: any) => { await made; await route.continue(); });
+        await pc.locator("[data-start-bar] button").click();
+        const asked = pc.waitForRequest((req: any) => req.url().endsWith("/api/groups") && req.method() === "POST");
+        await pc.locator('[data-start-line="friend"]').click();
+        await asked;
+      });
+      const question = phone.getByText(WORDS.en.landed);
+      await question.waitFor();
+      make();
+      await greeted(pc);
+      expect(await question.isVisible()).toBe(true);
+      expect((await friendRooms(chat.id)).map((room: any) => room.messages.length)).toEqual([1]);
+      await phone.getByRole("button", { name: WORDS.en.yes }).tap();
+      const yes = await chat.start();
+      expect(yes.text).toContain("winter-menu.pdf");
+      await yes.end();
+      expect(await pc.locator("[data-room-transcript]").isVisible()).toBe(true);
+    } finally { make(); await close(); }
+  }, 90_000);
+
+  it("opens the friend's group from the phone's Menu and asks nothing twice on the way back", async () => {
+    const words = WORDS.ko;
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, { locale: "ko", host: "phone.localhost" });
+    try {
+      await pc.locator('[data-start-line="build"]').click();
+      await chat.offer();
+      await pc.locator("[data-start-bar] button").click();
+      await scan();
+      await phone.getByText(words.landed).waitFor();
+      await phone.locator("[data-start-step]").getByText(words.menu, { exact: true }).tap();
+      await press(phone, "friend");
+      await greeted(phone);
+      await look("phone-friend", phone);
+      expect(await pc.getByText(words.look).isVisible()).toBe(true);
+      await phone.locator("[data-start-bar] button").tap();
+      await phone.getByText(words.six).waitFor();
+      expect(await phone.getByText(words.landed).count()).toBe(0);
+      await press(phone, "build");
+      await asks(chat, words.which, words.ideas.map((label, i) => ({ label, detail: words.details[i]! })));
+      for (const page of [pc, phone]) await page.locator("[data-start-step] .start-tiles button").nth(2).waitFor();
+      expect((await friendRooms(chat.id)).map((room: any) => room.messages.length)).toEqual([1]);
+    } finally { await close(); }
+  }, 90_000);
+
+  it("folds, opens and pulls a start question on the phone and takes the PC's answer", async () => {
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, { locale: "en" });
+    const cdp = await phone.context().newCDPSession(phone);
+    const card = phone.locator("[data-pending-question]:not([data-question-row])");
+    const row = phone.locator("[data-question-row]");
+    const still = () => phone.evaluate(async () => {
+      for (let last = "", same = 0; same < 3;) {
+        await new Promise(requestAnimationFrame);
+        const now = [...document.querySelectorAll("[data-dock-card], [data-pending-question]")].map(el => { const { top, height } = el.getBoundingClientRect(); return [top, height]; }).join();
+        same = now === last ? same + 1 : 0;
+        last = now;
+      }
+    });
+    const pull = async (by: number) => {
+      const box = await card.boundingBox();
+      const [x, y] = [box.x + 40, box.y + 16];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let step = 1; step <= 8; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + by * step / 8 }] });
+        await phone.evaluate(() => new Promise(requestAnimationFrame));
+      }
+      const followed = Math.round((await card.boundingBox()).y - box.y);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await still();
+      return followed;
+    };
+    const five = ["Pitch page", "Pour timer", "Menu colors", "Bean journal", "Cafe portions"].map(label => ({ label, detail: "For your cafe" }));
+    try {
+      await pc.locator('[data-start-line="build"]').click();
+      await chat.offer();
+      await pc.locator("[data-start-bar] button").click();
+      await scan();
+      await phone.getByRole("button", { name: WORDS.en.yes }).tap();
+      await asks(chat, WORDS.en.which, five);
+      await pc.locator("[data-pending-question]").getByText("Pour timer", { exact: true }).waitFor();
+      await card.waitFor();
+      await still();
+      await look("phone-card-open", phone);
+      await card.getByRole("button", { name: "Fold question" }).tap();
+      await row.waitFor();
+      await still();
+      await look("phone-card-folded", phone);
+      await row.getByRole("button", { name: /^Expand question: / }).tap();
+      await card.waitFor();
+      await still();
+      await pull(-300);
+      await look("phone-card-pulled", phone);
+      expect(await pull(-80)).toBe(-80);
+      await pull(160);
+      await row.waitFor();
+      await row.getByRole("button", { name: /^Expand question: / }).tap();
+      await card.waitFor();
+      await pc.locator("[data-pending-question]").getByText("Pour timer", { exact: true }).click();
+      const long = Array.from({ length: 30 }, (_, line) => "Line " + (line + 1) + " of what the timer needs to know.").join("\n");
+      expect(await asks(chat, long, five)).toContain("Pour timer");
+      await card.getByText("Line 1 of").waitFor();
+      await still();
+      await pull(-300);
+      await phone.locator("[data-pending-question][data-tall]").waitFor();
+      await look("phone-card-top", phone);
+      await pull(320);
+      await row.waitFor();
+      await look("phone-card-down", phone);
+      await row.getByRole("button", { name: /^Expand question: / }).tap();
+      await card.waitFor();
+      expect(await phone.locator("[data-tall]").count()).toBe(0);
+      await pc.locator("[data-pending-question]").getByText("Bean journal", { exact: true }).click();
+      const pick = await chat.start();
+      expect(pick.text).toContain("Bean journal");
+      await pick.end();
+      await vi.waitFor(async () => expect(await phone.locator("[data-pending-question]").count()).toBe(0));
+      expect(await pc.locator("[data-pending-question]").count()).toBe(0);
+    } finally { await close(); }
+  }, 90_000);
+
+  it("keeps the PC's ideas and the phone's unanswered question through the pick", async () => {
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, { locale: "en" });
+    try {
+      await scan();
+      const question = phone.getByText(WORDS.en.landed);
+      await question.waitFor();
+      await pc.getByText(WORDS.en.look).waitFor();
+      await pc.locator("[data-start-bar] button").click();
+      await pc.locator('[data-start-line="build"]').click();
+      await chat.offer();
+      await phone.getByText("Make me something.", { exact: true }).first().waitFor();
+      expect(await question.isVisible()).toBe(true);
+      await pc.locator("[data-start-step]").getByText("Cafe portions", { exact: true }).click();
+      const build = await chat.build();
+      await build.write(16);
+      await build.review();
+      await build.finish();
+      await preview(pc).getByText("16 g per cup").waitFor();
+      await phone.getByRole("button", { name: WORDS.en.yes }).tap();
+      const yes = await chat.start();
+      expect(yes.text).toContain("winter-menu.pdf");
+      await yes.end();
+    } finally { await close(); }
+  }, 90_000);
+
+  it.each([{ locale: "en", dark: false }, { locale: "ko", dark: true }] as const)("keeps late ideas off the code and opens the new pick on both screens ($locale)", async (look) => {
+    const words = WORDS[look.locale];
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, look);
+    const shoot = async (name: string) => {
+      if (!process.env.SCAN_PICTURES) return;
+      for (const [screen, page] of [["pc", pc], ["phone", phone]] as const) {
+        await page.evaluate(() => Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
+        await page.screenshot({ path: join(process.env.SCAN_PICTURES, `${look.locale}-${name}-${screen}.png`), scale: "css" });
+      }
+    };
+    try {
+      await pc.locator('[data-start-line="build"]').click();
+      const first = await chat.start();
+      await pc.locator("[data-start-bar] button").click();
+      await scan(async () => {
+        await pc.locator("[data-pairing-code]").waitFor();
+        await app.api("internal/ask-user", { fromBotId: chat.id, fromThreadId: chat.threadId, question: words.which, choices: ["Cafe portions", "Bean journal", "Menu board"] });
+        await first.end();
+        await pc.getByText(words.which, { exact: true }).first().waitFor();
+        expect(await pc.locator("[data-start-step] h3").innerText()).toBe(look.locale === "en" ? "Scan with your phone." : "폰 카메라로 찍어 주세요.");
+        await pc.locator('[data-ask-user-record="dismissed"]').waitFor();
+        expect(await pc.locator("[data-pending-question], [data-start-step] .start-tiles").count()).toBe(0);
+        await phone.goto(url + "/?" + new URLSearchParams({ bot: chat.id, thread: chat.threadId }), { waitUntil: "domcontentloaded" });
+        await phone.locator('[data-ask-user-record="dismissed"]').waitFor();
+        expect(await phone.getByText(words.landed).count()).toBe(0);
+        await shoot("code");
+      });
+      await phone.getByText(words.landed).waitFor();
+      await pc.getByText(words.look).waitFor();
+      await shoot("scan");
+      await phone.getByRole("button", { name: words.yes }).tap();
+      expect(await asks(chat, words.which, words.ideas.map((label, i) => ({ label, detail: words.details[i]! })))).toContain("winter-menu.pdf");
+      for (const page of [pc, phone]) await page.locator("[data-start-step] .start-tiles button").nth(2).waitFor();
+      await phone.getByText(words.ideas[1]!, { exact: true }).first().tap();
+      const build = await chat.build();
+      await build.write(16);
+      await build.review();
+      await build.finish();
+      for (const page of [pc, phone]) await preview(page).getByText("16 g per cup").waitFor({ timeout: 10_000 });
+      await pc.locator("[data-start-bar] button").click();
+      await scan();
+      await phone.getByText(words.landed).waitFor({ timeout: 15_000 });
+      await pc.getByText(words.look).waitFor({ timeout: 10_000 });
+      await phone.locator("[data-start-step]").getByText(words.menu, { exact: true }).tap();
+      await phone.getByText(words.six).waitFor();
+      expect(await phone.getByText(words.landed).count()).toBe(0);
+    } finally { await close(); }
+  }, 90_000);
+
+  it("orders on the phone while the earlier Make is still running", async () => {
+    const chat = await app.chat(engines[0]);
+    const { pc, phone, scan, close } = await windows(chat.id, { locale: "en", dark: true });
+    try {
+      await pc.locator('[data-start-line="build"]').click();
+      const first = await chat.start();
+      await pc.locator("[data-start-bar] button").click();
+      await scan();
+      const posted = phone.waitForResponse((res: any) => res.url().endsWith("/messages") && res.request().method() === "POST");
+      await phone.getByRole("button", { name: WORDS.en.yes }).tap();
+      expect((await posted).ok()).toBe(true);
+      await app.api("internal/ask-user", { fromBotId: chat.id, fromThreadId: chat.threadId, question: "Earlier ideas?", choices: ["Cafe portions", "Bean journal", "Menu board"] });
+      await first.emit({ type: "turn.completed", ok: true });
+      expect(await asks(chat, WORDS.en.which, WORDS.en.ideas.map((label, i) => ({ label, detail: WORDS.en.details[i]! })))).toContain("winter-menu.pdf");
+      for (const page of [pc, phone]) {
+        await page.locator("[data-start-step]").getByText("Pour timer", { exact: true }).waitFor({ timeout: 10_000 });
+        await page.locator("[data-pending-question]").waitFor({ state: "detached" });
+      }
+    } finally { await close(); }
+  }, 90_000);
 
   it.each([
     { locale: "en", dark: false }, { locale: "en", dark: true },

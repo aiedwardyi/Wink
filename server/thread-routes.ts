@@ -151,6 +151,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       else pullSyncedThread(threadId);
       // the rail asks as the phone scrolls up; a whole-chat read here held every other request, the older page too
       if (!store.loaded(threadId)) await coldLoad(store, threadId);
+      await store.checkPath(threadId);
       const path = store.activePath(threadId);
       const index = await turnIndexInPieces(path);
       if (store.botByThread(threadId)?.id !== bot.id) return json(res, 404, { error: "no such conversation" });

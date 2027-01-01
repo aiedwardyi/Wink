@@ -9,7 +9,7 @@ import { listedGroups, listedSearchHits } from "@/lib/sidebar-order";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
-import { focusComposer } from "@/lib/focus-composer";
+import { useReturnFocus } from "@/lib/return-focus";
 import { useI18n } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
 import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
@@ -52,6 +52,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const [cursor, setCursor] = useState(TOP);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -65,11 +66,10 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   }, []);
 
   useEffect(() => { onOpenChange?.(open); }, [onOpenChange, open]);
+  useReturnFocus(panelRef, open);
   useEffect(() => {
     if (!open) return;
     trackScreen("palette");
-    const previous = document.activeElement;
-    const panel = inputRef.current?.closest('[role="dialog"]');
     setQuery("");
     setCursor(TOP);
     inputRef.current?.focus();
@@ -79,9 +79,6 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     return () => {
       off();
       window.removeEventListener("orbit:close-palette", close);
-      if (document.activeElement !== document.body && !panel?.contains(document.activeElement)) return;
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-      else if (previous?.matches("[data-orbit-composer], [data-team-room] textarea")) focusComposer();
     };
   }, [open, subscribe]);
 
@@ -209,10 +206,15 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       data-closing={presence.closing || undefined}
       inert={presence.closing}
       className="animate-fade-in fixed inset-0 z-50 flex items-start justify-center bg-black/55 p-6 pt-[14vh] backdrop-blur-[2px]"
-      onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        setOpen(false);
+      }}
       onKeyDown={onKeyDown}
     >
       <div
+        ref={panelRef}
         role={presence.closing ? undefined : "dialog"}
         aria-modal={!presence.closing || undefined}
         aria-label={t("palette.aria")}

@@ -1,14 +1,34 @@
 // Which language a group message is in: the Translate button and the server's check of an answer share one rule.
+import { EVERYONE_MENTION } from "./room-routing.ts";
+
 type MessageLanguage = "en" | "ko";
+
+const everyone = new RegExp(`(?<![\\p{L}\\p{N}_])@${EVERYONE_MENTION.name}(?!\\w)`, "gu");
 
 const lettersIn = (text: string) => text.match(/\p{L}/gu) ?? [];
 /** The words and numbers alone: 1.2 is not 12 and -5 is not 5, but 1,000 is 1000. */
 const lettersAndNumbers = (text: string) =>
   text.replace(/(?<=\d),(?=\d{3}(?!\d))/g, "").match(/(?<![\p{L}\p{N}])[-\u2212](?=\d)|\d+(?:[.:]\d+)*|[\p{L}\p{N}]/gu)?.join("").replaceAll("\u2212", "-") ?? "";
 
-export function alreadyInLanguage(text: string, lang: MessageLanguage): boolean {
+export function translationNames(source: string | null, names: readonly string[] = []) {
+  const known = new Set(names.filter((name) => name.trim() && (source === null || source.includes(name))));
+  const candidates = [...known].sort((a, b) => b.length - a.length);
+  const pattern = candidates.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const match = pattern ? new RegExp(`@(?:${pattern})[님씨]?(?!\\w)|(?<![\\p{L}\\p{N}_])(?:${pattern})[님씨]?(?![\\p{L}\\p{N}_])|${everyone.source}`, "gu") : everyone;
+  const without = (text = source ?? "", author?: string): string => {
+    if (author && !known.has(author) && text.includes(author)) return translationNames(text, [...known, author]).without();
+    return text.replace(match, "");
+  };
+  return { without };
+}
+
+export function alreadyInLanguage(text: string, lang: MessageLanguage, original?: string): boolean {
   const letters = lettersIn(text);
   const hangul = letters.filter((letter) => /\p{Script=Hangul}/u.test(letter)).length;
+  if (lang === "ko" && original && original !== text) {
+    if (hangul && alreadyInLanguage(original, lang)) return true;
+    if (!hangul && !/\p{L}/u.test(translatable(text, lang))) return true;
+  }
   return lang === "en" ? hangul === 0 : hangul >= letters.length / 2;
 }
 
@@ -26,7 +46,7 @@ const translatable = (text: string, lang: MessageLanguage) =>
   prose(text).split(/\s+/).filter((word) => !isKept(word) && !(lang === "ko" && isLabel(word))).join(" ");
 
 /** The words to translate, names left out, are in another language: not only code, links, emoji or the reader's own language. */
-export const needsTranslation = (text: string, lang: MessageLanguage): boolean => !alreadyInLanguage(translatable(text, lang), lang);
+export const needsTranslation = (text: string, lang: MessageLanguage, original?: string): boolean => !alreadyInLanguage(translatable(text, lang), lang, original && translatable(original, lang));
 
 /** Enough words to say something: a name, a label, a link or a time is not. */
 function saysSomething(side: string): boolean {

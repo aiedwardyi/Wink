@@ -54,7 +54,7 @@ const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? 
 // links, link or image targets, code, paths and file names
 const KEPT = /https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"]|\]\([^)\s]+\)|```[\s\S]*?```|`[^`\n]+`|(?:[A-Za-z]:)?[\w.~-]*(?:[\\/][\w.~-]+)+|\b[\w-]+\.[A-Za-z]\w{1,4}\b/g;
 
-type Said = { id: string; text: string; line?: string; joined?: boolean; source?: Message["replySource"]; substantial?: boolean; sentences?: string[]; stays?: boolean; beforeLine?: boolean; holds?: string[] };
+type Said = { id: string; itemId?: string; text: string; line?: string; joined?: boolean; source?: Message["replySource"]; substantial?: boolean; sentences?: string[]; stays?: boolean; beforeLine?: boolean; holds?: string[] };
 
 // Only fold wording within a sentence. Case, punctuation and order can change the result.
 function sentences(row: Said): string[] {
@@ -150,16 +150,16 @@ export function unrestated(texts: string[]): string[] {
 
 /** Per thread, what the turn said: a text a later one restates is hidden at its end, one a line cut as soon as a later one begins with it.
  * Once a line joined the turn, the same short text twice can answer two lines: only a working note goes behind the answer right after it. */
-export function turnSummaries(hide: (threadId: string, ids: string[]) => void) {
+export function turnSummaries(hide: (threadId: string, ids: string[], completed?: boolean) => void) {
   const turns = new Map<string, { turnId?: string; said: Said[]; repeated?: Set<string> }>();
   return {
     /** `stays` for a row no restatement hides, or is hidden by. A `message` with pictures or files is hidden only by one that shows them all. */
-    note(threadId: string, turnId: string | undefined, messageId: string, text: string, stays?: boolean, message?: Message, line?: Pick<Message, "id" | "steered">) {
+    note(threadId: string, turnId: string | undefined, messageId: string, text: string, stays?: boolean, message?: Message, line?: Pick<Message, "id" | "steered">, itemId?: string) {
       let turn = turns.get(threadId);
       if (!turn || (turn.turnId && turnId && turn.turnId !== turnId)) turns.set(threadId, (turn = { turnId, said: [] }));
       turn.turnId ??= turnId;
       const begun = turn.said.filter((row) => row.beforeLine && text.startsWith(row.text.trimEnd()));
-      if (begun.length) hide(threadId, begun.map((row) => row.id));
+      for (const row of begun) hide(threadId, [row.id], itemId !== undefined && row.itemId === itemId);
       turn.said = turn.said.filter((row) => !begun.includes(row));
       const prior = turn.said.at(-1);
       const source = message?.replySource;
@@ -169,7 +169,7 @@ export function turnSummaries(hide: (threadId: string, ids: string[]) => void) {
         const quick = quickReplies.get(turnRegistry.run(threadId) ?? line)?.get(question);
         if (quick && repeatsOpening(text, quick.text)) (turn.repeated ??= new Set()).add(quick.id);
       }
-      if (text) turn.said.push({ ...said(text, messageId), line: question, joined: line?.steered, source, stays, beforeLine: message?.beforeLine, holds: [...Object.entries(message?.pictures ?? {}).map((shown) => shown.join("\n")), ...(message?.roomFiles ?? []).map((file) => file.sha256 ?? file.id)] });
+      if (text) turn.said.push({ ...said(text, messageId), itemId, line: question, joined: line?.steered, source, stays, beforeLine: message?.beforeLine, holds: [...Object.entries(message?.pictures ?? {}).map((shown) => shown.join("\n")), ...(message?.roomFiles ?? []).map((file) => file.sha256 ?? file.id)] });
     },
     settle(threadId: string, turnId: string | undefined): void {
       const turn = turns.get(threadId);

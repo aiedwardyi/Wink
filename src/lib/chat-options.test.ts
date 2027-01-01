@@ -32,6 +32,39 @@ describe("chatOptionChoices", () => {
     ).toBeNull();
   });
 
+  it.each(["    ```", "\t```", "    ~~~"])("keeps %j inside the example", (line) => {
+    const mark = line.trim();
+    const example = [mark + "md", line, "Publish now?", "- Yes", "- No", mark].join("\n");
+    expect(chatOptionChoices(example)).toBeNull();
+    expect(chatOptionChoices(example + "\n\nPick a color?\n- Red\n- Blue")).toEqual(["Red", "Blue"]);
+  });
+
+  it.each([
+    "1. Start it:\n    ```\n    npm start\n    ```",
+    "- Start it:\n  - On a Mac:\n    ```sh\n    npm start\n    ```",
+    "1. Start it:\n\t```\n\tnpm start\n\t```",
+    "10. Start it:\n    ~~~\n    npm start\n    ~~~",
+    "1. Start it:\n   ```\n   npm start\n    ```",
+  ])("reads the question after an example inside a list: %j", (example) => {
+    expect(chatOptionChoices(example + "\n\nPick a color?\n- Red\n- Blue")).toEqual(["Red", "Blue"]);
+  });
+
+  it.each([
+    "Look:\n\t```\n\tPick a size?\n\t- Small\n\t- Large\n\t```",
+    "\t```\nPick a size?\n- Small\n- Large\n\t```",
+    "> ```\n> Pick a size?\n> - Small\n> - Large",
+    "> > ```\n> > Pick a size?\n> > - Small\n> > - Large\n>",
+  ])("keeps a tabbed or quoted example out and reads the question after it: %j", (example) => {
+    expect(chatOptionChoices(example)).toBeNull();
+    expect(chatOptionChoices(example + "\n\nPick a color?\n- Red\n- Blue")).toEqual(["Red", "Blue"]);
+  });
+
+  it("keeps a quoted mark inside the example and reads the question after it", () => {
+    const example = "```md\n> ```\n> Publish now?\n> - Yes\n> - No\n```";
+    expect(chatOptionChoices(example)).toBeNull();
+    expect(chatOptionChoices(example + "\n\nWhich format?\n- HTML\n- Text")).toEqual(["HTML", "Text"]);
+  });
+
   it("ignores a list that is not at the end", () => {
     expect(
       chatOptionChoices("Which one?\n- pnpm\n- npm\n\nI can also just pick."),
@@ -125,6 +158,8 @@ describe("laterUserAnswer", () => {
     expect(read({})).toEqual(["", "a"]);
     expect(read({ answersCard: "b1" })).toEqual(["a", ""]);
     expect(read({ replyToId: "b1" })).toEqual(["a", ""]);
+    expect(read({ answersCard: "", replyToId: "b1" })).toEqual(["a", ""]);
+    expect(read({ answersCard: "" })).toEqual(["", ""]);
     expect(read({ mentionIds: ["other"] })).toEqual(["", ""]);
     expect(read({ text: "neither" })).toEqual(["neither", "neither"]);
   });

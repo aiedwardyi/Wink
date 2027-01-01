@@ -75,8 +75,15 @@ export function recoverAccount(waits: LimitWaits, bots: BotAccounts, registry: P
   const instanceId = bots.catalogInstanceId(choice);
   const instance = registry.get(instanceId);
   if (!instance || (expected && instanceId !== expected) || bot.pendingModelSelection ||
-      providerDestination(instance.driverKind, choice.model, instance.models) || !waits.deps.rotation?.signedOut?.(instanceId)) return;
+      providerDestination(instance.driverKind, choice.model, instance.models)) return;
+  const login = expected ? undefined : registry.waitForLogin(instanceId);
+  const signedOut = () => waits.deps.rotation?.signedOut?.(instanceId);
+  if (!login && !signedOut()) return;
   const recover = async () => {
+    if (login) {
+      await login;
+      if (!signedOut()) return false;
+    }
     if (instance.resolveLocalModel && (await bots.automaticRoute(choice)).model !== choice.model) return false;
     // Saved probes omit the identity needed to include this PC's own Claude.
     if (instance.driverKind === "claudeAgent" && instance.account && !registry.accountSnapshot(instance.account.of)?.accountIdentity) {

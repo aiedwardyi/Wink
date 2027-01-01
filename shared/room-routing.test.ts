@@ -212,11 +212,21 @@ describe("a tag inside fenced code", () => {
     "Like this:\r\n```text\r\n@Wink export the table\r\n```",
     "~~~\n@Wink export\n```\n@Wink again\n~~~",
     "  ````\n```\n@Wink export\n```\n````",
+    "```md\n    ```\n@Wink export\n```",
     "```\n@Wink export, never closed",
   ])("wakes nobody: %j", (text) => {
     expect(roomResponders(text, bots, { kind: "mentions" })).toEqual([]);
     expect(botLineResponders(text, bots, [], helper.id)).toEqual([]);
     expect(roomResponder(text, bots, [], undefined, false)).toBeNull();
+  });
+
+  it.each(["    ", "\t", "      "])("hears the tag after an example inside a list, indented by %j", (gap) => {
+    const text = ["1. Run it:", "```", "@Wink sample", "```"].map((line, at) => (at ? gap + line : line)).join("\n") + "\n\n@위키 check it";
+    expect(roomResponders(text, bots, { kind: "mentions" })).toEqual([helper]);
+  });
+
+  it.each(["1. Run it:\n   ```\n   @Wink sample\n    ```", "- Run it:\n  ~~~\n  @Wink sample\n     ~~~"])("hears the tag after a list's example that closes further in: %j", (example) => {
+    expect(roomResponders(example + "\n\n@위키 check it", bots, { kind: "mentions" })).toEqual([helper]);
   });
 
   it("leaves the tags around it live, bold and with a Korean ending too", () => {

@@ -5235,7 +5235,7 @@ describe("resumable event stream", () => {
     let cursor = hello.cursor;
     try {
       expect(hello.now).toEqual(expect.any(Number));
-      expect(await first.until((frame) => frame.kind === "ping")).toEqual({ kind: "ping", now: expect.any(Number) });
+      expect(await first.until((frame) => frame.kind === "ping")).toEqual({ kind: "ping", now: expect.any(Number), moved: expect.any(Number) });
       await nudge(botId);
       const next = await first.until((frame) => frame.kind === "bot" && frame.bot?.id === botId);
       const since = Number(hello.cursor.split(":")[1]);

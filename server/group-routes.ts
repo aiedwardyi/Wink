@@ -48,6 +48,7 @@ const GROUP_WORKING = "this group is working - stop that turn first";
 
 type Settled = { status: number; body: unknown };
 type GroupRouteDeps = {
+  relayHost?: () => string | null;
   cardClaims?: CardClaims;
   store: Store;
   clientMessage: (message: Message) => Message;
@@ -292,7 +293,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         }
       }
       let setup:
-        | { bulletin: string; defaultResponder: GroupDefaultResponder; completed: true }
+        | { bulletin: string; defaultResponder: GroupDefaultResponder; completed: true; friend?: "en" | "ko" }
         | undefined;
       if (body.setup !== undefined) {
         if (!body.setup || typeof body.setup !== "object" || Array.isArray(body.setup)) {
@@ -310,6 +311,22 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         setup = { bulletin: requested.bulletin, defaultResponder: responder, completed: true };
       }
       if (body.hosted !== undefined && body.hosted !== true) return json(res, 400, { error: "hosted must be true" });
+      if (body.friend === true) {
+        const bot = memberIds.length === 1 && store.bot(memberIds[0]);
+        if (!bot || bot.hidden || body.hosted || body.duo || !setup) return json(res, 400, { error: "invalid friend group" });
+        const locale = body.locale === "ko" ? "ko" : "en";
+        if (body.friendThreadId !== undefined) {
+          const room = store.groups.find((group) => group.threadId === body.friendThreadId);
+          if (!room || room.dm || room.duo || room.setupCompletedAt !== room.createdAt || !room.memberIds.includes(bot.id)) return json(res, 409, { error: "invalid friend group" });
+          if (!room.friend && !store.messagesFor(room.threadId).length) store.patchGroup(room.id, { friend: { lead: bot.id, threadId: room.threadId, locale } });
+          return json(res, 200, { group: await groupWithThread(room) });
+        }
+        const existing = store.groups.find((group) => group.friend?.lead === bot.id && group.friend.threadId === group.threadId && group.memberIds.includes(bot.id));
+        if (existing) return json(res, 200, { group: await groupWithThread(existing) });
+        if (deps.relayHost?.() === null) return json(res, 409, { error: "phone access is off" });
+        if (store.groupsFile === "unreadable") return json(res, 409, { error: "chat list unavailable" });
+        setup.friend = locale;
+      }
       if (body.duo === true) {
         const bot = memberIds.length === 1 && store.bot(memberIds[0]);
         if (!bot || bot.hidden || body.hosted || !setup) return json(res, 400, { error: "invalid duo" });

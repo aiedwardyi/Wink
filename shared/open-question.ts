@@ -4,9 +4,11 @@ import { isVoiceLine, type CallTag } from "./live-call.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
 import { parentPlaces } from "./parent-places.ts";
 import { isLinked, pathPlaces, pathRows, rowKind } from "./path-rows.ts";
+import { unwrapPastes } from "./room-routing.ts";
 
 interface Row {
   id?: string;
+  turnLineId?: string;
   parentId?: string | null;
   role: string;
   kind: string;
@@ -114,7 +116,7 @@ export function shownAnswer(message: Omit<Row, "card">): string {
 
 /** Every ask_user card's state. A staysOpen card waits until answered, dismissed or asked again word for word;
  * an older card closes as the person types past it or a newer card arrives. */
-export const questionOf = (card: Row) => JSON.stringify([card.from?.botId, card.card?.subtitle?.trim()]);
+export const questionOf = (card: Row) => JSON.stringify([card.from?.botId ?? card.turnLineId, card.card?.subtitle?.trim()]);
 
 /** What the last replay of a chat's asks and answers found: its cards, and where a line answered each card no patch marks. */
 type Replayed<T> = { rows: readonly T[]; cards: readonly number[]; answered: ReadonlyMap<T, number> };
@@ -441,6 +443,8 @@ export function scanQuestion<T extends Row>(messages: readonly T[]): T | null {
   return newest;
 }
 
-function firstLine(text: string): string {
-  return /^\s*<attached-(?:image|file)\s/.test(text) ? ANSWERED_IN_CHAT : text.trim().split(/\r?\n/, 1)[0] ?? "";
+function firstLine(answer: string): string {
+  const text = unwrapPastes(answer);
+  // an older PC cut its answer after the paste's opening tag
+  return /^\s*<attached-(?:image|file)\s/.test(text) || /^\s*<pasted-text\s[^>]*>\s*$/.test(answer) ? ANSWERED_IN_CHAT : text.trim().split(/\r?\n/, 1)[0] ?? "";
 }

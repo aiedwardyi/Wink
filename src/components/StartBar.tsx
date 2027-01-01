@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { endStartFlows, tickStartFlow, type StartFlow } from "@/lib/start-flow";
+import { endStartFlows, onStartPhone, tickStartFlow, type StartFlow } from "@/lib/start-flow";
 import { useThreadTurn } from "@/lib/thread-stream";
 import { useStoreSelect, type Message } from "@/state/store";
 import { finished, modelOf, ownLines, signWords, startSign } from "./start-signs";
@@ -24,7 +24,7 @@ export default function StartBar({ threadId, flow, botId, rows, works }: { threa
   const turn = useThreadTurn(threadId, last?.id);
   // A turn's end is heard before its bot is called idle.
   const over = !turn.signal && last?.role === "bot";
-  const phone = !window.ogb && /Android|iPhone|iPod|iPad|Mobile/i.test(navigator.userAgent);
+  const phone = onStartPhone();
   const sign = startSign({
     flow: room ? flow : { ...flow, room: undefined }, rows,
     busy: works ?? (inRoom ? working.length > 0 : Boolean(bot?.busy) && !over),

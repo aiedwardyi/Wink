@@ -137,6 +137,17 @@ describe("media reader regressions", () => {
     }
   });
 
+  it("can retry a failed preview while the original is still loading", async () => {
+    const photo = slowPhoto();
+    await render(createElement(MediaViewer, { image: large, onClose: vi.fn() }));
+    await act(async () => { stage().querySelector("img")!.dispatchEvent(new Event("error")); });
+    expect(stage().querySelector("button")).not.toBeNull();
+    await act(async () => stage().querySelector("button")!.click());
+    expect(stage().querySelector("img")?.getAttribute("src")).toContain("retry=1");
+    await photo.arrive();
+    expect(stage().querySelector("img")?.getAttribute("src")).toBe("blob:whole");
+  });
+
   it("still swipes at fit when the preview was rounded to a whole pixel", async () => {
     const photo = slowPhoto();
     const onNavigate = vi.fn();

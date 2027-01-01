@@ -875,6 +875,111 @@ test("gives a cold Windows worker a longer readiness grace period", () => {
   assert.equal(terminalReadyTimeoutMs("linux"), 5_000);
 });
 
+function outputFixture(t) {
+  const opened = [];
+  const f = fixture({ owner: () => f.owner,
+    paneCleanup: { start() {}, opened: pane => opened.push(pane), closed() {}, dispose() {} } });
+  t.after(() => f.host.dispose());
+  return { ...f, opened };
+}
+
+test("an unseen helper keeps its bell private and reports its exit", async t => {
+  const f = outputFixture(t);
+  const { sessionId } = await f.host.openForBot("bot-1", { command: "codex go" });
+  f.host.write(f.event, sessionId, "go\r");
+  f.children[0].data("work\x07");
+  f.children[0].exit({ exitCode: 0 });
+  assert.equal(f.events.some(([name]) => name === "terminal:data"), false);
+  assert.equal(f.events.some(([name]) => name === "terminal:attention"), false);
+  assert.equal(f.events.find(([name]) => name === "terminal:exit")?.[1].exitCode, 0);
+});
+
+test("ordinary worker screens need no styled snapshots on a stall check", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = outputFixture(t);
+  await f.host.openForBot("bot-1", { command: "codex go" });
+  f.children[0].data("codex go\r\n\x1b[31mworking\x1b[0m\r\n› ");
+  const snap = t.mock.method(f.opened[0].screen, "snapshot");
+  const read = t.mock.method(f.opened[0].screen, "text");
+  t.mock.timers.tick(10_000);
+  assert.ok(read.mock.callCount() > 0);
+  assert.equal(snap.mock.callCount(), 0);
+});
+
+for (const pending of [false, true]) test(`a worker reads its screen once per output chunk, pending line=${pending}`, async t => {
+  const f = outputFixture(t);
+  await f.host.openForBot("bot-1", { command: "claude go" });
+  if (pending) f.opened[0].line = Promise.resolve();
+  const read = t.mock.method(f.opened[0].screen, "text");
+  f.children[0].data("• Working (esc to interrupt)");
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test("a card receipt shares the worker's screen read", async t => {
+  const f = outputFixture(t);
+  await f.host.openForBot("bot-1", { command: "codex go" });
+  const pane = f.opened[0];
+  pane.waits = true;
+  await f.host.write(f.event, pane.id, "task\r");
+  assert.ok(pane.accept);
+  const read = t.mock.method(pane.screen, "text");
+  f.children[0].data("› task");
+  assert.equal(read.mock.callCount(), 1);
+});
+
+test("a mounted terminal keeps even a hidden burst longer than its scrollback", async t => {
+  const f = outputFixture(t);
+  const { sessionId } = await f.host.openForBot("bot-1", { command: "codex go" });
+  f.host.watch(f.event, sessionId);
+  await f.host.open(f.event, { ...f.input, sessionId });
+  f.host.watch(f.event, null);
+  f.children[0].data("wide");
+  f.host.resize(f.event, sessionId, 80, 24);
+  const gap = "\x1b[31m" + "\x1b[0m".repeat(65536) + "four\r\n";
+  f.children[0].data(gap);
+  f.host.resize(f.event, sessionId, 80, 22);
+  f.children[0].data("end");
+  f.children[0].exit({ exitCode: 0 });
+  f.host.watch(f.event, sessionId);
+  const sent = f.events.flatMap(([channel, event]) => channel === "terminal:data" ? [event] : []);
+  const replay = sent.map(e => e.data).join("");
+  assert.equal(replay.length, gap.length + 7);
+  assert.equal(replay, "wide" + gap + "end");
+  assert.deepEqual(sent.map(e => e.sizes), [
+    [{ at: 0, cols: 120, rows: 30 }, { at: 4, cols: 80, rows: 24 }],
+    [{ at: 0, cols: 80, rows: 22 }],
+  ]);
+});
+
+test("worker output joins the open snapshot once and keeps reaching other screens", async t => {
+  const f = outputFixture(t);
+  const { sessionId } = await f.host.openForBot("bot-1", { command: "codex go" });
+  const data = text => f.children[0].data(text);
+  const other = [];
+  const view = f.host.watchBot("bot-1", sessionId, { send: event => other.push(event.data), end() {}, drop() {} });
+  const sent = () => f.events.filter(([channel]) => channel === "terminal:data").map(([, event]) => event);
+  data("one\r\n");
+  assert.deepEqual(sent(), []);
+  const opening = f.host.open(f.event, { ...f.input, sessionId });
+  data("two\r\n");
+  const snap = await opening;
+  f.host.resize(f.event, sessionId, 80, 24);
+  f.host.watch(f.event, sessionId);
+  data("three\r\n");
+  f.host.watch(f.event, null);
+  const before = sent().length;
+  data("four\r\n");
+  assert.equal(sent().length, before);
+  f.host.watch(f.event, sessionId);
+  f.host.resize(f.event, sessionId, 72, 21);
+  data("five\r\n");
+  view.stop();
+  assert.equal(other.join(""), "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+  assert.equal(snap.output + sent().filter(e => e.seq > snap.seq).map(e => e.data).join(""), other.join(""));
+  assert.deepEqual(sent()[0].sizes, [{ at: 0, cols: 120, rows: 30 }, { at: 5, cols: 80, rows: 24 }]);
+  assert.deepEqual(sent().at(-1).sizes, [{ at: 0, cols: 72, rows: 21 }]);
+});
+
 test("emits one terminal attention event for a bell or exit", async () => {
   const f = fixture();
   const session = await f.host.open(f.event, f.input);

@@ -102,6 +102,78 @@ const until = async (test: () => boolean, ms = 3_000) => {
   }
 };
 
+it.each([0, 120_000, -120_000])("tells when the host's bot began on this PC's clock, with the host's %i ms off", async (off) => {
+  saveJoined("r1", HOST, STATE.me, KEY);
+  const began = Date.now() - 50_000;
+  route = (req, res) => {
+    if (!req.url?.includes("/stream")) return quietDoor(req, res);
+    res.writeHead(200, { "content-type": "text/event-stream", date: new Date(Date.now() + off).toUTCString() });
+    res.write(`data: ${JSON.stringify({ kind: "state", state: STATE })}\n\n`);
+    res.write(`data: ${JSON.stringify({ kind: "status", working: [{ id: "b1", since: began + off }], online: [] })}\n\n`);
+  };
+  const c = guest();
+  c.start();
+  await until(() => c.room("r1")?.working.length === 1);
+  expect(Math.abs(c.room("r1")!.working[0]!.since - began)).toBeLessThanOrEqual(off ? 1_000 : 0);
+});
+
+it.each([0, 120_000, -120_000])("keeps when the host's bot began when an answer is five seconds on its way, with the host's clock %i ms off", async (off) => {
+  saveJoined("r1", HOST, STATE.me, KEY);
+  const real = Date.now;
+  let passed = 0, streams = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => real() + passed);
+  const began = Date.now() - 50_000;
+  const working = [{ id: "b1", since: began + off }];
+  let open: ServerResponse;
+  route = (req, res) => {
+    if (!req.url?.includes("/stream")) return quietDoor(req, res);
+    res.writeHead(200, { "content-type": "text/event-stream", date: new Date(Date.now() + off).toUTCString() });
+    if (streams++) {
+      passed += 5_000;
+      working.push({ id: "b2", since: Date.now() - 5_000 + off });
+    }
+    res.write(`data: ${JSON.stringify({ kind: "status", working, online: [] })}\n\n`);
+    open = res;
+  };
+  try {
+    const c = guest({ timing: { retryMs: 20, maxRetryMs: 20 } });
+    c.start();
+    await until(() => c.room("r1")?.working.length === 1);
+    const first = c.room("r1")!.working[0]!.since;
+    open!.destroy();
+    await until(() => c.room("r1")?.working.length === 2);
+    const [b1, b2] = c.room("r1")!.working;
+    expect(b1!.since).toBe(first);
+    expect(Math.abs(b2!.since - (Date.now() - 5_000))).toBeLessThanOrEqual(1_500);
+  } finally {
+    vi.mocked(Date.now).mockRestore();
+  }
+});
+
+it("keeps a start and counts the next one right after the host's clock was set back", async () => {
+  saveJoined("r1", HOST, STATE.me, KEY);
+  const began = Date.now() - 50_000;
+  const working = [{ id: "b1", since: began }];
+  let open: ServerResponse, off = 0;
+  route = (req, res) => {
+    if (!req.url?.includes("/stream")) return quietDoor(req, res);
+    res.writeHead(200, { "content-type": "text/event-stream", date: new Date(Date.now() + off).toUTCString() });
+    res.write(`data: ${JSON.stringify({ kind: "status", working, online: [] })}\n\n`);
+    open = res;
+  };
+  const c = guest({ timing: { retryMs: 20, maxRetryMs: 20 } });
+  c.start();
+  await until(() => c.room("r1")?.working.length === 1);
+  off = -60_000;
+  const next = Date.now();
+  working.push({ id: "b2", since: next + off });
+  open!.destroy();
+  await until(() => c.room("r1")?.working.length === 2);
+  const [b1, b2] = c.room("r1")!.working;
+  expect(b1!.since).toBe(began);
+  expect(Math.abs(b2!.since - next)).toBeLessThanOrEqual(1_000);
+});
+
 it("carries owner requests once, with this PC's key, and never queues a failed change", async () => {
   const me = { id: "p1", name: "Edward", host: true as const };
   const state = { ...STATE, me, removed: [{ id: "p2", name: "Joon" }] };

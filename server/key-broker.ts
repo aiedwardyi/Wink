@@ -23,11 +23,12 @@ const UPLOAD_TIMEOUT_MS = 280_000;
 export const CALL_API_TEXT_CHARS = 20_000;
 const MAX_RESPONSE_BYTES = 15 * 1024 * 1024;
 const KEY_USES_FILE = "key-uses.json";
-const BINARY_TYPE = /^(image\/|audio\/|application\/pdf$|application\/octet-stream$)/;
-const EXTENSIONS: Record<string, string> = { "audio/mpeg": "mp3", "image/jpeg": "jpg", "application/octet-stream": "bin" };
+const BINARY_TYPE = /^(image\/|audio\/|video\/|application\/pdf$|application\/octet-stream$)/;
+const EXTENSIONS: Record<string, string> = { "audio/mpeg": "mp3", "image/jpeg": "jpg", "video/quicktime": "mov", "application/octet-stream": "bin" };
 const UPLOAD_TYPES: Record<string, string> = {
   ".gz": "application/gzip", ".tgz": "application/gzip", ".zip": "application/zip",
   ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".webm": "audio/webm",
+  ".mp4": "video/mp4", ".mov": "video/quicktime",
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".pdf": "application/pdf",
 };
 const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;

@@ -24,6 +24,7 @@ export type FileAttachment = {
   kind: "file";
   id: string;
   path: string;
+  local?: true;
   name: string;
   size: number;
   type?: string;
@@ -405,7 +406,8 @@ export async function rereadEmptyImages(
   const kept = files.filter((file) => file.size > 0 || !isImageFile(file));
   if (kept.length === files.length || !readClipboardImage) return kept;
   const png = await readClipboardImage().catch(() => null);
-  return png?.length ? [...kept, new File([png], "image.png", { type: "image/png" })] : kept;
+  if (png?.length) kept.splice(files.findIndex((file) => !file.size && isImageFile(file)), 0, new File([png], "image.png", { type: "image/png" }));
+  return kept;
 }
 
 /** Legacy wrapper for image-only intake. */
@@ -752,6 +754,7 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
   // which the user chose or dropped them.
   const take = async (file: T) => {
     const path = safeGetPath(file, getPath);
+    const original = (): FileAttachment => ({ ...fileAttachment(file.name, path, file.size, file.type), local: true });
     if (isImageFile(file)) {
       const big = file.size > IMAGE_MAX_BYTES;
       const shrink = (allowImages || big) && shrinksImage(file);
@@ -763,7 +766,7 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
           return;
         }
         // the original stays a file the bot can open; its smaller copy goes inline
-        const attachment = fileAttachment(file.name, path, file.size, file.type);
+        const attachment = original();
         const preview = allowImages && shrink ? await shrunkPath(file, undefined, attachment.id) : undefined;
         if (preview) attachment.preview = preview;
         attachments.push(attachment);
@@ -782,7 +785,7 @@ export async function intakeFiles<T extends DroppedFile & Pick<File, "arrayBuffe
       return;
     }
     if (path) {
-      attachments.push(fileAttachment(file.name, path, file.size, file.type));
+      attachments.push(original());
     } else if (DOCUMENT_EXTENSION.test(file.name) && file.size <= DOCUMENT_MAX_BYTES) {
       // Its chip shows at once, so Send waits for it.
       const chip = uploadAttachment({ name: file.name, size: file.size, type: file.type, lastModified: file.lastModified ?? 0 });

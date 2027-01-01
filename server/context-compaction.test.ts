@@ -415,6 +415,20 @@ describe("provider-neutral context compaction", () => {
     expect(input.split("Update it.")).toHaveLength(3);
   });
 
+  it("replays both answers when two questions in one turn get the same word", async () => {
+    const answer = { role: "bot", replyTurnId: "one", replySource: "final_answer" } as const;
+    const messages = [
+      message("u1", "Is the gate painted?"),
+      message("b1", "Yes.", answer),
+      message("u2", "Is the fence painted?", { steered: true }),
+      message("b2", "Yes.", answer),
+    ];
+    const ready = await prepareModelContext({ messages, contextWindow: 128_000, taskRecordText: "" });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    expect(ready.compacted).toBe(false);
+    expect(ready.transcript.map((row) => row.text)).toEqual(messages.map((row) => row.text));
+  });
+
   it("tells a short version the final says again only once", async () => {
     const ready = await prepareModelContext({
       messages: [

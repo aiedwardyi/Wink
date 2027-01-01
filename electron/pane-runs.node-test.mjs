@@ -16,6 +16,29 @@ function runFile(t) {
   return path.join(dir, "pane-runs.json");
 }
 
+test("a turn of adoptions saves every generation before the caller resumes", async t => {
+  const file = runFile(t);
+  const rows = Array.from({ length: 30 }, (_, i) => ({ id: `pane-${i}`, botId: "bot", state: "running", kept: true }));
+  fs.writeFileSync(file, JSON.stringify(rows));
+  const runs = createPaneRuns(file);
+  const writes = t.mock.method(fs, "renameSync");
+  await Promise.all(rows.map(({ id }) => runs.adopted(id, 2)));
+  assert.equal(writes.mock.calls.filter(call => call.arguments[1] === file).length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), rows.map(({ kept, ...row }) => ({ ...row, generation: 2 })));
+  runs.written(rows[0].id, true);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))[0].personTyped, true);
+});
+
+test("an already ended pane confirms its record on adoption", async t => {
+  const file = runFile(t);
+  fs.writeFileSync(file, JSON.stringify([{ id: "p", botId: "bot", state: "ended", kept: true }]));
+  const runs = createPaneRuns(file);
+  const saved = runs.adopted("p", 2);
+  assert.equal(runs.ended("p"), true);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8"))[0].generation, 2);
+  await saved;
+});
+
 function launch(file) {
   const owner = { id: 1, mainFrame: { url: "http://127.0.0.1:8799/" }, getURL: () => "http://127.0.0.1:8799/", isDestroyed: () => false, send() {} };
   const children = [];

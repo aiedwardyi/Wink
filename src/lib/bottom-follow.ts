@@ -5,7 +5,8 @@ export const BOTTOM_FOLLOW_THRESHOLD = 16;
 const followScrollTops = new WeakMap<HTMLElement, number>();
 const keyScrollTops = new WeakMap<HTMLElement, number>();
 const followScrollEvents = new WeakSet<Event>();
-const touchHeld = new WeakSet<HTMLElement>();
+/** A chat under a finger, and whether its way to the end waits for the lift. */
+const touchHeld = new WeakMap<HTMLElement, boolean>();
 
 /** Bubbles from a box opening in place: following the bottom would push it out of view. */
 export const STOP_FOLLOW_EVENT = "orbit:stop-follow";
@@ -22,16 +23,17 @@ export function onStopFollow(el: HTMLElement | null, stop: () => void, revealed:
 }
 
 /** Only the finger moves a touched chat. The lift is heard on the touch's own target: a row re-rendered under the finger still gets its touchend. */
-export function holdFollowForTouch(el: HTMLElement, event: TouchEvent, lifted: () => void): void {
+export function holdFollowForTouch(el: HTMLElement, event: TouchEvent, lifted: (waited: boolean) => void): void {
   keyScrollTops.delete(el);
   const target = event.target ?? el;
   const lift = () => {
     target.removeEventListener("touchend", lift);
     target.removeEventListener("touchcancel", lift);
+    const waited = touchHeld.get(el) === true;
     touchHeld.delete(el);
-    lifted();
+    lifted(waited);
   };
-  touchHeld.add(el);
+  touchHeld.set(el, false);
   target.addEventListener("touchend", lift);
   target.addEventListener("touchcancel", lift);
 }
@@ -124,8 +126,14 @@ export function settleInPlace(el: HTMLElement | null): void {
   if (el) settledSizes.set(el, boxSize(el));
 }
 
+export const underFinger = (el: HTMLElement | null) => Boolean(el && touchHeld.has(el));
+
 export function scrollToFollowBottom(el: HTMLElement): number {
-  if (touchHeld.has(el) || settledSizes.get(el) === boxSize(el)) return el.scrollTop;
+  if (touchHeld.has(el)) {
+    touchHeld.set(el, true);
+    return el.scrollTop;
+  }
+  if (settledSizes.get(el) === boxSize(el)) return el.scrollTop;
   settledSizes.delete(el);
   const previousTop = el.scrollTop;
   el.scrollTo({ top: el.scrollHeight });

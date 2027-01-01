@@ -61,6 +61,12 @@ describe("CommandPalette rooms", () => {
       expect(document.activeElement).toBe(input);
       await press("Escape");
       expect(document.activeElement).toBe(previous);
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })); });
+      const outside = host.querySelector('[role="dialog"]')!.parentElement!;
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      await act(async () => { outside.dispatchEvent(down); });
+      if (!down.defaultPrevented) (document.activeElement as HTMLElement).blur();
+      expect(document.activeElement).toBe(previous);
     } finally {
       await act(async () => root.unmount());
       host.remove();

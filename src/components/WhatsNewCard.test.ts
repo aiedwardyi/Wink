@@ -643,14 +643,15 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps previews through 1.0.331 under 11 MiB, through 1.0.343 under 13 MiB, through 1.0.349 under 14 MiB and the full set under 15 MiB", () => {
+  it("keeps previews through 1.0.331 under 11 MiB, through 1.0.343 under 13 MiB, through 1.0.349 under 14 MiB, through 1.0.369 under 15 MiB and the full set under 17 MiB", () => {
     const dir = "src/assets/whats-new";
     const files = readdirSync(dir);
     const bytes = (names: string[]) => names.reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.331")))).toBeLessThan(11 * 1024 * 1024);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.343")))).toBeLessThan(13 * 1024 * 1024);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.349")))).toBeLessThan(14 * 1024 * 1024);
-    expect(bytes(files)).toBeLessThan(15 * 1024 * 1024);
+    expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.369")))).toBeLessThan(15 * 1024 * 1024);
+    expect(bytes(files)).toBeLessThan(17 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

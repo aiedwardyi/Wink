@@ -140,6 +140,23 @@ it("keeps a send waiting on the PC out of the failed rows, across their writes, 
   expect((await page()).unconfirmedSends()).toEqual([]);
 });
 
+it("stores a long paste once beside a finished photo and returns both on Stop after reload", async () => {
+  const before = await page();
+  const photo = { kind: "image", id: "photo", path: "/pc/tree.png", name: "tree.png", mime: "image/png", size: 3 } as const;
+  const paste = pasteAttachment("leaf".repeat(50_000));
+  const attachments = [photo, paste];
+  const requestText = composeMessage("check both", attachments);
+  const sending = { botId: "b1", waiting: true, unsent: true, attachments } as const;
+  expect(before.keepUnconfirmedSend("c", { sendId: "s1", threadId: "t1", text: "check both", requestText, sending })).toBe(true);
+  expect(localStorage.getItem("omb-failed-sends")!.length).toBeLessThan(300_000);
+  const after = await page();
+  const send = after.unconfirmedSend("s1")!;
+  expect(send.requestText).toBe(requestText);
+  after.returnSendsToComposer("c", "t1", [{ ...send, attachments: send.sending.attachments! }]);
+  expect(getDraftAttachments(localStorage, "c")).toEqual(attachments);
+  expect(after.storedDraft("c")).toBe("check both");
+});
+
 it("restores inline paste marks across a failed send and reload, then clears them on send", async () => {
   const before = await page();
   const draft = sent(before, { after: false, pasted: [[1, 4]] });

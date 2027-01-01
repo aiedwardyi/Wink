@@ -20,12 +20,15 @@ import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-c
 import { ProviderRegistry } from "./harness/registry.ts";
 import { recoverAccount } from "./limit-handoff.ts";
 import { modelWindows } from "./limit-rotation.ts";
+import * as messageDb from "./message-db.ts";
 import { closeMessageDb, threadVersion } from "./message-db.ts";
 import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { skipOutside } from "./prompt-chat.ts";
+import { createRoomLanes } from "./room-lane.ts";
+import { RoomReplies } from "./rooms/question-replies.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, continueQueuedDrainIfIdle, isSendCancelled, markSendCancelled, queueMark } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
@@ -59,6 +62,7 @@ const code = [
   section("function seedFromLastUser(", "function releaseInterruptedBot("),
   section("function takeStartingHold(", "/** A driver still owns"),
   section("const notesOff =", "function notesChanged("),
+  section("store.holdThreads(", "\n\n"),
   section("function tryClaimTurnStart(", "/** A startTurn 409"),
   section("async function startTurn(botId:", "// The spawn shape"),
   section("async function startClaimedTurn(", "  ensureChatLatency({ sendId: latencySendId, threadId, userMessageId: userMessage.id });"),
@@ -88,8 +92,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(async (_threadId: string) => {})) {
-  const store = new Store(() => original);
+async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(async (_threadId: string) => {}), threadCacheChars?: number) {
+  const store = new Store(() => original, { threadCacheChars });
   const bot = store.createBot({ modelSelection: { ...selection } });
   const { id, threadId } = bot;
   const drivers = [original, alternate].map(({ instanceId, model }) => {
@@ -102,6 +106,8 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
   const accounts = { get: noop, defaultFor: noop, drains: {}, snapshot: [] } as unknown as AccountService;
   const botAccounts = new BotAccounts(accounts, registry, store, { captured: () => null });
   const turnStartClaims = new Map<string, string>();
+  const roomLanes = createRoomLanes();
+  const roomReplies = new RoomReplies(store, noop);
   const preparedTurn = vi.fn();
   const observe = vi.fn();
   const reload = vi.fn(async () => {});
@@ -121,9 +127,9 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
     automaticRequirements: modelRequirements, sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED, memoryNotesEnabled,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
-    turnStartClaims, startingHolds: new Map(), hostShutdownStarted: false, accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
+    turnStartClaims, startingHolds: new Map(), workStarts: new Map(), hostShutdownStarted: false, accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup, starting }, queueMark, preparingSends, appendDispatchError, wireBot: () => ({ busy: preparingSends.has(id) }),
-    botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
+    botHasLiveTurn: () => false, roomLanes, roomReplies, dispatchedThreads: new Map(), continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
     recoverAccount, limitWaits: { deps: {}, held: () => false, cancel: noop, continuation: () => undefined, ...waits }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), wokenTurns: new Set(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
     keepGoing: { turnStarted: noop, wakeGuard: () => noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast, dispatchKeys: new Map(),
@@ -157,10 +163,89 @@ async function fixture(selection: ModelSelection, waits = {}, letIn = vi.fn(asyn
     return new Store(() => original);
   };
   return {
-    wake, queue, letIn, store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, preparedTurn, observe, reload, startup, starting, shownBusy, appendDispatchError, load, recall, summaryBuild,
+    wake, queue, letIn, store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, roomLanes, roomReplies, preparedTurn, observe, reload, startup, starting, shownBusy, appendDispatchError, load, recall, summaryBuild,
     async dispose() { summaryBuild.dispose(); await registry.disposeAll(); },
   };
 }
+
+describe("chats in use before dispatch", () => {
+  async function busyChat() {
+    const f = await fixture(alternate, {}, undefined, 20_000);
+    const { store, threadId } = f;
+    const others = ["Ben", "Cleo", "Dan"].map((name) => store.createBot({ name }, { seedMessages: false }).threadId);
+    for (const chat of [threadId, ...others]) {
+      for (let n = 0; n < 50; n++) store.appendMessage(chat, { role: "user", kind: "text", text: `line ${n}` });
+    }
+    const crowd = () => {
+      for (const chat of others) store.messagesFor(chat);
+      store.trimThreadCache();
+    };
+    crowd();
+    expect(store.loaded(threadId)).toBe(false);
+    return { ...f, others, crowd };
+  }
+
+  it.each([false, true])("keeps a claimed chat and the same bot's room until each lets go (parallel reply: %s)", async (parallel) => {
+    const { store, threadId, bot, roomLanes, roomReplies, turnStartClaims, others, crowd, dispose } = await busyChat();
+    try {
+      const main = store.botByThread(others[0]!)!;
+      const group = store.createGroup("Room", [bot.id, main.id]);
+      const room = group.threadId;
+      for (let n = 0; n < 50; n++) store.appendMessage(room, { role: "user", kind: "text", text: `line ${n}` });
+      const slot = parallel ? roomReplies.open(group, room, bot).slot : room;
+      turnStartClaims.set(bot.id, threadId);
+      roomLanes.claim(bot.id, slot);
+      store.messagesFor(room);
+      store.messagesFor(threadId);
+      crowd();
+      const reads = vi.spyOn(messageDb, "readThread");
+      expect(store.messagesFor(threadId)).toHaveLength(50);
+      expect(store.messagesFor(room)).toHaveLength(50);
+      expect(reads).not.toHaveBeenCalled();
+      turnStartClaims.delete(bot.id);
+      crowd();
+      expect(store.loaded(threadId)).toBe(false);
+      expect(store.loaded(room)).toBe(true);
+      roomLanes.release(bot.id, slot);
+      store.trimThreadCache();
+      expect(store.loaded(room)).toBe(false);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it.each(["accounts", "summary"])("reads the chat once through the %s wait, even as other chats fill the cache", async (wait) => {
+    const f = await busyChat();
+    const { store, threadId } = f;
+    try {
+      const reads = vi.spyOn(messageDb, "readThread");
+      store.messagesFor(threadId);
+      let held = false;
+      const reports = () => {
+        f.crowd();
+        held = store.loaded(threadId);
+      };
+      if (wait === "accounts") {
+        f.starting.mockReturnValue(true);
+        f.startup.mockImplementationOnce(async () => reports());
+        f.reload.mockRejectedValueOnce(new Error("no engine"));
+        expect(await f.send("request", noop)).toMatchObject({ dispatchFailed: true, error: "no engine" });
+      } else {
+        vi.spyOn(f.summaryBuild, "settle").mockImplementationOnce(async () => { reports(); return 0; });
+        await f.send();
+        expect(f.preparedTurn).toHaveBeenCalledOnce();
+      }
+      expect(reads.mock.calls.filter(([id]) => id === threadId)).toHaveLength(1);
+      expect(held).toBe(true);
+      expect(f.turnStartClaims.size).toBe(0);
+      f.crowd();
+      expect(store.loaded(threadId)).toBe(false);
+      expect(f.others.filter(id => store.loaded(id))).toHaveLength(2);
+    } finally {
+      await f.dispose();
+    }
+  });
+});
 
 it("keeps an Automatic chat on Claude when another chat's Codex signs out", async () => {
   const recover = vi.fn(async () => true);

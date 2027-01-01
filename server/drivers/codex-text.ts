@@ -9,6 +9,7 @@ import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { NeedsTurn, type ProviderInstance } from "../contracts.ts";
 import { spawnCli } from "../procs.ts";
 import { awaitDyingAppServers, codexHome, decodeSavedCodexSelection, retireAppServer } from "./codex-catalog.ts";
+import { parseCodexAccount } from "./codex-account.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { codexMessage } from "./codex-message.ts";
 import { createKeptText } from "./kept-text.ts";
@@ -160,6 +161,9 @@ function openTextHost(cli: string, env: Record<string, string | undefined>, home
     const initialized = await request("initialize", { clientInfo: { name: "wink_text", title: "Wink text", version: "1.0" } });
     served.userAgent = z.string().safeParse(initialized?.userAgent).data;
     send({ jsonrpc: "2.0", method: "initialized" });
+    if (account?.identity && parseCodexAccount(await request("account/read", { refreshToken: false })).identity !== account.identity) {
+      throw new SignInRequired("Sign in to this Codex account before using helpers");
+    }
     const config = await request("config/read", {});
     const overrides: Record<string, unknown> = {};
     for (const name of Object.keys(config?.config?.mcp_servers ?? {})) overrides[`mcp_servers.${name}.enabled`] = false;

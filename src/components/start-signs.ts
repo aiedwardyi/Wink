@@ -1,8 +1,8 @@
 import { isAskUserCard } from "@/lib/open-question";
 import type { LocaleId } from "@/lib/i18n";
-import { phoneOrdered, rowsSince, type StartFlow, type StartSign } from "@/lib/start-flow";
+import { isStart, phoneOrdered, startRows, type StartFlow, type StartSign } from "@/lib/start-flow";
 import type { Bot, Message } from "@/state/store";
-import { asksNames, isAppMakerSend, isFetchLine, madePages } from "../../shared/app-maker";
+import { asksNames, madePages } from "../../shared/app-maker";
 import { chatOptionChoices } from "../../shared/chat-options";
 import { wasTyped } from "../../shared/live-call";
 import { isOpenRequest } from "../../shared/open-question";
@@ -74,10 +74,10 @@ export type StartScene = {
 export const modelOf = ({ modelSelection, modelTaken: { instanceId, model } = modelSelection }: Pick<Bot, "modelSelection" | "modelTaken">) => `${instanceId} ${model}`;
 
 export const IDEAS_ONLY = "app-maker-ideas-";
-const isStart = (row: Message) => isAppMakerSend(row) || isFetchLine(row);
 /** Lines the person wrote themselves since the last start: no tap on an answer, not the start's own words. */
 export function ownLines(rows: readonly Message[], flow: StartFlow) {
-  return rowsSince(rows, flow.after).filter((row) => row.role === "user" && !row.placeholder && wasTyped(row) && !row.answersCard && !isStart(row) && !(flow.line === "duo" && row.pasted)).length;
+  if (!flow.written) return 0;
+  return rows.filter((row) => row.sendId && flow.written?.includes(row.sendId) && !row.placeholder && wasTyped(row) && !row.answersCard && !(flow.line === "duo" && row.pasted)).length;
 }
 
 const PICTURE = /<attached-image |<attached-file [^>]*(?:\.(?:png|jpe?g|webp|gif|hei[cf]|avif|bmp|tiff?)"| type="image\/)/i;
@@ -113,7 +113,7 @@ function asksForAnswer(text: string) {
 /** What really happens now, or what the person can do now. */
 export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, linked, turned }: StartScene): Sign {
   const { sign } = flow;
-  const since = rowsSince(rows, flow.after);
+  const since = startRows(flow, rows);
   const line = toldLine(flow, rows, handheld);
   const answers = since.filter((row) => row.role === "user" && row.answersCard);
   const last = lastWord(since);
@@ -126,6 +126,7 @@ export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, lin
   if (requests.some((row) => row.card?.tool)) return "y_allow";
   const signIn = sign && SIGN_IN[sign];
   if (signIn) return signIn;
+  if (line === "phone" && !handheld && sign && TOLD[sign] && !ownLines(rows, flow)) return TOLD[sign];
   const asked = requests.at(-1) ?? last;
   if (asked && asked.kind !== "text" && !failed(asked) && !asked.card?.answered && !asked.card?.dismissed && !answers.some((row) => row.answersCard === asked.id)) {
     if (fetches) return "y_one";

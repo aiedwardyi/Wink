@@ -200,7 +200,11 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     if (!quiet) change((all) => (all.lists[path]?.confirmed ? { ...all, lists: { ...all.lists, [path]: stale(all.lists[path]) } } : all));
     try {
       const listing = await listFolder(botId, path);
-      change((all) => ({ lists: { ...all.lists, [path]: fresh(keepUnchanged(all.lists[path]?.shown, listing)) }, meta: { pin: listing.pin, bin: listing.bin } }));
+      change((all) => {
+        const previous = new Map(all.lists[path]?.shown.entries.map(entry => [entry.name, entry]));
+        const entries = listing.entries.map(entry => keepUnchanged(previous.get(entry.name), entry));
+        return { lists: { ...all.lists, [path]: fresh({ ...listing, entries }) }, meta: { pin: listing.pin, bin: listing.bin } };
+      });
     } catch (error) {
       const refused = error instanceof ServerError && error.status !== undefined && error.status < 500;
       change((all) => {

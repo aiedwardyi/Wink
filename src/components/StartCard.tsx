@@ -11,6 +11,7 @@ import { groupCreatePayload } from "@/lib/group-wizard";
 import { endGuestLink, linking, makeGuestLink } from "@/lib/guest-link";
 import { useI18n } from "@/lib/i18n";
 import { noAiYet } from "@/lib/no-ai-yet";
+import { isPhone } from "@/lib/phone-swipe";
 import { openQuestions, pinnedQuestion } from "@/lib/open-question";
 import { serverErrorText, serverWords } from "@/lib/server-error-text";
 import { openFile } from "@/lib/open-file";
@@ -19,7 +20,7 @@ import { LazyFallback, lazyView } from "@/lib/stale-build";
 import { useThreadTurn } from "@/lib/thread-stream";
 import { turnRequest } from "@/lib/turn-request";
 import { withAcceptedMessages } from "@/lib/send-accept";
-import { beginStartFlow, endStartFlows, patchStartFlow, roomStartFlow, rowsSince, landStart, setStartLight, START_LINES, startFlow, startLanding, startQuestion, startRoom, useLanded, useStartFlow, type StartFlow, type StartLine, type Typed } from "@/lib/start-flow";
+import { beginStartFlow, endStartFlows, landStart, onStartPhone, patchStartFlow, questionsHere, roomStartFlow, setStartLight, START_LINES, startFlow, startLanding, startQuestion, startRoom, startRows, useLanded, useStartFlow, type StartFlow, type StartLine, type Typed } from "@/lib/start-flow";
 import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { api, useStoreDispatch, useStoreRead, useStoreSelect, visibleMessages, type Bot, type Group } from "@/state/store";
 import { ImportMemoryCard } from "./ImportMemoryCard";
@@ -37,6 +38,14 @@ type Made = { group: Group; scout?: string; lead?: string; game?: string; sendId
 /** Rooms on their way, by bot and line: whoever comes back meanwhile gets the same one. */
 const making = new Map<string, Promise<Made>>();
 const DUO_NAME = { en: "Bot duo", ko: "봇 듀오" };
+function needsHello(room: Group, botId: string) {
+  if (room.messages.length || room.hasMore) return false;
+  if (room.friend) return true;
+  // Older versions kept the link to the bot only in the room's start flow.
+  const inside = startFlow(room.threadId);
+  return inside?.line === "friend" && inside.bot === botId && room.setupCompletedAt === room.createdAt && room.memberIds.includes(botId);
+}
+const friendReady = (room: Group, botId: string) => room.visitors && !needsHello(room, botId);
 
 export function pointOnPreview(frame: HTMLElement) {
   const pane = frame.closest("[data-orbit-transcript]")?.getBoundingClientRect();
@@ -67,7 +76,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   const { locale, t } = useI18n();
   const covered = useWaveCovered(true) || dialog;
   const copyText = useCopyText();
-  const phone = !window.ogb && /Android|iPhone|iPod|iPad|Mobile/i.test(navigator.userAgent);
+  const phone = onStartPhone();
   const points = window.ogb?.platform === "win32" && !phone;
   // Pointing needs the Windows app; everywhere else the last line asks about a photo.
   const handheld = useMemo(() => new Set<StartLine>([...(phone ? ["phone"] as const : []), ...(points ? [] : ["point"] as const)]), [phone, points]);
@@ -89,7 +98,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   const live = useRef(true);
   const byKey = useRef(false);
   const flow = useStartFlow(bot.threadId);
-  const roomStands = useStoreSelect((state) => state.groups.some((group) => group.id === flow?.room && (flow.line !== "friend" || Boolean(group.visitors))));
+  const roomStands = useStoreSelect((state) => state.groups.some((group) => group.id === flow?.room && (flow.line !== "friend" || friendReady(group, bot.id))));
   const [step, setStep] = useState<Step>();
   const [leaving, setLeaving] = useState(false);
   const [trips, setTrips] = useState(0);
@@ -103,13 +112,12 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   // The new player is on the list before their room is.
   if (!busy) called.current = player;
   const words = startWords(locale, called.current);
-  const landed = useLanded(bot.threadId) && phone && fresh && !flow && !step;
-  useEffect(() => {
-    if (landed) landStart(bot.threadId, "asked");
-  }, [bot.threadId, landed]);
+  const loaded = useStoreSelect((state) => state.hydrated);
+  const landed = useLanded(bot.threadId) && loaded;
   const page = !landed && (leaving || Boolean(flow?.open) || fresh && !step);
   const rows = useMemo(() => visibleMessages(bot), [bot.messages, bot.activeLeafId, bot.hasMore]);
-  const since = flow ? rowsSince(rows, flow.after) : [];
+  const since = flow ? startRows(flow, rows) : [];
+  const after = rows.at(-1)?.sendId ?? rows.at(-1)?.id;
   const turn = useThreadTurn(bot.threadId, rows.at(-1)?.id);
 
   useEffect(() => {
@@ -125,7 +133,12 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     if (!page) glass.now()?.layer.toggleAttribute("data-covered", hidden || covered);
   }, [glass, page, step, hidden, covered]);
 
-  const question = startQuestion(flow, pinnedQuestion(bot, rows) ? openQuestions(bot) : [], rows);
+  const { here: open, own, left } = questionsHere(flow, landed, openQuestions(bot), rows);
+  useLayoutEffect(() => {
+    for (const asked of left) dispatch({ type: "dismissCard", botId: bot.id, messageId: asked.id });
+    if (landed) landStart(bot.threadId, !own.length ? "asked" : startLanding(bot.threadId) === "asked" ? "no" : null);
+  }, [bot.id, bot.threadId, dispatch, landed, left]);
+  const question = !landed && pinnedQuestion(bot, rows) ? startQuestion(flow, open, rows) : undefined;
   const paired = useStoreSelect((state) => step === "phone" && flow?.sign === "phoneIn" && noAiYet(state.instances));
   const asks = step === "ai" || paired;
   useLayoutEffect(() => {
@@ -136,20 +149,12 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     setStep(undefined);
     dispatch({ type: "answerCard", botId: bot.id, messageId, answer: choice });
   };
-  // Their own next message goes on without the page. The server gives it a new id, the sendId stays.
-  const own = rows.findLast((row) => row.role === "user");
-  const said = own?.sendId ?? own?.id;
-  const heard = useRef(said);
   useEffect(() => {
-    if (heard.current === said) return;
-    heard.current = said;
-    // Gone back to the six and on by themselves: what waited for the sign-in is over.
-    if (step === "ai" && away()) {
+    if (step === "ai" && flow?.written?.length) {
       pending.current = null;
       setStep(undefined);
     }
-    if (!leaving) patchStartFlow(bot.threadId, { open: false });
-  }, [said]);
+  }, [flow?.written]);
 
   useEffect(() => {
     if (hidden || seen.current) return;
@@ -191,7 +196,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   /** To go back into: a friend's room only while its link stands. */
   const readyRoom = () => {
     const room = roomNow();
-    return startFlow(bot.threadId)?.line === "friend" && !room?.visitors ? undefined : room;
+    return room && startFlow(bot.threadId)?.line === "friend" && !friendReady(room, bot.id) ? undefined : room;
   };
   const play = (room: Group, lead: string, scout: string, sendId?: string) => {
     const own = owner("duo");
@@ -207,8 +212,9 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   const enter = (room: Group) => {
     dispatch({ type: "select", id: room.id });
     const inside = startFlow(room.threadId);
-    if (startFlow(bot.threadId)?.line === "friend") openGroupPeople(room.threadId);
-    else if (inside?.game) openFile({ threadId: room.threadId, path: inside.game });
+    if (startFlow(bot.threadId)?.line === "friend") {
+      if (!isPhone()) openGroupPeople(room.threadId);
+    } else if (inside?.game) openFile({ threadId: room.threadId, path: inside.game });
     else showPane(room.threadId);
     const rows = withAcceptedMessages(read().groups.find(({ id }) => id === room.id)?.messages ?? [], read().acceptedSends[room.threadId]);
     if (inside?.line !== "duo" || inside.done.includes("duo") || room.busyBotId || room.replying?.length || !brokeOff(rows) || saidMore(rows)) return;
@@ -221,8 +227,10 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     const end = () => { if (own()) finish(); };
     try {
       const name = duo ? DUO_NAME[locale] : t("groupWizard.namePrefill");
-      const body = { ...groupCreatePayload(name, [bot.id]), duo, locale };
-      const stands = roomNow();
+      const room = roomNow();
+      const friendThreadId = !duo && room && !room.friend && needsHello(room, bot.id) ? room.threadId : undefined;
+      const body = { ...groupCreatePayload(name, [bot.id]), duo, locale, ...(!duo && { friend: true, friendThreadId }) };
+      const stands = friendThreadId ? undefined : room;
       const key = `${bot.id} ${line}`;
       if (!stands && !making.has(key)) making.set(key, api("/api/groups", { method: "POST", body: JSON.stringify(body) }).finally(() => making.delete(key)));
       const { group, scout, lead, game, sendId }: Made = stands ? { group: stands } : await making.get(key)!;
@@ -239,7 +247,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
         return finish();
       }
       let hosted = group.hosted;
-      linking.set(group.id, own);
+      if (!group.visitors) linking.set(group.id, own);
       const answer = await makeGuestLink(group, (shared) => {
         hosted = shared.hosted;
         dispatch({ type: "groupPatched", group: shared });
@@ -251,15 +259,16 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
         return end();
       }
       if ("problem" in answer) return fail("friend", t(answer.problem));
-      const { url, shortUrl, madeAt } = answer.link;
+      const { url, shortUrl, madeAt, hello } = answer.link;
       if (!url) return fail("friend", t("teamRoom.phoneOff"));
-      if (madeAt) dispatch({ type: "groupPatched", group: { id: group.id, visitors: { since: madeAt, here: 0 } } });
+      if (madeAt) dispatch({ type: "groupPatched", group: { id: group.id, visitors: group.visitors ?? { since: madeAt, here: 0 }, ...(hello && { messages: [hello] }) } });
       enter(group);
       if (await copyText(shortUrl ?? url)) window.dispatchEvent(new Event("orbit:guest-link-copied"));
       finish();
     } catch (error) {
       if (left()) return end();
-      fail(line, serverErrorText(serverWords(error)));
+      const reason = serverWords(error);
+      fail(line, !duo && reason === "phone access is off" ? t("teamRoom.phoneOff") : serverErrorText(reason));
     }
   };
 
@@ -324,13 +333,11 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     setAccess(id);
   };
 
-  /** What the line before still asks goes with its card; pressed again, that line asks anew. */
   const begin = (id: StartLine | undefined, more: Partial<StartFlow>) => {
-    if (question) dispatch({ type: "dismissCard", botId: bot.id, messageId: question.id });
     presses.current++;
     setBusy(false);
     if (landed && id) landStart(bot.threadId, "yes");
-    beginStartFlow(bot.threadId, id, { after: rows.at(-1)?.id, ...more });
+    beginStartFlow(bot.threadId, id, { after, open: !landed && flow?.open, ...more });
   };
   const start = (id: StartLine, checked = false) => {
     if (!checked && (working.current === true && !pending.current || hidden)) return;
@@ -365,7 +372,8 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
       const names = startLanding(bot.threadId);
       const makeId = names === "no" ? IDEAS_ONLY + crypto.randomUUID() : appMakerId(names === "yes" ? "scan-" : phone ? "phone-" : "");
       const [text, sendId] = fetches ? [fetchLine[locale], fetchFileId()] : [makeLine[locale], makeId];
-      return dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, pasted: TAPPED, sendId, onAccepted: () => {
+      patchStartFlow(bot.threadId, { sendId });
+      return dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, pasted: TAPPED, sendId, after: true, onAccepted: () => {
         if (sendId === makeId && names === "yes") landStart(bot.threadId, null);
         finish();
       }, onError: failed, onRejected: failed });
@@ -438,13 +446,13 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
     </LazyFallback.Provider>
   );
   const line = flow && toldLine(flow, rows, phone);
-  const at = question ? line : asks ? undefined : step;
+  const at = question ? line : asks || landed ? undefined : step;
   const fetching = at === "phone" && handheld.has("phone");
   const starting = at === "build" && step === "build" && flow?.sign !== "stopped" && !question && !since.some((row) => row.role === "bot");
   const looking = starting && startLanding(bot.threadId) !== "no";
   const later = question && (question !== since[1] || at === "build" && !asksNames(question.card));
   const told = at && words.steps[fetching || at === "build" ? "fetch" : at === "point" && handheld.has("point") ? "photo" : at];
-  const code = access && flow?.sign === "browser" ? t("settings.sync.waitingGoogle") : at === "phone" && !fetching && (flow?.sign === "scan" || flow?.sign === "expired" || flow?.sign === "phoneIn") ? flow.sign === "phoneIn" && fresh ? words.landed.pc : words.code[flow.sign] : undefined;
+  const code = access && flow?.sign === "browser" ? t("settings.sync.waitingGoogle") : at === "phone" && !fetching && (flow?.sign === "scan" || flow?.sign === "expired" || flow?.sign === "phoneIn") ? flow.sign === "phoneIn" ? words.landed.pc : words.code[flow.sign] : undefined;
   const [title, ...more] = (question?.card?.subtitle ?? "").split("\n");
   /** Another AI is picked, the file came, the picture is sent: their card has nothing more to ask. */
   const over = at === "model" ? flow?.done.includes(at) : at === "phone" && line === "build" || since.some((row) => fetching ? row.role === "bot" : at === "point" && showsPicture(row));
@@ -456,7 +464,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
         <StartStep on room={0} title={words.landed.title} note={note}>
           <div className="start-btns">
             <StartButton busy={busy} onClick={() => start("build")}>{yes}</StartButton>
-            <StartButton quiet onClick={() => landStart(bot.threadId, "no")}>{words.menu}</StartButton>
+            <StartButton quiet onClick={() => fresh && !flow ? landStart(bot.threadId, "no") : beginStartFlow(bot.threadId, undefined, { after, open: true })}>{words.menu}</StartButton>
           </div>
         </StartStep>
       )}

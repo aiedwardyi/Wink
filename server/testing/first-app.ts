@@ -18,7 +18,7 @@ export const ideas = ["Cafe portions", "Bean journal", "Menu board"];
 type Turn = { threadId: string; turnId: string; cwd: string; text: string; provider: string };
 type Row = { id: string; role: string; kind: string; text?: string; card?: { options: string[] } };
 
-export function firstApp() {
+export function firstApp(env: Record<string, string> = {}) {
   const home = testHome();
   const desktop = join(home, "Desktop");
   const turns: Turn[] = [];
@@ -48,7 +48,7 @@ export function firstApp() {
       env: {
         ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec"].map(key => [key, process.env[key]])),
         HOME: home, USERPROFILE: home, OMB_DATA_DIR: data, OMB_PORT: String(port), OMB_DESKTOP_DIR: desktop,
-        OMB_DOWNLOADS_DIR: join(home, "Downloads"), ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", TEST_READS_PICTURES: "1",
+        OMB_DOWNLOADS_DIR: join(home, "Downloads"), ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", TEST_READS_PICTURES: "1", ...env,
       },
     });
     child.stdout!.resume();

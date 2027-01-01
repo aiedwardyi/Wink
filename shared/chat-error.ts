@@ -6,6 +6,8 @@ export const SAFETY_LINE = "{engine}'s safety check stopped only this reply.";
 export const SAFETY_LINE_KO = "{engine} 안전 검사가 이번 답변만 멈췄어요.";
 export const EXPIRED_TRIAL = "Your Pro trial has expired.";
 export const KEEP_GOING_OFF_LINE = "The bot turned off Agentic Mode.";
+export const SIGNED_OUT = "This account is signed out. Sign in again, then send your message.";
+export const SIGN_IN_UNCONFIRMED = "This account's sign-in isn't confirmed yet.";
 export const CLI_FAILURE = {
   policy: "Blocked by execution policy",
   timeout: "Check timed out",
@@ -162,9 +164,9 @@ function classifyErrorReason(reason: string, raw = reason): ChatError {
   if (/^(?:provider|model) instance .*unavailable|model is unavailable|no working engine supports/.test(reason)) return { kind: "known", key: "errors.model" };
   if (reason === "Jennova is not running on this PC") return { kind: "known", key: "errors.model", raw: reason };
   if (/^connected apps are unavailable/.test(reason)) return { kind: "known", key: "errors.apps" };
-  if (reason === "This account is signed out. Sign in again, then send your message.") return { kind: "known", key: "errors.signedOut" };
+  if (reason === SIGNED_OUT) return { kind: "known", key: "errors.signedOut" };
   if (reason === "Google did not accept the saved Gemini API key.") return { kind: "known", key: "errors.geminiKeyRejected" };
-  if (reason === "This account's sign-in isn't confirmed yet.") return { kind: "known", key: "errors.signInUnconfirmed" };
+  if (reason === SIGN_IN_UNCONFIRMED) return { kind: "known", key: "errors.signInUnconfirmed" };
   const missing = /^(.+?) isn't installed or isn't answering on this PC\.$/.exec(reason);
   if (missing) return { kind: "known", key: "errors.cliMissing", vars: { engine: missing[1] } };
   if (reason === "Gemini is still busy after 3 tries. Try another model.") return { kind: "known", key: "chat.busyGaveUp" };

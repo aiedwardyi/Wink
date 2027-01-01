@@ -3,11 +3,12 @@ import type { ServerResponse } from "node:http";
 
 import { linkName, mayNameLink, shortLink } from "../../shared/link-name.ts";
 import { LINK_TAG_TRIES, linkTag, type GuestLinkName } from "../../shared/relay-protocol.ts";
-import { VISITOR_PAGE, type GuestLinkAction, type VisitorLinkView } from "../../shared/visitors.ts";
+import { friendHelloId, VISITOR_PAGE, type GuestLinkAction, type VisitorLinkView } from "../../shared/visitors.ts";
 import { json } from "../http-helpers.ts";
 import type { Store } from "../store.ts";
-import { setPersonGuestLinks } from "./db.ts";
+import { recentRoomEntries, setPersonGuestLinks } from "./db.ts";
 import type { GuestClient } from "./guest-client.ts";
+import { writeRoomEntry } from "./mirror.ts";
 import { shareGroup, type ShareDeps } from "./share.ts";
 import { endVisitors, openVisitorLink, putVisitorOut, visitorsOn } from "./visitor-door.ts";
 import { nameVisitorLink, roomVisitors, unnameVisitorLink, visitorLink, visitorLinkName, visitorsSince } from "./visitors.ts";
@@ -76,10 +77,30 @@ function guestLinkView(roomId: string | undefined, { relayHost, groupName, short
 
 const wantedName = async (deps: { body?: () => Promise<unknown> }) => ((await deps.body?.()) as { name?: unknown } | null | undefined)?.name;
 
+type LinkStore = Pick<Store, "groups" | "emit" | "group" | "bot" | "appendMessage" | "messagesFor" | "activeLeaf" | "row">;
+
+function greetFriend(store: LinkStore, groupId: string, roomId: string) {
+  const group = store.group(groupId);
+  if (!group?.friend || group.hosted?.roomId !== roomId || group.friend.threadId !== group.threadId) return;
+  const bot = store.bot(group.friend.lead);
+  if (!bot || !group.memberIds.includes(bot.id)) return;
+  const id = friendHelloId(roomId);
+  const head = store.activeLeaf(group.threadId);
+  if (head) {
+    const row = store.row(group.threadId, head);
+    return row?.roomEntryId === id ? row : undefined;
+  }
+  if (recentRoomEntries(roomId, 1).length) return;
+  const text = group.friend.locale === "ko"
+    ? "들어왔어요! 링크를 친구에게 보내면 여기서 다 같이 일할 수 있어요. 아니면 봇을 하나 더 불러서 팀으로 시작해요."
+    : "We're in! Send the link to a friend and we all work in here together. Or add another bot and we start as a team.";
+  return writeRoomEntry(store, { ...group, hosted: group.hosted }, { id, author: { kind: "bot", id: bot.id, name: bot.name }, text }).message;
+}
+
 /** A group nobody was invited to yet goes by its own id, and the first link shares it. False when the path isn't ours. */
 export async function guestLinkRoute(
   res: ServerResponse, method: string, path: string, deps: ShareDeps & {
-    store: Pick<Store, "groups" | "emit">; botCaller: boolean; client?: Pick<GuestClient, "guestLink">; body?: () => Promise<unknown>; short?: ShortLinks;
+    store: LinkStore; botCaller: boolean; client?: Pick<GuestClient, "guestLink">; body?: () => Promise<unknown>; short?: ShortLinks;
   },
 ): Promise<boolean> {
   const grant = GRANT.exec(path);
@@ -109,8 +130,10 @@ export async function guestLinkRoute(
     try {
       const name = action === "make" ? await wantedName(deps) : undefined;
       const roomId = action === "make" ? shareGroup(deps, group.id).roomId : group.hosted?.roomId;
-      const link: GuestLinkDeps = { relayHost: deps.relayHost(), groupName: group.name, short: deps.short };
-      json(res, 200, roomId ? await manageGuestLink(roomId, action, link, guest ?? name) : guestLinkView(undefined, link));
+      const link: GuestLinkDeps = { get relayHost() { return deps.relayHost(); }, groupName: group.name, short: deps.short };
+      const view = roomId ? await manageGuestLink(roomId, action, link, guest ?? name) : guestLinkView(undefined, link);
+      const hello = action === "make" && roomId && view.url && group.friend ? greetFriend(deps.store, group.id, roomId) : undefined;
+      json(res, 200, { ...view, hello });
     } catch (error) {
       const { status, message } = error as { status?: number; message: string };
       if (status === undefined) throw error;

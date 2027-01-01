@@ -127,6 +127,17 @@ describe("live events supervisor", () => {
     stop();
   });
 
+  it("only a hello answers the question its stream asked", () => {
+    const test = harness({ now: 1_000 });
+    const onServerTime = vi.fn();
+    const stop = openLiveEvents({ onFrame: vi.fn(), onSnapshotRequired: async () => true, onServerTime }, test.platform);
+    test.setNow(1_300);
+    test.sources[0].message({ kind: "hello", cursor: "run00000:4", resumed: false, now: 50, moved: 7 });
+    test.sources[0].message({ kind: "ping", now: 60, moved: 8 });
+    expect(onServerTime.mock.calls).toEqual([[50, 7, 1_000], [60, 8, undefined]]);
+    stop();
+  });
+
   it("uses data pings as liveness without forwarding them", () => {
     const test = harness();
     const onFrame = vi.fn();

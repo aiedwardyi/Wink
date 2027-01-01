@@ -47,23 +47,36 @@ export const universeLanguage = (label?: string) => label === "A universe" ? "en
 /** A universe Wink laid in a bot's folder. */
 export const isUniversePage = (path: string) => /[\\/]workspaces[\\/][^\\/]+[\\/]universe-[0-9a-f]{8}\.html$/.test(path);
 
-type Row = Line & { id: string; role: string; answersCard?: string; call?: CallTag; card?: { options: readonly string[]; answerText?: string } };
+type Row = Line & { id: string; role: string; parentId?: string | null; turnLineId?: string; answersCard?: string; call?: CallTag; card?: { options: readonly string[]; answerText?: string } };
 /** The typed line their newest answer, or `said`, goes back to card by card, whatever was typed beside them. `back` is newest first and read no further. */
 export function orderOf<T extends Row>(back: Iterable<T>, said?: T) {
   let [card, first] = [said?.answersCard, undefined as T | undefined];
   let line: T | undefined;
+  let parent: string | null | undefined;
+  let missing = 0;
   const [answers, since] = [said ? [said] : [], [] as T[]];
   for (const row of back) {
     since.push(row);
     // Both screens can answer one card: the first answer counts.
     if (card && row.answersCard === card) answers[answers.length - 1] = row.id === said?.id ? said : row;
-    if (card && row.id === card) [card, first] = [undefined, row];
-    if (row.role !== "user" || isVoiceLine(row) || row.id === said?.id || (card && !isAppMakerSend(row) && !isFetchLine(row))) continue;
+    if (card) {
+      if (row.id === card) [card, first, parent, missing] = [undefined, row, row.turnLineId ?? row.parentId, 0];
+      // A page preview can have the pick without its card. A card we do find always wins.
+      else if (!said && !missing && isAppMakerSend(row)) missing = since.length;
+      continue;
+    }
+    if (parent && row.id !== parent) continue;
+    if (parent) parent = row.turnLineId ?? row.parentId;
+    if (row.role !== "user" || isVoiceLine(row) || row.id === said?.id) continue;
     if (!row.answersCard) {
       line = row;
       break;
     }
     [card] = [row.answersCard, answers.push(row)];
+  }
+  if (missing) {
+    since.length = missing;
+    line = since.at(-1);
   }
   return { line, answers, first, since: since.reverse() };
 }

@@ -164,6 +164,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   // focus follows only a key press, as a scripted move after a click inherits the ring of any earlier key press
   const phone = useIsPhone();
   const [tall, setTall] = useState(false);
+  useLayoutEffect(() => { setTall(false); }, [phone, message.id, message.card?.subtitle, message.card?.options?.length, showDetails]);
   // a card folding stays tall until it is gone; it opens again at its usual height
   const [wasFolded, setWasFolded] = useState(folded);
   // "on" while a finger opens the card from its row; "drop" puts it away at once when the finger lets it back
@@ -229,6 +230,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     }
     if (!was) flushSync(() => {
       setGlowing(false);
+      setTall(false);
       setPeek("on");
     });
     const folds = peekFolds();
@@ -285,12 +287,13 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   useDockFold(folded ? "row" : lifted ? "tall" : "card", (next) => {
     if (next === "card" && folded) land();
     if (next !== "tall") return fold(next === "row");
+    if (showsAll(region.current)) return;
     grownFrom.current = region.current?.offsetHeight ?? 0;
     setTall(true);
   }, grow);
   const fitCard = useCallback((card: HTMLDivElement | null) => {
     region.current = card;
-    return lifted ? fitTall(card) : fitChoices(card);
+    return lifted ? fitTall(card, () => setTall(false)) : fitChoices(card);
     // a phone's rows and a desktop's pills are different lists, so crossing the breakpoint fits the new one
   }, [lifted, phone, showDetails]);
   // the card grows from where it was on the clock its swipe lands on (useSheetSwipe), so its top edge never moves back
@@ -536,6 +539,12 @@ const PHONE_KEPT_LINES = 5;
 // the short page of styles.css, where the message box shares its height out by rows
 const SHORT_PAGE = 600;
 
+/** A card with nothing cut has no tall size to go to: it would rest there looking the same, deaf to the next swipe up. */
+function showsAll(card: HTMLElement | null): boolean {
+  const parts = [...card?.querySelectorAll<HTMLElement>("[data-question-body], [data-term-choices]") ?? []];
+  return parts.some((part) => part.clientHeight > 0) && !card!.hasAttribute("data-tight") && parts.every((part) => part.scrollHeight - part.clientHeight <= 1);
+}
+
 /** CARD_REST for a card with a head of its own, whose sentence may wrap: border and padding, its parts and the gaps. */
 function restOf(card: HTMLElement): number {
   const parts = [...card.querySelectorAll<HTMLElement>("[data-card-part]")];
@@ -554,13 +563,19 @@ function fitChoices(card: HTMLDivElement | null) {
   const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
   const answersOnly = Boolean(card?.querySelector("[data-card-part]"));
   if (!card || !body || typeof ResizeObserver === "undefined") return;
-  let pane = card.parentElement;
+  let pane = card.closest<HTMLElement>("[data-composer-tray]") ?? card.parentElement;
   // a dragged card's tray shows its overflow (motion.css), so the tray counts by name too
   while (pane && !pane.matches("[data-composer-tray]") && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  // a fit lays the card out five times over, so one that would read the same again is left out
+  const given = () => [window.innerWidth, window.innerHeight, getComputedStyle(body).lineHeight, card.offsetWidth, restOf(card), body.offsetHeight, body.scrollHeight, choices?.offsetHeight, choices?.scrollHeight, pane && Math.round(overflowAtRest(card, pane) - card.offsetHeight)].join();
+  let fitted = "";
   const fit = () => {
-    const line = parseFloat(getComputedStyle(body).lineHeight) || LINE;
+    if (fitted && given() === fitted) return;
+    size();
+    fitted = given();
+  };
+  const size = () => {
     const phone = isPhone();
-    const rest = restOf(card);
     // the tray's own cap (30dvh on a phone) is below what three lines and the choices need, and would read as no room
     if (choices && pane) pane.style.maxHeight = phone ? "none" : "";
     // the last fit's snap would be read back as the window's own height
@@ -569,13 +584,17 @@ function fitChoices(card: HTMLDivElement | null) {
     if (choices) {
       // the last fit's min-height would be read back as the text's own height
       body.style.minHeight = "";
-      const kept = Math.min(body.scrollHeight, KEPT_LINES * line);
-      body.style.minHeight = `${kept}px`;
       choices.style.maxHeight = choices.style.overflowY = "";
       choices.removeAttribute("data-plain");
+    }
+    const line = parseFloat(getComputedStyle(body).lineHeight) || LINE;
+    if (choices) {
+      const rest = restOf(card);
+      const kept = Math.min(body.scrollHeight, KEPT_LINES * line);
       let tall = choices.offsetHeight;
       // the squeeze below takes a phone's extra lines back first, down to the three kept
       const opened = phone ? Math.max(kept, Math.min(body.scrollHeight, PHONE_LINES * line)) : kept;
+      body.style.minHeight = `${kept}px`;
       card.style.maxHeight = `max(30dvh, ${tall + rest + opened}px)`;
       const over = pane ? overflowAtRest(card, pane) : 0;
       if (over > 0) {
@@ -623,8 +642,8 @@ function fitChoices(card: HTMLDivElement | null) {
     const shown = body.offsetHeight;
     const whole = Math.floor(shown / line + 0.02) * line;
     if (phone && body.scrollHeight > shown + 1 && whole >= line && whole < shown) body.style.maxHeight = `${whole}px`;
-    markCut(body);
     if (choices) markCut(choices);
+    markCut(body);
   };
   fit();
   const watch = new ResizeObserver(fit);
@@ -633,7 +652,7 @@ function fitChoices(card: HTMLDivElement | null) {
   const fold = card.closest("[data-fold]");
   // the card's own glow ends here too, and a fit mid-drag would read the dragged tray as room
   const landed = (event: Event) => {
-    if (event.target === fold) fit();
+    if (event.target === fold && fold?.getAttribute("data-fold") !== "closing") fit();
   };
   window.addEventListener("resize", fit);
   fold?.addEventListener("animationend", landed);
@@ -658,18 +677,26 @@ function fitChoices(card: HTMLDivElement | null) {
   };
 }
 
-/** A tall card takes the room the composer's column gives while it holds one (Composer.tsx): its question scrolls and its choices keep their own cap, so nothing here is measured. */
-function fitTall(card: HTMLDivElement | null) {
+/** A tall card takes the room the composer's column gives it while its choices keep their own cap. */
+function fitTall(card: HTMLDivElement | null, refit: () => void) {
   const body = card?.querySelector<HTMLElement>("[data-question-body]");
   const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
   if (!card || !body) return;
   // fitChoices' sizes would hold the card at its old height
+  card.removeAttribute("data-tight");
   card.style.maxHeight = body.style.maxHeight = body.style.minHeight = "";
   if (choices) {
     choices.style.maxHeight = choices.style.overflowY = "";
     choices.removeAttribute("data-plain");
   }
+  const dock = card.closest<HTMLElement>("[data-dock-card]");
+  const tray = dock?.parentElement;
+  // Only the space outside the moving dock and the choices can change the fit during a lift.
+  const outside = () => tray && dock ? tray.offsetHeight - dock.offsetHeight : 0;
+  const before = outside();
+  const rows = choices?.offsetHeight;
   const cut = () => {
+    if (choices?.offsetHeight !== rows || Math.abs(outside() - before) > 1) return refit();
     markCut(body);
     if (choices) markCut(choices);
   };
@@ -677,7 +704,15 @@ function fitTall(card: HTMLDivElement | null) {
   const watch = new ResizeObserver(cut);
   watch.observe(body);
   if (choices) watch.observe(choices);
+  if (tray) watch.observe(tray);
+  // A new viewport can fit the whole question at normal height, where a pull up must still move it.
+  const { innerWidth, innerHeight } = window;
+  const resize = () => {
+    if (window.innerWidth !== innerWidth || window.innerHeight !== innerHeight) refit();
+  };
+  window.addEventListener("resize", resize);
   return () => {
+    window.removeEventListener("resize", resize);
     watch.disconnect();
     card.style.height = "";
   };
@@ -717,9 +752,14 @@ function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (c
       chips.hidden = chips.scrollWidth > chips.clientWidth;
       if (count.current) count.current.hidden = !chips.hidden;
     };
+    let width = row.clientWidth;
     fit();
     if (typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(fit);
+    const watch = new ResizeObserver(() => {
+      if (row.clientWidth === width) return;
+      width = row.clientWidth;
+      fit();
+    });
     watch.observe(row);
     return () => watch.disconnect();
   }, [options]);

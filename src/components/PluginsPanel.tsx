@@ -11,6 +11,7 @@ import { t as translate, useI18n, type Translate } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { TabScroll } from "./TabScroll";
 import { readCachedInventory, writeCachedInventory } from "@/lib/connected-apps-cache";
+import { useReturnFocus } from "@/lib/return-focus";
 import { serverWords } from "@/lib/server-error-text";
 
 interface ToolkitCard {
@@ -347,9 +348,9 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
     };
   }, [loadConnectionInventory]);
 
+  useReturnFocus(dialogRef, !closing);
   useEffect(() => {
     if (closing) return;
-    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     const focusable = () =>
       Array.from(
@@ -387,7 +388,6 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      returnFocus?.focus();
     };
   }, [closing, dispatch]);
 

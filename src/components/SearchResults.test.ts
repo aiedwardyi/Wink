@@ -30,9 +30,11 @@ describe("SearchResults", () => {
   it.each([
     { canceled: true, status: 200, clears: false, error: null },
     { canceled: false, status: 200, clears: true, error: null },
+    { canceled: false, status: 200, edits: ["다음"], clears: false, error: null },
+    { canceled: false, status: 200, edits: ["", "needle"], clears: false, error: null },
     { canceled: true, status: 409, clears: false, error: null },
     { canceled: false, status: 409, clears: false, error: "Wink couldn't finish that. Try again." },
-  ])("handles a held landing with status $status (canceled: $canceled)", async ({ canceled, status, clears, error }) => {
+  ])("handles a held landing with status $status (canceled: $canceled, edits: $edits)", async ({ canceled, status, edits = [], clears, error }) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const bot = { id: "scout", threadId: "scout-thread", name: "Scout", color: "blue", messages: [] };
     const other = { ...bot, id: "other", threadId: "other-thread", name: "Other" };
@@ -66,6 +68,7 @@ describe("SearchResults", () => {
       await vi.waitFor(() => expect(host.textContent).toContain("needle here"));
       await act(async () => host.querySelector<HTMLButtonElement>("[data-search-results] button")!.click());
       expect(release).toBeTypeOf("function");
+      for (const text of edits) await act(async () => render(text));
       if (canceled) {
         await act(async () => {
           store.dispatch({ type: "select", id: other.id });

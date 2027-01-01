@@ -521,6 +521,23 @@ describe("Recently deleted", () => {
     }
   });
 
+  it("gives the cursor back to the field it came from when Recently deleted closes", async () => {
+    bots = [bot("ada", "Ada", false)];
+    trash = [trashRow("atlas", "Atlas", 23)];
+    const view = await renderSidebar();
+    const field = document.body.appendChild(document.createElement("textarea"));
+    try {
+      field.focus();
+      await openRecentlyDeleted();
+      expect(document.activeElement === dialog()).toBe(true);
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      expect(document.activeElement === field).toBe(true);
+    } finally {
+      field.remove();
+      await act(async () => view.root.unmount());
+    }
+  });
+
   it("restores one bot, selects it and says it is restored", async () => {
     bots = [bot("ada", "Ada", false)];
     trash = [trashRow("atlas", "Atlas", 23), trashRow("nova", "Nova", 1)];

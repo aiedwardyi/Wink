@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { Message } from "@/state/store";
-import { isAppMakerSend } from "../../shared/app-maker";
+import { isAppMakerSend, isFetchLine, orderOf } from "../../shared/app-maker";
 
 /** The six in their order; the names are the ones the usage counters know. */
 export const START_LINES = ["build", "phone", "friend", "duo", "model", "point"] as const;
@@ -20,6 +20,11 @@ export type StartFlow = {
   done: StartLine[];
   /** The newest row at that moment: what the line brought stands below it. */
   after?: string;
+  /** The local Make or Fetch keeps this id when the server replaces its row. */
+  sendId?: string;
+  /** Only this screen can leave its own orders, including ones still in the queue. */
+  left?: string[];
+  written?: string[];
   /** In the bot's chat the room a line opened, in that room the bot whose chat has the six. */
   room?: string;
   bot?: string;
@@ -118,8 +123,9 @@ export function landStart(threadId: string, now: Landing | null = "open") {
   } catch { /* this window still knows it */ }
   tell();
 }
+export const onStartPhone = () => !window.ogb && /Android|iPhone|iPod|iPad|Mobile/i.test(navigator.userAgent);
 export function useLanded(threadId: string) {
-  const now = () => hasLanded(threadId);
+  const now = () => hasLanded(threadId) && onStartPhone();
   return useSyncExternalStore(watch, now, now);
 }
 
@@ -135,11 +141,17 @@ export function useStartFlow(threadId: string) {
 function setStartFlow(threadId: string, flow: StartFlow) {
   keep({ ...all(), [threadId]: flow });
 }
-/** A line starts: its own tick goes, the others stay, and nothing else of the line before. */
+/** A line starts: its own tick goes, the others stay. */
 export function beginStartFlow(threadId: string, line: StartLine | undefined, more: Partial<StartFlow> = {}) {
   if (hasLanded(threadId)) landStart(threadId, startLanding(threadId) === "asked" ? "no" : null);
   const before = startFlow(threadId);
-  setStartFlow(threadId, { open: before?.open, ...more, line, done: before?.done.filter((each) => each !== line) ?? [] });
+  const left = line && before?.sendId ? [...before.left ?? [], before.sendId] : before?.left;
+  setStartFlow(threadId, { open: before?.open, left, ...more, line, done: before?.done.filter((each) => each !== line) ?? [] });
+}
+export function wroteHere(threadId: string, sendId: string) {
+  if (hasLanded(threadId) && onStartPhone()) return beginStartFlow(threadId, undefined, { after: sendId, open: false });
+  const flow = startFlow(threadId);
+  if (flow && !flow.written?.includes(sendId)) patchStartFlow(threadId, { written: [...flow.written ?? [], sendId], open: false });
 }
 /** The first card takes it from here, also in a chat that shows none. */
 export const pressStart = (threadId: string, press: StartFlow["press"]) => beginStartFlow(threadId, typeof press === "string" ? press : undefined, { press });
@@ -168,17 +180,67 @@ export function endStartFlows() {
 
 /** The rows a line brought: everything below the one that was newest at its start. */
 export function rowsSince(rows: readonly Message[], after: string | undefined): readonly Message[] {
-  return after ? rows.slice(rows.findIndex((row) => row.id === after) + 1) : rows;
+  if (!after) return rows;
+  const at = rows.findIndex((row) => row.sendId === after || row.id === after);
+  return at < 0 ? [] : rows.slice(at + 1);
 }
 /** The phone this chat's code brought in ordered something here. Its order can be here before the PC hears that the phone is in. */
+const fromPhone = (row: Message) => isAppMakerSend(row) && /^app-maker-(?:scan|phone|ideas)-/.test(row.sendId!);
+const phoneOrder = (flow: StartFlow, since: readonly Message[]) =>
+  flow.line === "phone" && !flow.sendId ? since.findLast(fromPhone) : undefined;
 export const phoneOrdered = (flow: StartFlow | undefined, rows: readonly Message[]) =>
-  flow?.line === "phone" && rowsSince(rows, flow.after).some(isAppMakerSend);
+  Boolean(flow && phoneOrder(flow, rowsSince(rows, flow.after)));
+
+export const isStart = (row: Message): row is Message & { sendId: string } => isAppMakerSend(row) || isFetchLine(row);
+
+export function startRows(flow: StartFlow, rows: readonly Message[]) {
+  const since = rowsSince(rows, flow.after);
+  const order = flow.sendId ? rows.find((row) => row.sendId === flow.sendId) : phoneOrder(flow, since);
+  if (flow.sendId && !order) return [];
+  const current = order ? rows.slice(rows.indexOf(order)) : since;
+  if (flow.bot) return current;
+  const mixed = order && current.some((row) => row !== order && isStart(row));
+  return current.filter((row) => {
+    if (isStart(row)) return !order || row === order;
+    if (!row.answersCard && !row.card && !row.turnLineId && !(mixed && row.role === "bot" && row.kind === "text")) return true;
+    const line = questionLine(row, rows);
+    if (line && (order || flow.line === "phone") && isStart(line)) return line === order;
+    return line ? current.includes(line) : !row.turnLineId;
+  });
+}
+
+export function questionLine(asked: Message, rows: readonly Message[]) {
+  function* back() {
+    for (let at = rows.findLastIndex(row => row.id === asked.id); at >= 0; at--) yield rows[at]!;
+  }
+  return orderOf(back(), { id: "", role: "user", kind: "text", at: 0, answersCard: asked.answersCard || asked.id }).line;
+}
+
+/** The code and the question right after the scan stand alone. Hiding another screen's question there must never dismiss it in the shared chat. */
+export function questionsHere(flow: StartFlow | undefined, landed: boolean, open: readonly Message[], rows: readonly Message[]) {
+  const [own, left]: Message[][] = [[], []];
+  const alone = landed || flow?.line === "phone" && flow.sign && !flow.sendId && !phoneOrdered(flow, rows);
+  const here = open.filter((asked) => {
+    const line = questionLine(asked, rows);
+    if (!line || !isStart(line)) return true;
+    if (line.sendId === flow?.sendId) own.push(asked);
+    if (!flow?.left?.includes(line.sendId)) return !alone;
+    left.push(asked);
+  });
+  return { here, own, left };
+}
+function ofStart(flow: StartFlow, line: Message, rows: readonly Message[]) {
+  if (flow.sendId) return line.sendId === flow.sendId;
+  const since = rowsSince(rows, flow.after);
+  return flow.line === "build" ? isAppMakerSend(line) && since.includes(line) : phoneOrder(flow, since) === line;
+}
 /** What the bot asks on the way stands in the first card, not above the message box. More than one, or a long one, keeps its place there. */
 export function startQuestion(flow: StartFlow | undefined, open: readonly Message[], rows: readonly Message[]) {
   const [asked, second] = open;
   const options = asked?.card?.options?.length ?? 0;
   if (!flow || flow.line !== "build" && flow.line !== "phone" || second || !options || options > 4) return undefined;
-  return rowsSince(rows, flow.after).includes(asked) ? asked : undefined;
+  const line = questionLine(asked, rows);
+  return line && ofStart(flow, line, rows) ? asked : undefined;
 }
 
 export function setStartLight(threadId: string, light: StartLight | undefined) {

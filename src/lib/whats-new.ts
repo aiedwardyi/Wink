@@ -39,6 +39,7 @@ import askClip from "@/assets/whats-new/1.0.344-ask.mp4";
 import heliumClip from "@/assets/whats-new/1.0.347-helium.mp4";
 import heliumLightClip from "@/assets/whats-new/1.0.347-helium-light.mp4";
 import eventHorizonClip from "@/assets/whats-new/1.0.350-event-horizon.mp4";
+import introClip from "@/assets/whats-new/1.0.370-intro.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -46,10 +47,10 @@ import type { SkinId } from "./skins";
 type Copy = Record<LocaleId, string>;
 
 /** What Show me opens in this chat. */
-export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | "ask" | { skins: SkinId[] };
+export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | "ask" | "intro" | { skins: SkinId[] };
 
-/** Every tile after 1.0.278 is a moving clip plus a Show me that opens the feature; whats-new.test.ts enforces it. `how` and `still` only keep older tiles as they shipped. */
-export type WhatsNewTile = { clip: string; lightClip?: string; still?: true; title: Copy; line: Copy } & ({ show: WhatsNewTarget } | { how: Copy });
+/** Every tile after 1.0.278 is a moving clip plus a Show me that opens the feature; whats-new.test.ts enforces it. `how` and `still` only keep older tiles as they shipped. `wide` frames a 16:9 clip whole. */
+export type WhatsNewTile = { clip: string; lightClip?: string; still?: true; wide?: true; title: Copy; line: Copy } & ({ show: WhatsNewTarget } | { how: Copy });
 
 export type WhatsNewEntry = { title: Copy; tiles: [WhatsNewTile] | [WhatsNewTile, WhatsNewTile]; more: Copy };
 
@@ -481,6 +482,19 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.367": { tile: "none", reason: "The new start page shows itself to new people; no feature tile this release." },
   "1.0.368": { tile: "none", reason: "Skip in setup leads to the start page and the first app looks designed; no feature tile this release." },
   "1.0.369": { tile: "none", reason: "The phone speaks first after a scan, Folders, search, reading and phone fixes; no feature tile this release." },
+  "1.0.370": {
+    title: { en: "New in Wink 1.0.370", ko: "Wink 1.0.370 새 기능" },
+    tiles: [
+      {
+        clip: introClip,
+        wide: true,
+        title: { en: "The new intro", ko: "새로운 첫 화면" },
+        line: { en: "One line, and your bot does it.", ko: "한 줄이면 봇이 해줘요." },
+        show: "intro",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

@@ -101,6 +101,7 @@ type InternalRouteDeps = {
   otherWriter?: (threadId: string, messageId: string) => string | null;
   /** The last text the bot's current turn in that thread wrote. */
   turnText?: (botId: string, threadId: string) => string | undefined;
+  makeLineId?: (threadId: string) => string | undefined;
   notify: (notification: Notification | null, turnMs?: number, routineRun?: RoutineRun | null) => void;
   botCalls?: Pick<BotCalls, "blockers">;
   boardCalls?: Pick<BoardCalls, "hold" | "cleared" | "ask" | "ownStuck">;
@@ -618,11 +619,13 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (body.close && body.question.trim() && body.fromThreadId && connectorThread(body.fromBotId, body.fromThreadId) && !store.loaded(body.fromThreadId)) {
         await coldLoad(store, body.fromThreadId);
       }
+      // A held question may post after the next Make has started.
+      const turnLineId = deps.makeLineId?.(body.fromThreadId);
       const result = postAskUser(
         {
           bot: (id) => store.bot(id),
           conversation: connectorThread,
-          appendMessage: (threadId, message) => store.appendMessage(threadId, { ...message, ...guestCard(req) }),
+          appendMessage: (threadId, message) => store.appendMessage(threadId, { ...message, ...(turnLineId && { turnLineId }), ...guestCard(req) }),
           activePath: (threadId) => store.activePath(threadId),
           patchMessage: (threadId, messageId, patch) => store.patchMessage(threadId, messageId, patch),
           answering: (threadId, cardId) => deps.answering?.(threadId, cardId) ?? false,

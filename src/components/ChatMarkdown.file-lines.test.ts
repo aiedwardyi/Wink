@@ -13,7 +13,7 @@ import type { LiveSyncAuth, LiveSyncPeerClient } from "../../server/live-sync/au
 import { answerLink, askLink } from "../../server/live-sync/links";
 import { listenLocal } from "../../server/phone-relay/testing/net";
 import { botFiles, linkedFetch } from "../../server/testing/linked-fetch";
-import { closeAllTabs, closeShow, lastShown, linkedFileSrc, PANE_TAB_KEY, PANE_TABS_KEY, paneTabs, showPane, useShowItem } from "@/lib/show-pane";
+import { closeAllTabs, closeShow, lastShown, linkedFileSrc, PANE_TAB_KEY, PANE_TABS_KEY, paneTabs, showItem, showPane, takeLine, useShowItem } from "@/lib/show-pane";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { ShowPane } from "./ShowPane";
 
@@ -284,6 +284,24 @@ it("lines of a file on another PC stay one tab", async () => {
     await until(() => host.querySelector(".show-stage pre") && topLine() === `line ${line}`);
   }
   expect(paneTabs("t1")).toHaveLength(1);
+});
+
+it("a plain link replaces a pending jump to a line", () => {
+  const item = { threadId: "t1", path: "/w/plan.ts", kind: "text" as const };
+  showItem({ ...item, src: linkedFileSrc("t1", item.path + ":180") });
+  closeAllTabs("t1");
+  showItem(item);
+  expect(takeLine(item)).toBeUndefined();
+});
+
+it("keeps the newer link to an inactive file after an upgrade", () => {
+  const threadId = "inactive";
+  const tab = { threadId, path: "/w/plan.ts", kind: "text" };
+  const links = [1, 2].map(line => ({ ...tab, src: linkedFileSrc(threadId, tab.path + ":" + line) }));
+  const notes = { ...tab, path: "/w/notes.ts" };
+  localStorage.setItem(PANE_TABS_KEY, JSON.stringify({ [threadId]: [...links, notes] }));
+  localStorage.setItem(PANE_TAB_KEY, JSON.stringify({ [threadId]: notes }));
+  expect(paneTabs(threadId)).toEqual([links[1], notes]);
 });
 
 it("tabs saved one for each line come back as one", () => {

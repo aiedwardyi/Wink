@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { askStates } from "../shared/open-question.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { planCompaction } from "./context-compaction.ts";
 import { SendSequencer } from "./send-idempotency.ts";
@@ -24,7 +25,7 @@ function harness(opts: { activeTurn?: boolean; cold?: boolean } = {}) {
   const routes = createBotChatRoutes({
     cfg: {}, threadSyncGate: { enabled: false }, store, registry: new Map([["claude", { adapter: { capabilities: { queueing: true }, steer, interruptTurn: async () => {} } }]]),
     wireBot: () => ({}), wireTask: () => ({}), sendSequencer: new SendSequencer(), startTurn, noteTalked: noop, pullSyncedThread: noop,
-    resolveReplyTarget: () => undefined, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
+    resolveReplyTarget: (_: string, id?: string) => store.activePath(bot.threadId).find((row) => row.id === id), ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(opts.activeTurn || store.bot(bot.id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: noop,
     routines: { activeRunForBot: () => null }, taskResumes: { forgetThread: noop }, closeOpenApprovals: noop, clientMessage: (message: unknown) => message,
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);
@@ -45,6 +46,49 @@ it("an idle tap starts the same turn and marks the line with its card", async ()
   const h = harness();
   await h.send({ text: "Can't tonight", cardId: h.card.id });
   expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "Can't tonight", expect.objectContaining({ answersCard: h.card.id })]);
+});
+
+it.each(["", "gone"])("a waiting line cannot answer a different question on delivery: %j", async shownQuestion => {
+  const h = harness({ activeTurn: true });
+  const body = { text: "Sure", shownQuestion, sendId: "send-waiting-line-01" };
+  const { queueId } = await h.send(body);
+  expect(queueId).toBeTruthy();
+  expect((await h.send(body)).queueId).toBe(queueId);
+  drainSteeredMessages(h.store, vi.fn());
+  expect(h.last()).toMatchObject({ text: body.text, answersCard: "" });
+  expect(askStates(h.store.activePath(h.bot.threadId)).get(h.card)?.state).toBe("waiting");
+});
+
+it.each(["Sure", "sure", "2", "일기", "Not now"])("matches %s as before when the question is visible", async text => {
+  const h = harness();
+  const asked = h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "options", card: { ...h.card.card!, subtitle: "Which?", options: ["일기", "Sure"] } });
+  const expected = askStates([asked, { role: "user", kind: "text", text }]).get(asked)?.state;
+  h.busy();
+  await h.send({ text, shownQuestion: asked.id });
+  expect(h.last().answersCard).toBe(expected === "answered" ? asked.id : "");
+});
+
+it("keeps a visible question above the loaded tail when a newer one arrives before delivery", async () => {
+  const h = harness();
+  const { threadId } = h.bot;
+  for (let i = 0; i < 220; i++) h.store.appendMessage(threadId, { role: "bot", kind: "text", text: String(i) });
+  const next = h.store.appendMessage(threadId, { role: "bot", kind: "options", card: { ...h.card.card!, subtitle: "Lunch?" } });
+  h.busy();
+  await h.send({ text: "Sure", shownQuestion: h.card.id });
+  expect(h.last().answersCard).toBe(h.card.id);
+  expect(askStates(h.store.activePath(threadId)).get(next)?.state).toBe("waiting");
+});
+
+it.each([
+  ["answers the question on screen", "shown", "answered"],
+  ["leaves a question swiped away alone", "", "waiting"],
+])("a typed answer sent as a reply %s", async (_, shown, state) => {
+  const h = harness();
+  const said = h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "I need to book." });
+  await h.send({ text: "Sure", shownQuestion: shown && h.card.id, replyToId: said.id });
+  const [, text, options] = h.startTurn.mock.calls[0] as [string, string, { answersCard?: string }];
+  h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text, answersCard: options.answersCard });
+  expect(askStates(h.store.activePath(h.bot.threadId)).get(h.card)?.state).toBe(state);
 });
 
 it("refuses an unknown or non-question cardId and saves nothing", async () => {

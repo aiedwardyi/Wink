@@ -90,16 +90,16 @@ const roomOf = (id: string): Group => ({
 
 const COPY = {
   en: {
-    phone: "Come along on my phone.",
-    friend: "Let's bring a friend.",
-    other: "Change your brain.",
+    phone: "Use Wink on my phone.",
+    friend: "Start multiplayer.",
+    other: "Switch AI model.",
     otherTitle: "Same chat, another AI. Pick one?",
     allSix: "Menu",
   },
   ko: {
-    phone: "폰에서도 같이 해요.",
-    friend: "친구도 불러요.",
-    other: "다른 AI로 바꿔 볼래요.",
+    phone: "폰에서도 Wink 쓸래요.",
+    friend: "멀티플레이 시작해요.",
+    other: "AI 모델 바꿀래요.",
     otherTitle: "대화는 그대로, AI만 바꿔요. 골라 볼까요?",
     allSix: "메뉴",
   },

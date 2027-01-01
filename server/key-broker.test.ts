@@ -200,6 +200,7 @@ describe("call_api", () => {
   it.each([
     ["mp3", "audio/mpeg"], ["wav", "audio/wav"], ["webm", "audio/webm"],
     ["png", "image/png"], ["JPG", "image/jpeg"], ["jpeg", "image/jpeg"], ["webp", "image/webp"],
+    ["mp4", "video/mp4"], ["MOV", "video/quicktime"],
     ["pdf", "application/pdf"], ["custom", "application/octet-stream"],
   ])("infers the multipart type for .%s", async (ext, type) => {
     const path = join(root, `upload.${ext}`);
@@ -376,6 +377,14 @@ describe("call_api", () => {
     expect(dirname(path)).toBe(join(root, "api-files"));
     expect(path).toMatch(/response-[0-9a-f]{8}\.mp3$/);
     expect(readFileSync(path, "utf8")).toBe("mp3-bytes");
+  });
+
+  it.each([["video/mp4", "mp4"], ["video/quicktime", "mov"]])("saves a %s response as .%s, up to 15 MB", async (type, ext) => {
+    const result = await callApi(request({}), keys, [root], reply("video-bytes", { status: 200, headers: { "content-type": type } }));
+    expect(result).toEqual({ status: 200, contentType: type, path: expect.stringMatching(new RegExp(`response-[0-9a-f]{8}\\.${ext}$`)) });
+    expect(readFileSync((result as { path: string }).path, "utf8")).toBe("video-bytes");
+    const big = reply("v".repeat(15 * 1024 * 1024 + 1), { status: 200, headers: { "content-type": type } });
+    await expect(callApi(request({}), keys, [root], big)).rejects.toMatchObject({ status: 502, message: "response exceeded the 15 MB limit" });
   });
 
   it("never puts a key that is not a valid header value in the error", async () => {

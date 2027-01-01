@@ -25,7 +25,7 @@ import { askById, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAsks, roo
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomBotEntries, roomPeople, roomsDatabase, stopRoom } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, removeRoomPerson, removeRoomTeamBot, roomCouncilsChanged } from "./door.ts";
 import * as roomDoor from "./door.ts";
-import { broadcastDoorDeleted, broadcastDoorEntry, ENDED_FLUSH_MS, endDoorPerson, goLive, HEARTBEAT_MS, MAX_BACKLOG_BYTES, openDoorStream, setTeamBotsWorking, teamBotTurns, writeFrame, type DoorFrame } from "./door-streams.ts";
+import { broadcastDoorDeleted, broadcastDoorEntry, ENDED_FLUSH_MS, endDoorPerson, goLive, HEARTBEAT_MS, MAX_BACKLOG_BYTES, openDoorStream, setTeamBotsWorking, teamBotsWorking, teamBotTurns, writeFrame, type DoorFrame } from "./door-streams.ts";
 import { deleteRoomFile, saveRoomStream } from "./files.ts";
 import { hostedRoomView } from "./guards.ts";
 import { closeInvitesDb, createInvite, joinRoom, ownerRoomCode, revokeGuestKeys, roomCode, roomInvites, shortRoomCode } from "./invites.ts";
@@ -592,7 +592,7 @@ describe("a shared bot group", () => {
     let beside = [{ id: bolt.id, since: 5_000, slot }];
     configureRoomDoor({
       store, hostName: () => "Casey", replying: () => beside,
-      turnLine: (threadId) => threadId === slot ? { from: { botId: bolt.id }, turnLineId: row(quick.id) } : { from: { botId: atlas.id }, turnLineId: row(long.id) },
+      turnLine: (threadId) => threadId === slot ? { from: { botId: bolt.id }, turnLineId: row(quick.id) } : { from: { botId: atlas.id }, turnLineId: row(long.id), since: 3_000 },
     });
     store.patchGroup(group.id, { busyBotId: atlas.id });
     store.appendMessage(group.threadId, { role: "bot", kind: "activity", from: { botId: atlas.id, name: "Atlas", color: "blue" }, tool: { name: "Bash" } });
@@ -604,7 +604,7 @@ describe("a shared bot group", () => {
       return frames.flatMap((frame) => (frame.kind === "status" ? [frame.working] : []))[0];
     };
     expect(await working()).toEqual([
-      { id: atlas.id, since: expect.any(Number), asker: "host", askId: long.id, step: expect.any(String) },
+      { id: atlas.id, since: 3_000, asker: "host", askId: long.id, step: expect.any(String) },
       { id: bolt.id, since: 5_000, asker: `person:${personId}`, askId: quick.id },
     ]);
     beside = [];
@@ -613,9 +613,35 @@ describe("a shared bot group", () => {
     expect(await working()).toEqual([]);
   });
 
+  it("keeps a teammate's bot's start over a lost stream, and begins its next work at zero", async () => {
+    const group = crew([]);
+    const { roomId } = group.hosted;
+    const { key, personId } = await joined(group, "Mina");
+    const pixel = addTeamBot(roomId, personId, "Pixel", "blue", []).id;
+    let now = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const since = (ask?: string) => {
+      setTeamBotsWorking(roomId, personId, ask === undefined ? [] : [pixel], () => ask || undefined);
+      return teamBotsWorking(roomId)[0]?.since;
+    };
+    expect(since("e1")).toBe(1_000);
+    now = 60_000;
+    const stream = await openStream(roomId, key, 0);
+    expect(teamBotsWorking(roomId)).toEqual([]);
+    expect(since("e1")).toBe(1_000);
+    expect(since("")).toBe(1_000);
+    await shut(stream);
+    expect(teamBotsWorking(roomId)).toEqual([]);
+    expect(since("")).toBe(1_000);
+    expect(since("e1")).toBe(1_000);
+    expect(since("e2")).toBe(60_000);
+    now = 90_000;
+    expect(since()).toBeUndefined();
+    expect(since("e2")).toBe(90_000);
+  });
+
   it("passes on the message a teammate's bot works on, and takes a list that names none", async () => {
     const { addTeamBot } = await import("./team-bots.ts");
-    const { teamBotsWorking } = await import("./door-streams.ts");
     const group = crew([]);
     const { roomId } = group.hosted;
     const { key, personId } = await joined(group, "Mina");

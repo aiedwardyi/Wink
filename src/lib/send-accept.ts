@@ -2,6 +2,7 @@
 // must not wait for POST or the SSE busy patch: startTurn still runs
 // prepareModelContext on the request path before the server flips busy.
 import { showWorkingDots } from "./turn-tail";
+import { isShownMessage } from "./shown-message";
 import { buffersForTurn, type TurnStreamState } from "./turn-stage";
 import type { Message } from "@/state/store";
 
@@ -98,6 +99,7 @@ export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liv
   const pending = new Map<string, { send: Message; index: number }[]>();
   const before = new Map<Message, Message[]>();
   const moved = new Set<Message>();
+  const hidden = new Map<string, { row: Message; place: { send: Message; index: number } }>();
   for (const row of messages) {
     const anchor = streamAnchor(row.sentAfterId);
     if (anchor && isOrderedSend(row) && !queued?.has(row.id)) {
@@ -110,9 +112,15 @@ export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liv
         if (waiting.length < count) waiting.push({ send: row, index });
         pending.set(turn, waiting);
       });
-    } else if (row.replyTurnId) {
-      const place = pending.get(row.replyTurnId)?.shift();
+    } else if (row.replyTurnId && (isShownMessage(row) || row.restated)) {
+      // A hidden answer still began above the send. Only the same words again stand there for it.
+      const first = hidden.get(row.replyTurnId);
+      const same = first?.row.text?.trim() === row.text?.trim() ? first : undefined;
+      const place = same?.place ?? pending.get(row.replyTurnId)?.shift();
       if (!place) continue;
+      if (same) moved.delete(same.row);
+      if (isShownMessage(row)) hidden.delete(row.replyTurnId);
+      else hidden.set(row.replyTurnId, { row, place });
       const replies = before.get(place.send) ?? [];
       replies[place.index] = row;
       before.set(place.send, replies);
@@ -406,9 +414,9 @@ export function settleAcceptedSend(
   return forgetAcceptedSend(accepted, threadId, sendId);
 }
 
-export function clearAcceptedThinking(accepted: AcceptedSends, threadId: string, keepPosting = false): AcceptedSends {
+export function clearAcceptedThinking(accepted: AcceptedSends, threadId: string, keepPosting = false, messages?: readonly Message[]): AcceptedSends {
   const prev = accepted[threadId] ?? [];
-  const next = prev.filter((entry) => entry.kind !== "thinking" || (keepPosting && entry.posting));
+  const next = prev.filter((entry) => entry.kind !== "thinking" || (keepPosting && entry.posting && !messages?.some((row) => row.role === "user" && !row.placeholder && row.sendId === entry.sendId)));
   if (next.length === prev.length) return accepted;
   const copy = { ...accepted };
   if (next.length) copy[threadId] = next;
@@ -417,13 +425,13 @@ export function clearAcceptedThinking(accepted: AcceptedSends, threadId: string,
 }
 
 /** Snapshot is authoritative: an idle thread must not keep Thinking locked. */
-export function dropIdleAcceptedThinking<T extends { threadId: string; busy?: boolean; busyBotId?: string | null }>(
+export function dropIdleAcceptedThinking<T extends { threadId: string; busy?: boolean; busyBotId?: string | null; messages?: readonly Message[] }>(
   accepted: AcceptedSends,
   subjects: readonly T[],
 ): AcceptedSends {
   return subjects.reduce(
     (next, subject) =>
-      subject.busy || subject.busyBotId ? next : clearAcceptedThinking(next, subject.threadId, true),
+      subject.busy || subject.busyBotId ? next : clearAcceptedThinking(next, subject.threadId, true, subject.messages),
     accepted,
   );
 }

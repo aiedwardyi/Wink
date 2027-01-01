@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { translate } from "@/lib/i18n";
 import { closeShow, closeTab, onTab, paneHop, showPane, usePaneOpen } from "@/lib/show-pane";
-import { pressStart, startFlow, tickStartFlow, useStartFlow, type StartLine } from "@/lib/start-flow";
+import { pressStart, startFlow, tickStartFlow, useStartFlow, wroteHere, type StartLine } from "@/lib/start-flow";
 import { duoLine } from "../../shared/start-cards";
 import { StoreProvider, useStoreDispatch, useStoreSelect, type Bot, type Group, type InstanceInfo, type Message } from "@/state/store";
 
@@ -363,6 +363,14 @@ it("goes from the line to three ideas with no press between, and says what it lo
   await event({ kind: "message", threadId: nova.threadId, message: { id: "ideas", parentId: "said", at: Date.now(), role: "bot", kind: "options", card: { title: "Nova asks", subtitle: "Which one?", options, askUser: true } } satisfies Message });
   await vi.waitFor(() => expect([...card()!.querySelectorAll("button b")].map((each) => each.textContent)).toEqual(options));
   expect(card()?.querySelector(".start-strip")).toBeNull();
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  await event({ kind: "bot", bot: { id: nova.id, threadId: nova.threadId, busy: false, activity: "idle" } });
+  await vi.waitFor(() => expect(bar()).toContain("pick an idea"));
+  await allSix();
+  await press("build");
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  expect([...card()!.querySelectorAll("button b")].map((each) => each.textContent)).toEqual(options);
+  expect(posts("/messages")).toHaveLength(1);
 });
 
 it("shuts the friend's side pane on the way back to all six and opens it again on the way in", async () => {
@@ -424,7 +432,10 @@ it.each(['<attached-image path="C:/cat.png" />', '<attached-file path="C:/cat.pn
 
 it("closes the page for nobody who only typed on", async () => {
   await asked();
-  for (const [parentId, id] of [["said", "one"], ["one", "two"], ["two", "three"]]) await event({ kind: "message", threadId: nova.threadId, message: { id, parentId, at: Date.now(), role: "user", kind: "text", text: id } satisfies Message });
+  for (const [parentId, id] of [["said", "one"], ["one", "two"], ["two", "three"]]) {
+    await act(async () => wroteHere(nova.threadId, id));
+    await event({ kind: "message", threadId: nova.threadId, message: { id, parentId, sendId: id, at: Date.now(), role: "user", kind: "text", text: id } satisfies Message });
+  }
   await vi.waitFor(() => expect(host.querySelector("[data-start-bar]")).toBeNull());
   expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith("/api/about-you/start-card"))).toEqual([]);
 });
@@ -822,6 +833,22 @@ it("makes the link in the same group when sharing failed, and asks to send none 
   expect(copied).toEqual(["https://wink.test/r/1"]);
 });
 
+it("asks again when the group appeared before its invite address failed", async () => {
+  const { copied } = sharing();
+  const release = hold("/guest-link", () => Response.json({ on: true, open: true, guests: [] }));
+  await press("friend");
+  await vi.waitFor(() => expect(posts("/guest-link")).toHaveLength(1));
+  const room = roomOf("room-1");
+  await event({ kind: "group", group: { ...room, friend: { lead: nova.id, threadId: room.threadId, locale: "en" }, hosted: { roomId: "host" }, visitors: { since: 1, here: 0 } } });
+  await release();
+  await vi.waitFor(() => expect(bar()).toContain("It stopped. Try once more"));
+  await allSix();
+  await press("friend");
+  await inRoom("room-1");
+  expect(posts("/guest-link")).toHaveLength(2);
+  expect(copied).toEqual(["https://wink.test/r/1"]);
+});
+
 it("makes a new link in the same group after End link", async () => {
   const { copied } = sharing();
   await press("friend");
@@ -908,7 +935,7 @@ it("starts the two bots again, once, when their first line was refused", async (
 
 const broke = (id: string, parentId: string): Message => ({ id, parentId, at: Date.now(), role: "bot", kind: "activity", tool: { name: "error: Request failed", ok: false } });
 
-it("tries the chosen checklist again on Go on after an error", async () => {
+it("tries the chosen checklist again on Continue after an error", async () => {
   await asked();
   const said = (message: Message) => event({ kind: "message", threadId: nova.threadId, message });
   await said({ id: "ideas", parentId: "said", at: 2, role: "bot", kind: "options", card: { title: "Nova asks", subtitle: "Which one?", options: ["Daily checklist", "Timer"], askUser: true } });

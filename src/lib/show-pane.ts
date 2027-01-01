@@ -78,7 +78,8 @@ let terminal: string | null = null;
 let folders: string | null = null;
 // Activity is a session pick only. Older builds discard all saved tabs on an unknown name.
 const activityPicks = new Set<string>();
-let groupTab: { threadId: string; tab: "people" | "activity"; guestLink?: boolean } | null = null;
+type MemberAction = "guestLink" | "addBot";
+let groupTab: { threadId: string; tab: "people" | "activity"; action?: MemberAction } | null = null;
 let workerFocus: { threadId: string; workerId?: string; seq: number } | null = null;
 let workerFocusSeq = 0;
 const last = new Map<string, ShowItem>();
@@ -153,7 +154,9 @@ export function paneTabs(threadId: string): PaneEntry[] {
     const unique = new Map<string, PaneEntry>();
     for (const tab of saved(PANE_TABS_KEY, z.array(openedTab))[threadId] ?? (selected ? [selected] : NO_TABS)) {
       const key = tabKey(tab);
-      if (!unique.has(key) || (typeof tab === "object" && typeof selected === "object" && tab.path === selected.path && tab.src === selected.src)) unique.set(key, tab);
+      const prior = unique.get(key);
+      if (typeof prior === "object" && typeof selected === "object" && prior.path === selected.path && prior.src === selected.src) continue;
+      unique.set(key, tab);
     }
     tabs = [...unique.values()];
     for (const [tab, at] of saved(OWN_TABS_KEY, ownTabs)[threadId]?.at ?? []) tabs = tabs.toSpliced(at, 0, tab);
@@ -163,6 +166,8 @@ export function paneTabs(threadId: string): PaneEntry[] {
 }
 
 function keepTabs(threadId: string, tabs: PaneEntry[]) {
+  const keys = new Set(tabs.map(tabKey));
+  for (const tab of opened.get(threadId) ?? []) if (typeof tab !== "string" && !keys.has(tabKey(tab))) lines.delete(viewKey(tab));
   opened.set(threadId, tabs);
   const kept = tabs.filter((tab) => !farTab(tab));
   save(PANE_TABS_KEY, z.array(openedTab), threadId, kept.filter((tab) => !isOwn(tab)));
@@ -284,29 +289,31 @@ export function showGroupTab(threadId: string, tab: "people" | "activity") {
 }
 
 /** Opens this group's side pane straight on the Members tab. */
-export function openGroupPeople(threadId: string) {
+export function openGroupPeople(threadId: string, action?: MemberAction) {
   if (!paneOpen(threadId)) openWorkers(threadId);
   showGroupTab(threadId, "people");
+  if (action) {
+    groupTab = { threadId, tab: "people", action };
+    emit();
+  }
 }
 
 /** Opens Members at this group's guest link. */
 export function openGuestLink(threadId: string) {
-  openGroupPeople(threadId);
-  groupTab = { threadId, tab: "people", guestLink: true };
-  emit();
+  openGroupPeople(threadId, "guestLink");
 }
 
-/** Runs `show` once for each `openGuestLink`, also for the one that opened the tab. */
-export function useGuestLinkAsk(threadId: string, show: () => void) {
+/** Also take the request that opened the tab before its controls mounted. */
+export function useMemberAction(threadId: string, action: MemberAction, show: () => void) {
   useEffect(() => {
     const take = () => {
-      if (groupTab?.threadId !== threadId || !groupTab.guestLink) return;
-      groupTab.guestLink = false;
+      if (groupTab?.threadId !== threadId || groupTab.action !== action) return;
+      groupTab.action = undefined;
       show();
     };
     take();
     return subscribe(take);
-  }, [threadId]);
+  }, [threadId, action]);
 }
 
 export const groupTabThread = () => groupTab?.threadId;
@@ -376,6 +383,7 @@ export function takeLine(item: ShowItem): number | undefined {
 /** A file click refreshes its preview, at its link's line, and pulses it if already showing. Tab selection does neither. */
 export function showItem(next: ShowItem, explicit = true) {
   pick(next.threadId, next);
+  if (explicit) lines.delete(viewKey(next));
   const line = explicit && next.kind === "text" && /:(\d+)(?::\d+)?$/.exec(askedPath(next) ?? "");
   if (line && !next.path.endsWith(line[0])) lines.set(viewKey(next), Number(line[1]));
   if (explicit) fileViews.get(viewKey(next))?.();

@@ -38,8 +38,8 @@ type DraftRestore = { text: string; attachments: Attachment[] };
 type DraftRestoreListener = (draft: { text?: string; attachments: SetStateAction<Attachment[]> }) => void;
 const restoreListeners = new Map<string, Set<DraftRestoreListener>>();
 /** The words in each box open here: the stored ones can be another window's. */
-const openBoxes = new Map<string, string>();
-const boxWords = (id: string): string => openBoxes.get(id) ?? storedDraft(id);
+const openBoxes = new Map<string, DraftRestore>();
+const boxWords = (id: string): string => openBoxes.get(id)?.text ?? storedDraft(id);
 export interface FailedComposerSend {
   id: string;
   sendId: string;
@@ -55,6 +55,8 @@ export interface FailedComposerSend {
   picks?: MentionPick[];
   /** The group question this line was typed for. */
   questionId?: string;
+  /** Empty means no question was shown. Older senders leave it out. */
+  shownQuestion?: string;
   /** Its chips, when some of their files never reached the PC: Retry uploads those first. */
   attachments?: Attachment[];
   /** The files the box took for it. */
@@ -304,7 +306,8 @@ function saveEntry(store: Store, key: TypedKey, id: string, value: unknown, befo
 }
 
 export function setDraft(store: Store, id: string, text: string, caret?: number): void {
-  if (openBoxes.has(id)) openBoxes.set(id, text);
+  const box = openBoxes.get(id);
+  if (box) box.text = text;
   const mentionIds = mentionPicks(id);
   // an emptied composer drops its entry rather than storing "" forever
   const pasted = pasteMarks(id, text, caret);
@@ -899,17 +902,20 @@ function prependPicks(id: string, text: string, first: string, ids?: readonly st
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
   const [first, ...rest] = sends;
   if (!first) return;
+  const returned = new Set(first.attachments.map(chip => chip.id));
+  const box = openBoxes.get(id);
+  const shared = box?.text === first.text && box.attachments.some(chip => returned.has(chip.id));
   const shift = first.text.trim() ? first.text.length + 2 : 0;
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
-  const text = [first.text, boxWords(id)].filter((part) => part.trim()).join("\n\n");
+  const text = shared ? first.text : [first.text, boxWords(id)].filter((part) => part.trim()).join("\n\n");
   restorePastes(id, first.requestText, first.pasted);
-  prependPicks(id, text, first.text, first.mentionIds, first.mentionAt, first.picks);
+  if (!shared) prependPicks(id, text, first.text, first.mentionIds, first.mentionAt, first.picks);
   restoreComposerDraft(id, {
     text,
     attachments: (chips) => [
       ...first.attachments,
-      ...chips.map((a) => (a.kind === "paste" && a.at !== undefined ? { ...a, at: a.at + shift } : a)),
+      ...chips.filter(a => !returned.has(a.id)).map((a) => (a.kind === "paste" && a.at !== undefined && !shared ? { ...a, at: a.at + shift } : a)),
     ],
   });
   chipFiles.toBox(first.attachments);
@@ -969,6 +975,7 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
     (send.after === undefined || typeof send.after === "boolean") &&
     isIdList(send.mentionIds) &&
     (send.questionId === undefined || typeof send.questionId === "string") &&
+    (send.shownQuestion === undefined || typeof send.shownQuestion === "string") &&
     (send.attachments === undefined || (Array.isArray(send.attachments) && send.attachments.every(isAttachment))) &&
     (send.sending === undefined || isUnconfirmedSend(send.sending))
   );
@@ -1053,6 +1060,8 @@ export type UnconfirmedRecord = FailedComposerSend & { sending: UnconfirmedSend 
  * this copy is for a page the phone throws away first. */
 export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): boolean {
   ended.delete(input.sendId);
+  const chips = input.sending.attachments;
+  if (input.sending.unsent && chips?.some((chip) => chip.kind === "paste") && composeMessage(input.text, chips) === input.requestText) input = { ...input, requestText: "" };
   return changeStoredSends(id, (stored) => [
     ...stored.filter((send) => !(send.sending && send.sendId === input.sendId)),
     { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` },
@@ -1070,7 +1079,10 @@ export const unconfirmedSends = () => unconfirmedIn(read(getStore(), FAILED_SEND
 
 function unconfirmedIn(all: Values): { draftId: string; send: UnconfirmedRecord }[] {
   return Object.keys(all).flatMap((draftId) =>
-    storedSends(all, draftId).flatMap((send) => (send.sending ? [{ draftId, send: { ...send, sending: send.sending } }] : [])),
+    storedSends(all, draftId).flatMap((send) => {
+      if (!send.requestText && send.sending?.unsent && send.sending.attachments) send = { ...send, requestText: composeMessage(send.text, send.sending.attachments) };
+      return send.sending ? [{ draftId, send: { ...send, sending: send.sending } }] : [];
+    }),
   );
 }
 
@@ -1128,6 +1140,7 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
       mentionAt: sent.mentionAt,
       picks: sent.picks,
       questionId: sent.questionId,
+      shownQuestion: sent.shownQuestion,
       ...unsentChips(sent.attachments),
     });
     return "outbox";
@@ -1225,7 +1238,7 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
     // storage after this mount initialized but before its listener attached.
     met.delete(KEY + id);
     const now = getDraft(store, id);
-    openBoxes.set(id, now);
+    openBoxes.set(id, { text: now, attachments: [] });
     setText(now);
     return () => {
       openBoxes.delete(id);
@@ -1260,6 +1273,10 @@ export function useComposerDraft(
     return legacy;
   });
   const open = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const box = openBoxes.get(id);
+    if (box) box.attachments = attachments;
+  }, [id, attachments]);
   const setAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
       // the chat was left meanwhile: this box's own chips are old, the draft there now is what changes

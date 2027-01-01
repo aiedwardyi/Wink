@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { mapFiles, mapGit } from "./map-git.ts";
+import { mapFiles, mapGit, mapHead } from "./map-git.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const git = vi.hoisted(() => ({ started: 0, running: 0, most: 0 }));
@@ -34,6 +34,21 @@ function repo() {
   Object.assign(git, { started: 0, running: 0, most: 0 });
   return { root, head: run("rev-parse", "HEAD") };
 }
+
+it("reads only the selected project on a drive without ownership records", async () => {
+  const { root, head } = repo();
+  writeFileSync(join(root, "f1.ts"), "export const n = 100;\n");
+  vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+  try {
+    expect(await mapHead(root)).toBe(head);
+    expect((await mapFiles(root, head)).files.map(file => file.path)).toEqual(["f1.ts"]);
+    const other = mkdtempSync(join(tmpdir(), "wink-map-empty-"));
+    roots.push(other);
+    expect(await mapHead(other)).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("starts git a few at a time, since each start blocks the server", async () => {
   const { root } = repo();

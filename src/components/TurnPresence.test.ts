@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { liveActivityLabel } from "@/lib/live-activity";
 import { isTerminalSkin, SKIN_IDS } from "@/lib/skins";
-import { stepClock } from "@/lib/turn-origin";
+import { workStart } from "@/lib/turn-origin";
 import { turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import type { Message } from "@/state/store";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
@@ -41,7 +41,7 @@ describe("turn presence", () => {
     vi.setSystemTime(100_000);
     document.documentElement.dataset.skin = skin;
     try {
-      const markup = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live, since: stepClock(() => 88_000, "t") }));
+      const markup = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live, since: workStart({ since: 88_000 }) }));
       if (shown) expect(markup).toContain(shown);
       else expect(markup).not.toMatch(/\(\d+s\)/);
     } finally {
@@ -59,7 +59,7 @@ describe("turn presence", () => {
     const root = createRoot(host);
     const timer = () => host.textContent?.match(/\(\d+s\)/)?.[0];
     try {
-      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: stepClock(() => 88_000, "t") })));
+      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: workStart({ since: 88_000 }) })));
       expect(timer()).toBe("(12s)");
       await act(async () => {
         document.documentElement.setAttribute("data-orbit-idle", "blur");
@@ -73,7 +73,7 @@ describe("turn presence", () => {
         vi.advanceTimersByTime(1_000);
       });
       expect(timer()).toBe("(14s)");
-      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: false, label: "Thinking", since: stepClock(() => 88_000, "t") })));
+      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: false, label: "Thinking", since: workStart({ since: 88_000 }) })));
       expect(timer()).toBeUndefined();
     } finally {
       await act(async () => root.unmount());
@@ -93,8 +93,8 @@ describe("turn presence", () => {
     const number = () => host.querySelector("[data-turn-mascot] > .tabular-nums");
     try {
       for (const view of [
-        createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: stepClock(() => 100_000, "t") }),
-        createElement(DockedPresence, { avatar: null, live: true, label: "Responding", since: stepClock(() => 100_000, "t") }),
+        createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: workStart({ since: 100_000 }) }),
+        createElement(DockedPresence, { avatar: null, live: true, label: "Responding", since: workStart({ since: 100_000 }) }),
       ]) {
         vi.setSystemTime(100_000);
         await act(async () => root.render(view));
@@ -122,7 +122,7 @@ describe("turn presence", () => {
     const root = createRoot(host);
     const number = () => host.querySelector("[data-turn-mascot] > .tabular-nums")?.textContent;
     try {
-      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: stepClock(() => 99_400, "t") })));
+      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: workStart({ since: 99_400 }) })));
       await act(async () => { vi.advanceTimersByTime(2_399); });
       expect(number()).toBe("");
       for (const shown of ["(3s)", "(4s)", "(5s)"]) {
@@ -147,7 +147,7 @@ describe("turn presence", () => {
     const root = createRoot(host);
     const timer = () => host.textContent?.match(/\(\d+s\)/)?.[0];
     try {
-      await act(async () => root.render(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: stepClock(() => 88_000, "t") })));
+      await act(async () => root.render(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: workStart({ since: 88_000 }) })));
       await act(async () => { vi.advanceTimersByTime(5_000); });
       expect(timer()).toBe("(12s)");
       visibility.mockReturnValue("visible");
@@ -188,7 +188,7 @@ describe("turn presence", () => {
     document.documentElement.dataset.skin = "terminal";
     try {
       const host = document.createElement("div");
-      host.innerHTML = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: stepClock(() => Date.now() - 3000, "t") }));
+      host.innerHTML = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: workStart({ since: Date.now() - 3000 }) }));
       const timer = [...host.querySelectorAll("span")].find((el) => /^\(\d+s\)$/.test(el.textContent ?? ""));
       expect(timer?.className).toContain("shrink-0");
     } finally {
@@ -226,7 +226,7 @@ describe("the stage label in a fast tool loop", () => {
   const render = (lastMessage: Message, streaming?: string, visible = true) => {
     const phase = turnPhase({ signal: "started", lastMessage, streaming });
     const label = turnStageLabel(phase, liveActivityLabel(lastMessage));
-    return act(async () => root.render(createElement(TurnPresence, { avatar: null, visible, since: stepClock(() => 34_000, "t"), label, instant: phase === "responding" })));
+    return act(async () => root.render(createElement(TurnPresence, { avatar: null, visible, since: workStart({ since: 34_000 }), label, instant: phase === "responding" })));
   };
   const advance = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
   const label = () => host.querySelector(".thinking-shimmer")?.firstChild?.textContent;

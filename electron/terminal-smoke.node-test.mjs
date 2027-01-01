@@ -54,6 +54,7 @@ test("closing a bot pane stops a hidden process it started and spares an older o
   let ready;
   const started = new Promise((resolve) => { ready = resolve; });
   const owner = { id: 3, mainFrame: {}, isDestroyed: () => false, send(channel, value) {
+    if (channel === "terminal:opened") host.watch({ sender: owner }, value.id);
     if (channel !== "terminal:data") return;
     output += value.data;
     const match = output.match(/SLEEPER=(\d+)/);

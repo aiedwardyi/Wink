@@ -170,13 +170,14 @@ describe("a question that is only choices", () => {
   });
 
   it.each([
-    [undefined, "Border?"],
-    ["bg", "Background?"],
-  ])("checks only the list answered by Red with reply target %s", async (replyToId, heading) => {
+    [undefined, undefined, "Border?"],
+    ["bg", undefined, "Background?"],
+    ["bg", "", "Background?"],
+  ])("checks only the list answered by Red with reply target %s and card %j", async (replyToId, answersCard, heading) => {
     const current = bot([
       question("bg", "Background?\n- Red\n- Blue"),
       question("edge", "Border?\n- Red\n- Blue"),
-      { id: "pick", role: "user", kind: "text", at: 3, text: "Red", replyToId },
+      { id: "pick", role: "user", kind: "text", at: 3, text: "Red", replyToId, answersCard },
     ]);
     const host = await mount([current], [], createElement(ChatView, { bot: current }));
     const answered = [...host.querySelectorAll("section[data-answered]")];

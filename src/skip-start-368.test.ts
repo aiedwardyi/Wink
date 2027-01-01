@@ -214,7 +214,7 @@ it("says a failed sign-in in the same card", async () => {
 
 it("leaves what the phone line could not do behind when another line is pressed", async () => {
   await open(signedOut, codex);
-  await press("Come along on my phone.");
+  await press("Use Wink on my phone.");
   await until(() => expect(document.querySelector("main")?.textContent).toContain("This PC can't connect."));
   await press("Menu");
   await press("Make me something.");
@@ -225,7 +225,7 @@ it("leaves what the phone line could not do behind when another line is pressed"
 it("asks which AI every time the fifth line is pressed", async () => {
   await open(signedOut, codex);
   for (const _ of [1, 2]) {
-    await press("Change your brain.");
+    await press("Switch AI model.");
     await picker();
     expect(Boolean(document.querySelector('[role="dialog"][aria-label="Choose model"]'))).toBe(false);
     await press("Menu");
@@ -280,7 +280,7 @@ it("opens the models for whoever presses that line after a note, and keeps the n
   await press("Claude");
   await press("Cancel", "[data-start-step]");
   await six();
-  await press("Change your brain.");
+  await press("Switch AI model.");
   await picker();
   await answer(signedIn, codex);
   await until(() => expect(dial).toHaveBeenCalledOnce());
@@ -297,7 +297,7 @@ it("opens the models also once the note is out", async () => {
   await until(() => expect(said()).toEqual(["Plan a picnic."]));
   await talk("Plan a picnic.");
   await six();
-  await press("Change your brain.");
+  await press("Switch AI model.");
   await until(() => expect(dial).toHaveBeenCalledOnce());
 });
 
@@ -367,7 +367,7 @@ it.each(["line", "note"])("sends nothing by itself after Cancel, and asks for no
 it("runs the last line pressed while the AI is still checked", async () => {
   await open(checking);
   await press("Make me something.");
-  await press("Come along on my phone.");
+  await press("Use Wink on my phone.");
   await until(() => expect(document.querySelector("main")?.textContent).toContain("This PC can't connect."));
   await answer(signedIn);
   await act(async () => { await vi.dynamicImportSettled(); });
@@ -382,7 +382,7 @@ it("sends the note written while a line waited for the check, and leaves the lin
   await answer(signedIn);
   await until(() => expect(said()).toEqual(["Plan a picnic."]));
   if (!document.querySelector("[data-start-card]:not([data-leaving])")) await six();
-  await press("Change your brain.");
+  await press("Switch AI model.");
   await until(() => expect(dial).toHaveBeenCalledOnce());
   expect(said()).toEqual(["Plan a picnic."]);
 });

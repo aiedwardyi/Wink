@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,20 +8,23 @@ import { testHome } from "../testing/test-home.ts";
 const { calls, children, wait, retire, kill, probe } = vi.hoisted(() => ({
   calls: [] as { method: string }[], children: [] as EventEmitter[],
   probe: { failure: "", account: { type: "chatgpt", email: "stub@example.com" } as { type: string; email?: string } | null },
-  wait: vi.fn(async () => {}), retire: vi.fn(), kill: vi.fn(),
+  wait: vi.fn(async () => {}), retire: vi.fn(), kill: vi.fn((child: EventEmitter) => child.emit("close", 0)),
 }));
 vi.mock("../procs.ts", async (original) => ({
   ...await original<typeof import("../procs.ts")>(),
+  cliRevision: () => null,
   execCli: (_cli: string, args: string[], _options: unknown, callback: (error: null, stdout: string) => void) => callback(null, args[0] === "--version" ? "codex-cli test" : "Logged in using ChatGPT"),
   killCliTree: kill,
   spawnCli: () => {
     const stdout = new PassThrough();
+    let client = "";
     const child = Object.assign(new EventEmitter(), {
       stdout, stderr: new PassThrough(), exitCode: null, signalCode: null,
       stdin: new Writable({ write(chunk, _encoding, done) {
         const request = JSON.parse(String(chunk));
         calls.push(request);
-        if (request.method === "account/read" && probe.failure) {
+        if (request.method === "initialize") client = request.params.clientInfo.name;
+        if (request.method === "account/read" && client === "wink_accounts" && probe.failure) {
           queueMicrotask(() => {
             if (probe.failure === "close") child.emit("close", 1);
             else if (probe.failure === "rpc") stdout.write(`${JSON.stringify({ id: request.id, error: { code: -1, message: "probe failed" } })}\n`);
@@ -35,6 +38,7 @@ vi.mock("../procs.ts", async (original) => ({
               : request.method === "thread/start" ? { thread: { id: "native" } }
                 : request.method === "turn/start" ? { turn: { id: "turn" } } : {};
         if (request.id !== undefined) queueMicrotask(() => stdout.write(`${JSON.stringify({ id: request.id, result })}\n`));
+        if (client === "wink_text" && request.method === "turn/start") queueMicrotask(() => stdout.write(`${JSON.stringify({ method: "item/completed", params: { item: { type: "agentMessage", id: "reply", text: "ok" } } })}\n`));
         if (request.method === "turn/start") queueMicrotask(() => stdout.write(`${JSON.stringify({ method: "turn/completed", params: { threadId: "native", turn: { id: "turn", status: "completed" } } })}\n`));
         done();
       } }),
@@ -50,10 +54,12 @@ vi.mock("./codex-catalog.ts", async (original) => ({
 
 import { readUsageRpc } from "../usage-refresh.ts";
 import { CodexDriver } from "./codex.ts";
-import { codexAccount, codexLoginKey, codexTurnAuth } from "./codex-account.ts";
+import { codexAccount, codexLoginKey, codexTurnAuth, parseCodexAccount } from "./codex-account.ts";
 import { recordEvents } from "../testing/events.ts";
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const child of children.splice(0)) child.emit("close", 0);
   calls.splice(0);
   vi.clearAllMocks();
@@ -143,6 +149,79 @@ it.each(["rpc", "close", "timeout"])("preserves unknown authentication after a m
   try {
     probe.failure = failure;
     expect(await instance.snapshot({ refresh: true })).toMatchObject({ state: "available", authenticated: undefined });
+  } finally { await instance.dispose(); }
+});
+
+it.each(["renew", "swap", "remove", "keychain"])("retires a slow managed check and allows only the confirmed login (%s)", async (change) => {
+  const account = { id: "acct_test", of: "codex", home: join(testHome(), change), generation: 1, identity: parseCodexAccount({ account: probe.account }).identity };
+  mkdirSync(account.home, { recursive: true });
+  const file = join(account.home, "auth.json");
+  const login = (email: string, iat: number) => writeFileSync(file, JSON.stringify({ auth_mode: "chatgpt", tokens: {
+    id_token: "x." + Buffer.from(JSON.stringify({ email, iat })).toString("base64url") + ".x",
+  } }));
+  if (change !== "keychain") login("stub@example.com", 1);
+  writeFileSync(join(account.home, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6.1-sol" }] }));
+  const turns = () => calls.filter(call => call.method === "turn/start").length;
+  const instance = await CodexDriver.create({ instanceId: account.id, displayName: "Codex", enabled: true, config: { cli: "stub-codex", fullAuto: false }, environment: {}, account });
+  try {
+    expect((await instance.snapshot()).authenticated).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    probe.failure = "timeout";
+    const readers = children.length;
+    const check = instance.snapshot({ refresh: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(children).toHaveLength(readers + 1);
+    await vi.advanceTimersByTimeAsync(8000);
+    vi.useRealTimers();
+    await check;
+    expect(kill).toHaveBeenCalledWith(children.at(-1));
+    if (change === "remove") rmSync(file);
+    else if (change !== "keychain") login(change === "swap" ? "someone@example.com" : "stub@example.com", 2);
+    const events = recordEvents(instance.adapter);
+    if (change !== "renew") {
+      if (change === "swap") probe.account = { type: "chatgpt", email: "someone@example.com" };
+      await expect(instance.generateText!("blocked")).rejects.toThrow("Sign in");
+      const send = instance.adapter.sendTurn({ threadId: "out", text: "blocked" });
+      if (change === "swap") {
+        await send;
+        expect(await events.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+      } else await expect(send).rejects.toThrow("Sign in");
+      expect(turns()).toBe(0);
+      return;
+    }
+    await expect(instance.generateText!("hello")).resolves.toBe("ok");
+    await instance.adapter.sendTurn({ threadId: "slow", text: "hello" });
+    await events.until(event => event.type === "turn.completed");
+    expect(turns()).toBe(2);
+    for (const failure of ["close", "rpc"]) {
+      probe.failure = failure;
+      await instance.snapshot({ refresh: true });
+      await expect(instance.generateText!("still here")).resolves.toBe("ok");
+    }
+    probe.failure = "";
+    probe.account = null;
+    await instance.snapshot({ refresh: true });
+    await expect(instance.generateText!("blocked")).rejects.toThrow("Sign in");
+    await expect(instance.adapter.sendTurn({ threadId: "out", text: "blocked" })).rejects.toThrow("Sign in");
+    expect(turns()).toBe(4);
+  } finally { await instance.dispose(); }
+});
+
+it.each([
+  { login: { type: "chatgpt", email: "other@example.com" }, message: "This account is signed out. Sign in again, then send your message." },
+  { login: null, message: "This account is signed out. Sign in again, then send your message." },
+  { login: { type: "chatgpt" }, message: "This account's sign-in isn't confirmed yet." },
+])("explains a refused new chat before sharing any text ($login)", async ({ login, message }) => {
+  const account = { id: "acct_test", of: "codex", home: join(testHome(), "managed"), generation: 1, identity: parseCodexAccount({ account: probe.account }).identity };
+  const instance = await CodexDriver.create({ instanceId: account.id, displayName: "Codex", enabled: true, config: { cli: "stub-codex", fullAuto: false }, environment: {}, account });
+  try {
+    expect((await instance.snapshot()).authenticated).toBe(true);
+    probe.account = login;
+    const events = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ threadId: "fresh", text: "private" });
+    expect(await events.until(event => event.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(calls.some(call => /^(thread|turn)\//.test(call.method))).toBe(false);
+    expect(events.events.filter(event => event.type === "runtime.error")).toEqual([expect.objectContaining({ threadId: "fresh", message })]);
   } finally { await instance.dispose(); }
 });
 

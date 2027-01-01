@@ -30,9 +30,9 @@ export function summaryLabel(message: Message): string {
   return "[Hidden assistant note] ";
 }
 
-/** Keep the last copy of identical wording within a known assistant turn. */
+/** Two visible answers can match. Drop hidden copies within the same turn. */
 export function* duplicateReplies(rows: readonly Message[], exclude: ReadonlySet<string>): Generator<void, Set<string>> {
-  const last = new Map<string, Map<string, string>>();
+  const last = new Map<string, Map<string, Message>>();
   const duplicates = new Set<string>();
   for (let i = 0; i < rows.length; i++) {
     if (i && i % 256 === 0) yield;
@@ -43,8 +43,12 @@ export function* duplicateReplies(rows: readonly Message[], exclude: ReadonlySet
     let texts = last.get(row.replyTurnId);
     if (!texts) last.set(row.replyTurnId, (texts = new Map()));
     const previous = texts.get(row.text);
-    if (previous) duplicates.add(previous);
-    texts.set(row.text, row.id);
+    if (previous?.summarized) duplicates.add(previous.id);
+    else if (previous && row.summarized) {
+      duplicates.add(row.id);
+      continue;
+    }
+    texts.set(row.text, row);
   }
   return duplicates;
 }

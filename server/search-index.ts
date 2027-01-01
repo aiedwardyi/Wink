@@ -241,9 +241,21 @@ export class SearchIndex {
     return bits;
   }
 
-  private places(block: number, needle: string, text: boolean, held: Map<number, Uint16Array | undefined>): Place[] {
+  /** The offsets of the rows that can hold every one of `needles`. */
+  private holdingAll(block: number, needles: readonly string[]): Uint16Array | undefined {
+    let bits: Uint16Array | undefined;
+    for (const needle of needles) {
+      const rows = this.holding(block, needle);
+      if (bits) rows?.forEach((row, i) => { rows[i] = row & bits![i]!; });
+      if (!rows?.some(Boolean)) return undefined;
+      bits = rows;
+    }
+    return bits;
+  }
+
+  private places(block: number, needles: readonly string[], text: boolean, held: Map<number, Uint16Array | undefined>): Place[] {
     // asked once for the texts and once for the tools
-    if (!held.has(block)) held.set(block, this.holding(block, needle));
+    if (!held.has(block)) held.set(block, this.holdingAll(block, needles));
     const bits = held.get(block);
     if (!bits?.some(Boolean)) return [];
     const { texts, ats } = this.db.prepare("SELECT texts, ats FROM blocks WHERE block = ?").get(block)!;
@@ -260,8 +272,8 @@ export class SearchIndex {
     return places.sort(newestFirst);
   }
 
-  /** The rows the whole scan gives, in its order: text before tools, newest first. `scan` runs it over the rowids no block covers, `check` tests one row. */
-  * hits(needle: string, scan: (from: number, to: number) => Iterator<FoundRow>, check: (row: number) => FoundRow | undefined): Generator<FoundRow> {
+  /** The rows the whole scan gives, in its order: text before tools, newest first. `scan` runs it over the rowids no block covers, `check` tests one row that can hold all `needles`. */
+  * hits(needles: readonly string[], scan: (from: number, to: number) => Iterator<FoundRow>, check: (row: number) => FoundRow | undefined): Generator<FoundRow> {
     const scans = this.gaps().map(([from, to]) => {
       const rows = scan(from, to);
       return { rows, head: rows.next() };
@@ -281,7 +293,7 @@ export class SearchIndex {
         const block = later.at(-1);
         if (block && (!best || block[kind]! >= best.at)) {
           later.pop();
-          const places = this.places(block.block, needle, text, held);
+          const places = this.places(block.block, needles, text, held);
           if (places.length) open.push({ places, next: 0 });
           continue;
         }

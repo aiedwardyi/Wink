@@ -4,6 +4,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 import { setRoomHolds } from "@/lib/drafts";
+import { SNAPSHOT_CACHE_KEY } from "./snapshot-cache";
 import type { Bot, Group, Message } from "./store";
 
 const bot = {
@@ -29,6 +30,7 @@ let teardown: (() => Promise<void>) | null = null;
 afterEach(async () => {
   await teardown?.();
   teardown = null;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -174,6 +176,46 @@ for (const send of sends) {
     expect(next.posts).toEqual([]);
   });
 }
+
+it("sends a long answer once with its question", async () => {
+  const live = await page(receipt(bot.threadId));
+  const text = "잎".repeat(180_000);
+  await live.act(async () => live.store().dispatch({ ...sends[0].action, text, cardId: "asked", onError: vi.fn() } as never));
+  await vi.waitFor(() => expect(live.posts).toHaveLength(1));
+  const { body } = live.posts[0]!;
+  expect(body.cardId).toBe("asked");
+  expect(body.text === text).toBe(true);
+  expect(new TextEncoder().encode(JSON.stringify(body)).length).toBeLessThan(541_000);
+});
+
+it.each(["", "older"])("keeps the question shown at send time through a reload: %j", async shownQuestion => {
+  const lost = await page(never);
+  const { action } = sends[0];
+  await lost.act(async () => lost.store().dispatch({ ...action, keep: { ...action.keep, shownQuestion }, onError: vi.fn() } as never));
+  const back = await page(receipt(bot.threadId));
+  await vi.waitFor(() => expect(back.posts).toHaveLength(1));
+  expect(back.posts[0]!.body).toMatchObject({ sendId: "s1", shownQuestion });
+});
+
+it("sends a line written between the steps of a chat save once after a reload, with the question it was shown", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let idle!: IdleRequestCallback;
+  vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => { idle = run; return 1; });
+  vi.stubGlobal("cancelIdleCallback", vi.fn());
+  const saved = () => localStorage.getItem(SNAPSHOT_CACHE_KEY);
+  const lost = await page(never);
+  await lost.act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  idle({ didTimeout: false, timeRemaining: () => 0 });
+  const { action } = sends[0];
+  await lost.act(async () => lost.store().dispatch({ ...action, keep: { ...action.keep, shownQuestion: "older" }, onError: vi.fn() } as never));
+  expect(saved()).toBeNull();
+  idle({ didTimeout: false, timeRemaining: () => 20 });
+  expect(JSON.parse(saved()!).bots).toHaveLength(1);
+  const back = await page(receipt(bot.threadId));
+  await vi.waitFor(() => expect(back.posts).toHaveLength(1));
+  expect(back.posts[0]!.body).toMatchObject({ sendId: "s1", text: "hello", shownQuestion: "older" });
+  await vi.waitFor(() => expect(waiting()).toEqual([]));
+});
 
 it("still answers its question when the page died before the PC answered", async () => {
   const lost = await page(never);

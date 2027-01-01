@@ -80,18 +80,22 @@ async function mount({ phone = false } = {}) {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   let clock = performance.now();
+  let sent = 0;
   vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => setTimeout(() => run((clock += 50))));
   vi.stubGlobal("cancelAnimationFrame", clearTimeout);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/bots?")) return Response.json({ bots: [nova], groups: [], computerControl: {} });
     if (url.startsWith("/api/instances")) return Response.json({ instances: [claude] });
     if (url.startsWith("/api/about-you")) return Response.json({ sources: [], declined: true, startCard: "show" });
+    if (url.startsWith("/api/phone-relay")) return Response.json({ available: true, configured: true, enabled: true, state: "connected", host: "pc.wink.test" });
+    if (url === "/api/phone/devices") return Response.json({ phones: [], paired: null });
+    if (url === "/api/phone/pairing") return Response.json({ id: "code", url: "https://pc.wink.test/pair#k=1", code: "123451", expiresAt: Date.now() + 120_000, remainingMs: 120_000 });
     if (url.endsWith("/messages") && init?.method === "POST") {
       const body = JSON.parse(String(init.body ?? "{}"));
       return Response.json({
         ok: true,
         threadId: nova.threadId,
-        message: { id: "said-1", at: Date.now(), role: "user", kind: "text", text: body.text ?? "", sendId: body.sendId },
+        message: { id: `said-${++sent}`, at: Date.now(), role: "user", kind: "text", text: body.text ?? "", sendId: body.sendId },
       });
     }
     return Response.json({ ok: true, threadId: nova.threadId });
@@ -121,8 +125,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("does not pop an abandoned build question above the message box after switching to another line via All six", async () => {
-  await mount();
+async function startBuild(phone = false) {
+  await mount({ phone });
   await press("build");
   await vi.waitFor(() => expect(startFlow(nova.threadId)?.line).toBe("build"));
   const sent = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/messages"));
@@ -135,6 +139,17 @@ it("does not pop an abandoned build question above the message box after switchi
     sendId: JSON.parse(String(sent?.[1]?.body)).sendId,
   };
   await event({ kind: "message", threadId: nova.threadId, message: said });
+}
+
+async function allSix() {
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>("[data-start-bar] button")).not.toBeNull());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-start-bar] button")!.click());
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).not.toBeNull());
+}
+
+it("does not pop an abandoned build question above the message box after switching to another line via All six", async () => {
+  await startBuild();
   await event({
     kind: "message",
     threadId: nova.threadId,
@@ -157,16 +172,62 @@ it("does not pop an abandoned build question above the message box after switchi
   await vi.waitFor(() => expect(host.querySelector("[data-start-step]")?.textContent).toContain("I open nothing."));
   expect(host.querySelector("[data-pending-question]")).toBeNull();
 
-  // Switch away mid-question via All six -> start "point"
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>("[data-start-bar] button")).not.toBeNull());
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-start-bar] button")!.click());
-  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).not.toBeNull());
+  await allSix();
   await press("point");
   await vi.waitFor(() => expect(host.querySelector("[data-start-step]")?.textContent).toContain("I step aside. You point."));
 
   // The abandoned build question must not pop up above the message box beneath the new line.
   expect(host.querySelector("[data-pending-question]")).toBeNull();
+});
+
+it("keeps late build ideas out of the phone card while the code stands", async () => {
+  await startBuild();
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  await allSix();
+  await press("phone");
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const step = () => host.querySelector("[data-start-step]");
+  await vi.waitFor(() => expect(step()?.querySelector("[data-pairing-code]")?.textContent).toBe("123451"), { timeout: 8000 });
+
+  await event({
+    kind: "message",
+    threadId: nova.threadId,
+    message: {
+      id: "ideas",
+      parentId: "said-1",
+      at: Date.now(),
+      role: "bot",
+      kind: "options",
+      card: { title: "Nova asks", subtitle: "Which one?", options: ["A menu page", "A quiz", "A timer"], askUser: true },
+    } satisfies Message,
+  });
+  expect(step()?.textContent).not.toContain("A menu page");
+  expect(step()?.textContent).not.toContain("Which one?");
+  expect(step()?.querySelector("h3")?.textContent).toBe("Scan with your phone.");
+  expect(host.querySelector("[data-pending-question]")).toBeNull();
+  expect(host.querySelector('[data-ask-user-record="dismissed"]')).not.toBeNull();
+  expect(step()?.querySelector("[data-pairing-code]")?.textContent).toBe("123451");
+});
+
+it("keeps the file step on a phone when ideas from the previous turn arrive late", async () => {
+  await startBuild(true);
+  await vi.waitFor(() => expect(host.querySelector("[data-start-card]")).toBeNull());
+  await allSix();
+  await press("phone");
+  const title = () => host.querySelector("[data-start-step] h3")?.textContent;
+  await vi.waitFor(() => expect(title()).toBe("Your PC is listening."));
+  const sent = vi.mocked(fetch).mock.calls.findLast(([url]) => String(url).endsWith("/messages"));
+  const { text, sendId } = JSON.parse(String(sent?.[1]?.body));
+  expect(text).toBe("Get files from my PC.");
+  await event({ kind: "message", threadId: nova.threadId, message: {
+    id: "said-2", parentId: "said-1", at: Date.now(), role: "user", kind: "text", text, sendId,
+  } satisfies Message });
+  expect(title()).toBe("Your PC is listening.");
+  await event({ kind: "message", threadId: nova.threadId, message: {
+    id: "ideas", parentId: "said-2", turnLineId: "said-1", at: Date.now(), role: "bot", kind: "options",
+    card: { title: "Nova asks", subtitle: "Which one?", options: ["A menu page", "A quiz", "A timer"], askUser: true },
+  } satisfies Message });
+  expect(title()).toBe("Your PC is listening.");
 });
 
 it("keeps a 1-file phone fetch question inside StartStep instead of dropping it above the message box", async () => {

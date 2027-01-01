@@ -32,6 +32,16 @@ it("leaves a half out of replay once a later reply of its turn begins with it", 
   expect(dropped([{ ...half, summarized: true }, whole])).toEqual(new Set(["half"]));
 });
 
+it("keeps both short answers after two questions arrive together and drops only hidden copies", () => {
+  const yes = (id: string, summarized = false) => message({ id, text: "Yes.", replyTurnId: "turn", summarized });
+  const rows = [
+    message({ id: "gate", role: "user", text: "Is the gate painted?" }),
+    message({ id: "fence", role: "user", text: "Is the fence painted?", steered: true }),
+    yes("first"), yes("copy", true), yes("second"), yes("hidden", true),
+  ];
+  expect(duplicateReplies(rows, new Set()).next().value).toEqual(new Set(["copy", "hidden"]));
+});
+
 describe("flat replies", () => {
   it("bounds and cleans quoted attachment text", () => {
     expect(replyExcerpt('<attached-image path="/tmp/shot.png" />  hello\nworld')).toBe("[image] hello world");

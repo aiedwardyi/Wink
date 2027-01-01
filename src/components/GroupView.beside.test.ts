@@ -120,14 +120,15 @@ it("keeps the first bot's live text whole while the second starts, works and ans
   await delta(slot, "Drawing it now.\n\n");
   await advance(1500);
   expect(host.textContent).toContain("Drawing it now.");
-  // each counts the step it is on: Bolt's text began 4 s ago, and a tool Atlas starts then moves only its own clock
+  // each counts from its own start, whatever it does meanwhile
   await advance(2500);
   await frame({ kind: "runtime", event: { type: "item.started", itemType: "tool", itemId: "cut", threadId: "gt", turnId: "turn-gt", title: "Cut", createdAt: new Date().toISOString() } });
-  const clock = (name: string) => working().find((text) => text.includes(`${name} is working`))?.match(/\(\d+s\)/)?.[0];
-  expect(clock("Bolt")).toBe("(4s)");
-  expect(clock("Atlas")).toBeUndefined();
+  const clock = (name: string) => working().find((text) => text.includes(`${name} is working`))?.match(/\((?:\d+m )?\d+s\)/)?.[0];
+  expect(clock("Bolt")).toBe("(8s)");
+  expect(clock("Atlas")).toBe("(1m 35s)");
   await advance(3000);
-  expect(clock("Bolt")).toBe("(7s)");
+  expect(clock("Bolt")).toBe("(11s)");
+  expect(clock("Atlas")).toBe("(1m 38s)");
   await row({ id: "b1", at: 101_000, role: "bot", kind: "text", text: "Here is your avatar.", from: from("b", "Bolt"), turnLineId: "u2", roomReplyId: "r1", turnEnd: true });
   await group(alone);
   await delta("gt", "Cutting the third scene.\n\n");
@@ -179,5 +180,5 @@ it("draws every bot at work alike while more than one works, live text or not, a
   }
   await group(alone);
   await advance(2000);
-  expect(forms().map(([text, ...form]) => [text!.replace("(0s)", ""), ...form])).toEqual(single);
+  expect(forms()).toEqual(single);
 });

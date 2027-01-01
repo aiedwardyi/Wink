@@ -270,7 +270,7 @@ export function TerminalWorkspace({
     let appearanceRequest = 0;
     let opening = false;
     let replayComplete = false;
-    let replaying = false;
+    let replaying: boolean | OutputEvent = false;
     let seen: IntersectionObserver | null = null;
     let quiet = quietAttachRef.current;
     quietAttachRef.current = false;
@@ -386,8 +386,15 @@ export function TerminalWorkspace({
       }
       lastSeq = event.seq;
       const done = unpainted && showsText(event.data) ? () => { event.done?.(); painted(); } : event.done;
-      if (event.sizes) play(event.data, event.sizes, () => { replaying = false; done?.(); resize(); });
-      else if (done) terminal.write(event.data, done);
+      if (event.sizes || replaying) {
+        replaying = event;
+        const parsed = () => {
+          done?.();
+          if (replaying === event) { replaying = false; resize(); }
+        };
+        if (event.sizes) play(event.data, event.sizes, parsed);
+        else terminal.write(event.data, parsed);
+      } else if (done) terminal.write(event.data, done);
       else terminal.write(event.data);
     };
     const offData = bridge.onData((event) => {
@@ -522,11 +529,12 @@ export function TerminalWorkspace({
     appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["data-skin", "data-shape"] });
 
     let attachedLaunchProject: string | null = null;
+    const canFocus = () => !blockedRef.current && !document.activeElement?.closest("[data-chat-find]");
     const finishAttach = (snapshot: TerminalSnapshot, launchedProject: string | null, modesRestored = false) => {
       if (!alive) return;
       if (!modesRestored) {
         const restoreModes = [
-          ...(snapshot.resetModes ?? []).map((mode) => `\x1b[?${mode}l`),
+          ...(snapshot.resetModes ?? []).filter((mode) => mode !== 1049).map((mode) => `\x1b[?${mode}l`),
           ...(snapshot.modes ?? [])
             .filter((mode) => mode !== 47 && mode !== 1047 && mode !== 1049)
             .map((mode) => `\x1b[?${mode}h`),
@@ -583,7 +591,7 @@ export function TerminalWorkspace({
       if (visibleRef.current) {
         resize();
       }
-      if (!blockedRef.current && !quiet) terminal.focus();
+      if (canFocus() && !quiet) terminal.focus();
       quiet = false;
     };
     // A replay that never reached the screen is stale: reset the attach so the
@@ -599,9 +607,10 @@ export function TerminalWorkspace({
     dropPendingReplayRef.current = () => { if (seen) dropPendingReplay(); };
     // ConPTY draws at absolute rows and never repaints on resize, so history only lines up at the PTY's size.
     const play = (output: string, sizes: NonNullable<LiveOutput["sizes"]>, done: () => void) => {
-      replaying = true;
       const take = ({ cols, rows }: (typeof sizes)[number]) => { if (alive && cols && rows) terminal.resize(cols, rows); };
-      take(sizes[0]!);
+      // A previous live write can still be waiting in xterm at its own size.
+      if (replayComplete) terminal.write("", () => take(sizes[0]!));
+      else take(sizes[0]!);
       sizes.forEach(({ at }, n) => terminal.write(output.slice(at, sizes[n + 1]?.at), () => sizes[n + 1] ? take(sizes[n + 1]!) : done()));
     };
     const replay = (snapshot: TerminalSnapshot, launchedProject: string | null) => {
@@ -641,7 +650,7 @@ export function TerminalWorkspace({
       terminal.options.disableStdin = isExited;
       if (isExited) {
         setExitCode(exits.get(id)!);
-      } else if (!blockedRef.current) {
+      } else if (canFocus()) {
         terminal.focus();
       }
     };
@@ -823,14 +832,11 @@ export function TerminalWorkspace({
       // The overlay keeps layout size while hidden, so no ResizeObserver fires on
       // return; run the resize trio (fit + refresh + PTY sync) explicitly.
       resizeRef.current?.(true);
+      if (!blockedRef.current) terminalRef.current?.focus();
     } else {
       dropPendingReplayRef.current?.();
     }
   }, [visible]);
-
-  useEffect(() => {
-    if (visible && !focusBlocked) terminalRef.current?.focus();
-  }, [visible, focusBlocked]);
 
   // Each open lands on the last picked pane or Main. Waits for the seed.
   useEffect(() => {

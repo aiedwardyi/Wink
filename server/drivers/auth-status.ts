@@ -115,6 +115,7 @@ export function lateSignIn<T>(unknown: T, signedIn: (answer: T) => boolean | und
   };
   return {
     pending: () => out.size > 0,
+    overdue: () => waiting,
     /** Asks that join one running check pass it as `same`: they share its wait. */
     wait: (work: Promise<T>, waitMs = 3000, same: object = work) => new Promise<T>((resolve) => {
       if (checks.has(same)) work.catch(() => {});

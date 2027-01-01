@@ -3,6 +3,7 @@
 import type { Message } from "@/state/store";
 import { streamAnchor } from "./send-accept";
 import { isShownMessage } from "./shown-message";
+import { hasLanded, onStartPhone, questionsHere, startFlow } from "./start-flow";
 import { isVoiceLine, wasTyped } from "../../shared/live-call";
 import { askStates, currentAlarm, isAskUserCard, isOpenRequest, isSentByPerson, passesAlarm, selectedAskStates, type AskState } from "../../shared/open-question";
 
@@ -114,9 +115,9 @@ export function questionJumpId(messages: readonly Message[], question: Message, 
 }
 
 /** True when a sidebar row for this chat should glow. */
-export function chatNeedsYou(chat: OpenedChat, routines = chat.routines): boolean {
-  const state = needsYou({ ...chat, routines });
-  return Boolean(state.question) || state.request;
+export function chatNeedsYou(chat: OpenedChat & { threadId?: string }, routines = chat.routines): boolean {
+  const { questions, request } = needsYou({ ...chat, routines });
+  return request || questionsHere(startFlow(chat.threadId ?? ""), hasLanded(chat.threadId ?? "") && onStartPhone(), questions, chat.messages).here.length > 0;
 }
 
 export type AskUserStatus = Exclude<AskState, { state: "answered" }> | { state: "answered"; reply: string };

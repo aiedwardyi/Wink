@@ -27,8 +27,8 @@ function Folding({ start }: { start: boolean }) {
 const renderFold = (start = false, id?: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(Folding, { start }) })));
 const folded = () => host.querySelector("[data-folded]")!.getAttribute("data-folded");
 const at = () => host.querySelector("[data-at]")!.getAttribute("data-at");
-const ask = (id: string): Message => ({ id, at: 1, role: "bot", kind: "options", card: { title: "Question", subtitle: "Ship to prod or staging?", options: ["Prod", "Staging"], askUser: true, staysOpen: true } });
-const renderQuestion = (id: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(PendingQuestionPanel, { message: ask(id), askerName: "Ada", count: 1, onPick: vi.fn(), onDismiss: vi.fn() }) })));
+const ask = (id: string, options = ["Prod", "Staging"]): Message => ({ id, at: 1, role: "bot", kind: "options", card: { title: "Question", subtitle: "Ship to prod or staging?", options, askUser: true, staysOpen: true } });
+const renderQuestion = (id: string, options?: string[]) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(PendingQuestionPanel, { message: ask(id, options), askerName: "Ada", count: 1, onPick: vi.fn(), onDismiss: vi.fn() }) })));
 const motionCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../motion.css"), "utf8");
 const token = (name: string): string => {
   const value = motionCss.match(new RegExp(`--${name}: ([^;]+);`))![1]!;
@@ -153,6 +153,27 @@ it("takes the chat down with it and gives a reader near its end their place back
   main.replaceWith(host);
 });
 
+it("grows a question without measuring the chat on every frame of the pull up", async () => {
+  screen(true);
+  const chat = document.createElement("div"), main = document.createElement("main");
+  chat.setAttribute("data-orbit-transcript", "");
+  host.before(main);
+  main.append(chat, host);
+  await renderQuestion("grow-up");
+  const height = vi.spyOn(chat, "clientHeight", "get").mockReturnValue(300);
+  vi.useFakeTimers();
+  try {
+    await pull(dock()!, -160);
+    expect(Boolean(dock()!.querySelector("[data-tall]"))).toBe(true);
+    for (let i = 0; i < 8; i++) vi.advanceTimersToNextFrame();
+    expect(chat.style.marginBottom).toBe("");
+    expect(height.mock.calls.length).toBeLessThanOrEqual(1);
+  } finally {
+    vi.useRealTimers();
+    main.replaceWith(host);
+  }
+});
+
 it("folds on a swipe down and lands from where the finger let go on the large fold clock, still open", async () => {
   screen(true);
   await renderFold();
@@ -224,6 +245,92 @@ it("lifts a tall question off the measured fit: no cap of its own, the composer'
   await vi.waitFor(() => expect(dock()!.querySelector("[role=region]")).toBeNull());
   await act(async () => foldQuestion("tall", false));
   expect(region().hasAttribute("data-tall")).toBe(false);
+});
+
+it.each([[22, 22, false], [132, 197, true]])("takes a swipe up to tall only when its text is cut (%ipx of %ipx shown)", async (shown, whole, tall) => {
+  screen(true);
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? whole : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? shown : 0; });
+  await renderQuestion(`cut-${tall}`);
+  await pull(dock()!, -200);
+  expect(Boolean(dock()!.querySelector("[data-tall]"))).toBe(tall);
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
+  await pull(dock()!, -80, 200, true);
+  expect(dock()!.style.translate).toBe(tall ? "" : "0 -80px");
+});
+
+it.each(["keyboard hides", "phone turns", "keyboard appears", "list grows", "labels shorten", "notice leaves"])("follows the next pull up after a tall question's fit changes: %s", async (change) => {
+  screen(true);
+  const observers = new Map<() => void, Set<Element>>();
+  vi.stubGlobal("ResizeObserver", class {
+    targets = new Set<Element>();
+    constructor(private report: () => void) {}
+    observe(el: Element) { observers.set(this.report, this.targets.add(el)); }
+    disconnect() { observers.delete(this.report); }
+  });
+  const layout = (el: Element) => act(async () => {
+    for (const [report, targets] of [...observers]) if (targets.has(el)) report();
+  });
+  const viewport = (width: number, height: number) => {
+    vi.stubGlobal("innerWidth", width);
+    vi.stubGlobal("innerHeight", height);
+  };
+  viewport(390, change === "keyboard appears" ? 844 : ["labels shorten", "notice leaves"].includes(change) ? 534 : 442);
+  host.setAttribute("data-composer-tray", "");
+  const options = ["Prod", "Staging", "Local"];
+  if (change === "keyboard appears") options.push("Preview", "Test", "Other", "None");
+  const long = "Production after the next team review";
+  const whole = (el: HTMLElement) => el.matches("[data-choice-rows]") ? 48 * el.childElementCount + (el.textContent!.includes(long) ? 20 : 0) : el.matches("[data-question-body]") ? 22 : 0;
+  const shown = (el: HTMLElement) => Math.min(whole(el), parseFloat(el.style.maxHeight) || Infinity);
+  const rows = () => dock()!.querySelector<HTMLElement>("[data-choice-rows]")!;
+  const natural = () => 62 + 22 + whole(rows());
+  const notice = document.createElement("p");
+  notice.setAttribute("data-catching-up", "");
+  const content = () => natural() + (notice.isConnected ? 24 : 0);
+  const tray = () => dock()!.querySelector("[data-tall]") ? content() : Math.min(content(), Math.round(window.innerHeight * 0.45));
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this === host) return tray();
+    if (this === notice) return 24;
+    return this.matches("[role=region], [data-dock-card]") ? natural() : shown(this);
+  });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this === host ? content() : whole(this); });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this === host ? tray() : shown(this); });
+  await renderQuestion(change, change === "labels shorten" ? [long, ...options.slice(1)] : options);
+  if (change === "notice leaves") host.prepend(notice);
+  await layout(host);
+  expect(rows().clientHeight).toBeLessThan(rows().scrollHeight);
+  await pull(dock()!, -200);
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
+  await layout(host);
+  expect(rows().clientHeight).toBe(rows().scrollHeight);
+  expect(Boolean(dock()!.querySelector("[data-tall]"))).toBe(true);
+  if (change === "list grows") await renderQuestion(change, [...options, "Other"]);
+  else if (change === "labels shorten") await renderQuestion(change, options);
+  else if (change === "notice leaves") notice.remove();
+  else {
+    if (change === "phone turns") viewport(442, 390);
+    else viewport(390, change === "keyboard appears" ? 442 : 844);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+  }
+  await layout(change === "labels shorten" ? rows() : host);
+  await pull(dock()!, -97, 200, true);
+  expect(dock()!.style.translate).toBe("0 -97px");
+});
+
+it("measures a question again as its fold lands only when something changed", async () => {
+  screen(true);
+  await renderQuestion("same-fit");
+  await act(async () => foldQuestion("same-fit"));
+  await act(async () => foldQuestion("same-fit", false));
+  const region = dock()!.querySelector<HTMLElement>("[role=region]")!;
+  const fit = region.style.maxHeight;
+  const land = () => act(async () => { region.closest("[data-fold]")!.dispatchEvent(new AnimationEvent("animationend", { animationName: "fold-open" })); });
+  region.style.maxHeight = "123px";
+  await land();
+  expect(region.style.maxHeight).toBe("123px");
+  vi.stubGlobal("innerHeight", window.innerHeight - 1);
+  await land();
+  expect(region.style.maxHeight).toBe(fit);
 });
 
 it("drops a lifted card's fade from its rows once they all fit", async () => {
@@ -496,6 +603,22 @@ it.each([[-117, "card"], [-40, "row"]] as const)("lets go of a question pulled %
   await vi.waitFor(() => expect(cardFold()).toBeNull());
   expect(rowFold().style.gridTemplateRows).toBe("");
   expect(dock()!.querySelector("[data-question-row]")!.closest<HTMLElement>("[data-fold]")!.style.overflow).toBe("");
+});
+
+it("opens a question folded from tall on the same short pull as any other", async () => {
+  screen(true);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.matches("[data-fold]") ? (this.querySelector("[data-question-row]") ? 55 : this.querySelector("[data-tall]") ? 600 : 250) : 0;
+  });
+  await renderQuestion("from-tall");
+  await pull(dock()!, -200);
+  expect(Boolean(dock()!.querySelector("[data-tall]"))).toBe(true);
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
+  await pull(dock()!, 200);
+  await vi.waitFor(() => expect(dock()!.querySelectorAll("[data-fold]")).toHaveLength(1));
+  await pull(dock()!, -117, 600);
+  expect(rowFold().getAttribute("data-fold")).toBe("closing");
+  expect(Boolean(dock()!.querySelector("[data-tall]"))).toBe(false);
 });
 
 // happy-dom runs an animation on its own timers, out of vi.useFakeTimers' reach, so a test moves each one by hand

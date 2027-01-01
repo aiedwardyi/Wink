@@ -1095,6 +1095,28 @@ describe("room mentions", () => {
     }
   });
 
+  it.each([["typed", "live"], ["picked", "live"], ["picked", "offline"]] as const)("sends a %s @everyone with only the unshared host bot in the read-only hint (%s)", async (how, link) => {
+    joined.view!.link = link;
+    joined.view!.state = {
+      roomName: "Grove", host: "Lumo", people: [joined.view!.me, ...peers], workers: [], teamBots,
+      bots: [{ id: "b1", name: "Thim", color: "blue", shared: true }, { id: "b2", name: "Feni", color: "teal" }],
+      answers: { kind: "member", botId: "b1" },
+    };
+    await render("joined");
+    if (how === "picked") {
+      const options = await openMentions("@ev");
+      expect(options.map((option) => option.textContent)).toEqual(["everyoneGroup"]);
+      await act(async () => options[0].click());
+      expect(box().value).toBe("@everyone ");
+    }
+    await type("@everyone hi");
+    expect(host.querySelector("[data-room-read-only]")?.textContent).toBe("Feni can read and answer you. Lumo can share it so it can do more.");
+    await send();
+    const posts = vi.mocked(fetch).mock.calls.filter(([path]) => path === "/api/joined/rooms/r9/send").map(([, init]) => JSON.parse(String(init?.body)));
+    expect(posts).toMatchObject([{ text: "@everyone hi" }]);
+    if (how === "picked") expect(posts[0]).toMatchObject({ mentionIds: ["__everyone__"], mentionAt: [0] });
+  });
+
   it("offers a teammate the room's bots and people", async () => {
     joined.view!.state = { roomName: "Design team", host: "Edward", people: [{ id: "p2", name: "Sora" }], bots: [{ id: "b1", name: "Wink", color: "blue" }] } as NonNullable<JoinedView["state"]>;
     await render("joined");
@@ -1103,7 +1125,7 @@ describe("room mentions", () => {
       box().setSelectionRange(1, 1);
       box().dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect([...host.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(["WinkAgent", "EdwardPerson", "SoraPerson"]);
+    expect([...host.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(["everyoneGroup", "WinkAgent", "EdwardPerson", "SoraPerson"]);
   });
 });
 

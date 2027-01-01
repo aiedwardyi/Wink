@@ -82,6 +82,26 @@ const intakes: Array<[string, (host: HTMLElement) => void]> = [
 ];
 
 describe("0-byte image paste", () => {
+  it("keeps the words in the box while the desktop reads the picture", async () => {
+    let finish!: (image: Uint8Array) => void;
+    vi.stubGlobal("ogb", { readClipboardImage: () => new Promise<Uint8Array>((resolve) => (finish = resolve)) });
+    const composer = await mountComposer();
+    const box = composer.host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "describe");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      paste(composer.host, emptyImage());
+    });
+    const send = () => act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await send();
+    expect(box.value).toBe("describe");
+    await act(async () => finish(new Uint8Array([137, 80, 78, 71])));
+    await vi.waitFor(() => expect(composer.chips()).toBe(1));
+    await send();
+    expect(box.value).toBe("");
+    expect(composer.chips()).toBe(0);
+  });
+
   it("reads the image again through the desktop bridge and attaches it", async () => {
     const readClipboardImage = vi.fn(async () => new Uint8Array([137, 80, 78, 71]));
     vi.stubGlobal("ogb", { readClipboardImage });

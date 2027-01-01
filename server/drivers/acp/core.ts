@@ -409,8 +409,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const source = { ...process.env, ...input.environment, PATH: augmentedPath() };
         return acpChildEnv(support, config, input.account ? accountLaunch(input.account, DRIVER_KIND, [], source).env : source, extraAllowed);
       };
-      let admitted = !input.account;
+      const matchesLogin = () => !input.account?.identity || !support.accountIdentity || support.accountIdentity(childEnv()) === input.account.identity;
+      let admitted = !input.account || (!input.deferAccountAuth && !!input.account.identity && !!support.accountIdentity && matchesLogin());
       let accountBlocked = false;
+      const available = () => admitted && !accountBlocked && matchesLogin();
       let models: ModelCatalog = support.models;
       let disposed = false;
       let catalogChanged: (() => void) | undefined;
@@ -824,7 +826,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         if (controlsHost && config.fullAuto) {
           throw new Error("local computer control requires interactive provider approvals");
         }
-        if (!admitted || accountBlocked) throw new Error(`Sign in to this ${support.displayName} account before starting a turn`);
+        if (!available()) throw new Error(`Sign in to this ${support.displayName} account before starting a turn`);
         const turnId = newId();
         const captured = capture();
         const epoch = pool.generation(keyFor(threadId));
@@ -1660,7 +1662,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           }
           const authenticated = await support.isAuthenticated(env, config);
           lastCapture = authenticated ? capture() : null;
-          if (input.account) admitted = authenticated === true;
+          if (input.account && authenticated !== undefined) admitted = authenticated;
           const ready: ProviderSnapshot = { state: "available", version: probed.version, authenticated, account: authenticated ? support.account?.(env) : undefined,
             ...(input.account ? { accountIdentity: authenticated ? support.accountIdentity?.(env) : undefined, accountAuthenticated: authenticated } : {}) };
           if (!gated) lastSnapshot = ready;
@@ -1680,7 +1682,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         refreshModels: discover ? () => refreshLive() : support.resolveModels ? refreshModels : undefined,
         snapshot,
         loginConfig: () => ({ cli: effectiveCli(), env: childEnv() }),
-        ...(input.account ? { account: input.account, invalidateAccount: () => { admitted = false; listeners.clear(); }, accountBusy: () => active.size > 0 } : {}),
+        ...(input.account ? { account: input.account, matchesLogin, invalidateAccount: () => { admitted = false; listeners.clear(); }, accountBusy: () => active.size > 0 } : {}),
         setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
         adapter: {
           provider: DRIVER_KIND,
@@ -1743,7 +1745,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             return () => listeners.delete(listener);
           },
         },
-        generateText: text?.generateText,
+        generateText: text && input.account ? async (prompt, options) => {
+          if (!available()) throw new SignInRequired(support.loginNote);
+          return text.generateText(prompt, options);
+        } : text?.generateText,
         textModel: text?.textModel,
         textTimeoutMs: text?.textTimeoutMs,
         prepare,

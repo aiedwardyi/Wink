@@ -136,7 +136,7 @@ describe("GroupView turn origin", () => {
   const step = (threadId: string, turnId: string, type = "item.started") =>
     frame({ kind: "runtime", event: { type, itemType: "tool", threadId, turnId, itemId: String(Date.now()), createdAt: new Date().toISOString() } });
 
-  it("counts from the latest step, and a single long wait counts up without a jump", async () => {
+  it("counts straight through every step of the turn", async () => {
     await mount();
     await dispatch();
     await frame({ kind: "message", threadId: "gt", message: line("u1", Date.now()) });
@@ -144,38 +144,33 @@ describe("GroupView turn origin", () => {
     await advance(42_000);
     expect(elapsed()).toBe("(42s)");
     await step("gt", "turn-1");
+    expect(elapsed()).toBe("(42s)");
     await advance(1000);
-    expect(elapsed()).toBeUndefined();
-    await advance(30_000);
-    expect(elapsed()).toBe("(31s)");
+    expect(elapsed()).toBe("(43s)");
     await step("gt", "turn-1", "item.completed");
-    await advance(2000);
-    expect(elapsed()).toBeUndefined();
-    await advance(1000);
-    expect(elapsed()).toBe("(3s)");
+    await advance(3000);
+    expect(elapsed()).toBe("(46s)");
     expect(store.turnOrigin("gt")).toBe(100_000);
   });
 
-  it("counts each of two bots answering at once from its own latest step", async () => {
+  it("counts each of two bots answering at once from its own start", async () => {
     const two = [bot(), { ...bot(), id: "b2", threadId: "t2", name: "Nova" }];
-    const replying = two.map(({ id }) => ({ id, since: 100_000, slot: `room-reply-${id}` }));
+    const replying = two.map(({ id }, at) => ({ id, since: 100_000 - at * 5000, slot: `room-reply-${id}` }));
     await mount(two, [{ ...room(null), memberIds: ["b1", "b2"], working: true, replying }]);
     const clocks = () => [...host.querySelectorAll(".turn-presence")].map((row) => row.textContent?.match(/\(\d+s\)/)?.[0]);
     await runtimeOn("room-reply-b1", "turn.started", "turn-1");
     await runtimeOn("room-reply-b2", "turn.started", "turn-2");
     await advance(20_000);
-    expect(clocks()).toEqual(["(20s)", "(20s)"]);
+    expect(clocks()).toEqual(["(20s)", "(25s)"]);
     await step("room-reply-b1", "turn-1");
     await advance(5000);
-    expect(clocks()).toEqual(["(5s)", "(25s)"]);
+    expect(clocks()).toEqual(["(25s)", "(30s)"]);
     await step("room-reply-b2", "turn-2");
     await advance(1000);
-    expect(clocks()).toEqual(["(6s)", undefined]);
-    await advance(2000);
-    expect(clocks()).toEqual(["(8s)", "(3s)"]);
+    expect(clocks()).toEqual(["(26s)", "(31s)"]);
   });
 
-  it("counts a teammate's bot from the latest step its PC reports", async () => {
+  it("counts a teammate's bot straight through the steps its PC reports", async () => {
     const peer = { id: "peer", name: "Guest", color: "blue", owner: "guest" };
     await mount([bot()], [{
       ...room(null),
@@ -183,30 +178,35 @@ describe("GroupView turn origin", () => {
       room: { name: "Room", people: [], joins: [], teamBots: [peer], working: [{ id: "peer", since: 60_000 }] },
     }]);
     expect(elapsed()).toBe("(40s)");
-    await advance(400);
     await frame({ kind: "room.step", roomId: "r1", id: "peer", at: Date.now() });
-    expect(elapsed()).toBeUndefined();
-    await advance(3600);
-    expect(elapsed()).toBe("(3s)");
-    await frame({ kind: "room.step", roomId: "another", id: "peer", at: Date.now() });
-    await advance(1000);
-    expect(elapsed()).toBe("(4s)");
+    await advance(4000);
+    expect(elapsed()).toBe("(44s)");
   });
 
-  it("a reload mid-turn counts from the busy bot's last step, not a teammate's line", async () => {
+  it("a reload mid-turn counts from the prompt, not from a bot's last step", async () => {
     const said = (id: string, botId: string, at: number): Message => ({ id, at, role: "bot", kind: "activity", text: "", tool: { name: "Read" }, from: { botId, name: botId, color: "blue" } });
     await mount([{ ...bot(true), workingThreadId: "gt" }], [room("b1", [line("u1", 60_000), said("s1", "b1", 93_000), said("s2", "peer", 98_000)])]);
-    expect(elapsed()).toBe("(7s)");
+    expect(elapsed()).toBe("(40s)");
   });
 
-  it("a reload mid-answer counts each bot from its own step, in a serial and a side-by-side turn", async () => {
+  it("a reload mid-answer counts each bot from its own start, in a serial and a side-by-side turn", async () => {
     const steps = { gt: { at: 94_000, writing: true }, "room-reply-b2": { at: 81_000, writing: true } };
     const nova = { ...bot(), id: "b2", threadId: "t2", name: "Nova" };
     await mount([{ ...bot(true), workingThreadId: "gt" }, nova], [{ ...room("b1", [line("u1", 60_000)]), memberIds: ["b1", "b2"], replying: [{ id: "b2", since: 70_000, slot: "room-reply-b2" }] }], steps);
-    for (const [threadId, step] of Object.entries(steps)) {
-      await frame({ kind: "runtime", event: { type: "content.delta", streamKind: "assistant_text", delta: "", threadId, turnId: "turn-1", createdAt: new Date().toISOString() } });
-      expect(store.turnOrigin(threadId, true, 70_000)).toBe(step.at);
-    }
+    expect([...host.querySelectorAll(".turn-presence")].map((row) => row.textContent?.match(/\(\d+s\)/)?.[0])).toEqual(["(40s)", "(30s)"]);
+  });
+
+  it("the next bot on the same line begins at zero, and a wait for usage goes on with its time", async () => {
+    const turn = { lineId: "u1", at: 95_000 };
+    await mount([{ ...bot(true), workingThreadId: "gt" }], [{ ...room("b1", [line("u1", 50_000)]), mainTurn: turn }]);
+    expect(elapsed()).toBe("(5s)");
+    await runtime("turn.started", "turn-1");
+    await advance(10_000);
+    await runtime("turn.completed", "turn-1");
+    await frame({ kind: "group", group: { ...room("b1"), messages: undefined, mainTurn: turn } });
+    await runtime("turn.started", "turn-2");
+    await advance(1000);
+    expect(elapsed()).toBe("(16s)");
   });
 
   it("a reload mid-turn counts from the room's prompt", async () => {

@@ -16,7 +16,7 @@ const WORDS = {
     heading: "Say one. I'll do it.",
     line1: "Make me something.",
     allSix: "Menu",
-    goOn: "Go on",
+    goOn: "Continue",
     close: "Close",
   },
   ko: {
@@ -331,7 +331,7 @@ describe("slim line across bot states and round-trips", () => {
     });
   });
 
-  it.each(["en", "ko"] as const)('"Menu" marks the left line "Go on" and returning preserves typed draft, scroll place, and messages (%s)', async (locale) => {
+  it.each(["en", "ko"] as const)('"Menu" marks the left line "Continue" and returning preserves typed draft, scroll place, and messages (%s)', async (locale) => {
     const { host, bots, emit } = await bootApp({ locale });
     const nova = bots[0]!;
     await vi.waitFor(() => expect(norm(host.textContent)).toContain(WORDS[locale].heading));
@@ -365,7 +365,7 @@ describe("slim line across bot states and round-trips", () => {
     scroller!.scrollTop = 180;
     await act(async () => scroller!.dispatchEvent(new Event("scroll")));
 
-    // Click "Menu" -> start page reappears and the left line says "Go on" / "이어서"
+    // Click "Menu" -> start page reappears and the left line says "Continue" / "이어서"
     hoverAndClick(findSlimLine(host, locale)!.button);
     await vi.waitFor(() => expect(norm(host.textContent)).toContain(WORDS[locale].heading));
 
@@ -373,7 +373,7 @@ describe("slim line across bot states and round-trips", () => {
     expect(leftLine).toBeDefined();
     expect(norm(leftLine!.textContent)).toContain(WORDS[locale].goOn);
 
-    // Press "Go on" -> returns to the chat with draft, scrollTop, messages, and slim line intact
+    // Press "Continue" -> returns to the chat with draft, scrollTop, messages, and slim line intact
     hoverAndClick(leftLine!);
     await vi.waitFor(() => {
       expect(norm(host.textContent)).toContain("First reply stays in chat.");

@@ -19,6 +19,7 @@ import codeClip from "@/assets/install-tiles/code.mp4";
 import codeLightClip from "@/assets/install-tiles/code-light.mp4";
 import codeKoClip from "@/assets/install-tiles/code-ko.mp4";
 import codeKoLightClip from "@/assets/install-tiles/code-ko-light.mp4";
+import lineClip from "@/assets/install-tiles/line.mp4";
 import { useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
 import { shortcutKeys } from "@/lib/shortcuts";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
@@ -38,6 +39,7 @@ export const INSTALL_TILES: { title: MessageKey; sub?: MessageKey; clip: Clip; l
     option: { clip: { en: hotkeysMacClip, ko: hotkeysMacKoClip }, lightClip: { en: hotkeysMacLightClip, ko: hotkeysMacKoLightClip } },
   },
   { title: "engineConnect.tileCode", clip: { en: codeClip, ko: codeKoClip }, lightClip: { en: codeLightClip, ko: codeKoLightClip } },
+  { title: "engineConnect.tileLine", clip: { en: lineClip, ko: lineClip }, lightClip: { en: lineClip, ko: lineClip } },
 ];
 
 export default function InstallTiles() {
@@ -76,8 +78,8 @@ export default function InstallTiles() {
       <div ref={frame} className="whats-new-frame install-tiles-frame" inert>
         {seen && tiles.map((tile, index) => (
           <div key={index} className="install-tiles-layer" data-shown={index === shown || undefined}>
-            {still ? <Still src={tile.clip} /> : (
-              <video ref={(node) => { videos.current[index] = node; }} src={tile.clip} muted playsInline preload="auto" disablePictureInPicture
+            {still ? <Still src={tile.clip} className="install-tiles-film" /> : (
+              <video className="install-tiles-film" ref={(node) => { videos.current[index] = node; }} src={tile.clip} muted playsInline preload="auto" disablePictureInPicture
                 onEnded={() => { if (index === shown) setShown(next); }} />
             )}
           </div>

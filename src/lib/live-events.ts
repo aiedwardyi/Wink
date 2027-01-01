@@ -25,6 +25,8 @@ export interface LiveFrame {
   replayed?: boolean;
   /** The server's clock as it wrote a hello or ping. */
   now?: number;
+  /** How far that clock was set since the server started. */
+  moved?: number;
   event?: unknown;
 }
 
@@ -77,8 +79,8 @@ export interface LiveEventsHandlers {
   onSilent?: () => void;
   /** The stream moves to a new connection though the old one still pinged: a phone may be on another network since. */
   onMoved?: () => void;
-  /** The server's clock off each hello and ping; undefined from a server that sends none. */
-  onServerTime?: (now?: number) => void;
+  /** The server's clock off each hello and ping, and when a hello was asked for; undefined from a server that sends none. */
+  onServerTime?: (now?: number, moved?: number, asked?: number) => void;
   screens?: boolean;
   staleMs?: number;
   retryMinMs?: number;
@@ -341,7 +343,7 @@ export function openLiveEvents(
 
     noteSse("created");
     source = current;
-    lastHeardAt = platform.now();
+    const asked = (lastHeardAt = platform.now());
     // A resumed hello's cursor is the newest frame the server replays.
     let replayedThrough = NaN;
     const finishReplay = () => {
@@ -370,7 +372,7 @@ export function openLiveEvents(
 
       const frame = parseLiveFrame(event.data);
       if (!frame) return;
-      if (frame.kind === "hello" || isLivePing(frame)) handlers.onServerTime?.(frame.now);
+      if (frame.kind === "hello" || isLivePing(frame)) handlers.onServerTime?.(frame.now, frame.moved, frame.kind === "hello" ? asked : undefined);
 
       // Heartbeats prove this socket is alive, but they are not application
       // state and never establish a replay boundary of their own.

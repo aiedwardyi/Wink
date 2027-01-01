@@ -104,6 +104,8 @@ describe("quiet turns", () => {
   it.each([
     ["ends the user's own turn with its question card up", ["ask_user", "no_reply_needed"], 1],
     ["ends with a question queued for the end of the turn", ["ask_user held", "no_reply_needed"], 1],
+    ["waits for words typed while the question is being posted", ["ask_user posting", "no_reply_needed"], 0],
+    ["waits for words typed while the question is being queued", ["ask_user queuing", "no_reply_needed"], 0],
     ["waits after a queued question was closed", ["ask_user held", "ask_user close", "no_reply_needed"], 0],
     ["waits when closing an old card after new words", ["ask_user", "typed", "ask_user close", "no_reply_needed"], 0],
     ["waits for a reply with no card", ["no_reply_needed"], 0],
@@ -131,8 +133,13 @@ describe("quiet turns", () => {
       else {
         send({ type: "item.started", itemType: "tool", itemId: name, title: `mcp__agents__${name}` });
         const post = () => store.appendMessage(threadId, { role: "bot", kind: "options", card: { title: "Question", subtitle: "Where?", options: [], askUser: true } });
-        if (step === "ask_user") post();
-        if (action === "held") hold.whenSettled("bot", threadId, post, "Where?");
+        if (action === "posting" || action === "queuing") {
+          vi.advanceTimersByTime(20);
+          store.appendMessage(threadId, { role: "user", kind: "text", text: "How do you spell Busan?", steered: true });
+          vi.advanceTimersByTime(60);
+        }
+        if (step === "ask_user" || action === "posting") post();
+        if (action === "held" || action === "queuing") hold.whenSettled("bot", threadId, post, "Where?");
         if (action === "close") hold.cancel("bot", threadId, "Where?");
         send({ type: "item.completed", itemType: "tool", itemId: name, title: `mcp__agents__${name}`, ok: action !== "failed" });
       }

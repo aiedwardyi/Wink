@@ -1,22 +1,29 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ProviderInstance, ProviderSnapshot } from "./contracts.ts";
+import { GrokAgentDriver } from "./drivers/acp/grok.ts";
 import { antigravitySignIn } from "./drivers/antigravity-auth.ts";
 import { lateSignIn, SIGN_IN_ANSWER_MS } from "./drivers/auth-status.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
+import * as version from "./drivers/cli-version.ts";
 import { CodexDriver } from "./drivers/codex.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { createInstanceChecks } from "./instance-checks.ts";
+import { accountKey } from "./limit-handoff.ts";
+import * as procs from "./procs.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
+import { recordEvents } from "./testing/events.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 
 const temp = createTempDirs();
 const registries: ProviderRegistry[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   await Promise.all(registries.splice(0).map((registry) => registry.disposeAll()));
   await temp.remove();
 });
@@ -88,6 +95,21 @@ describe.each(["claude", "codex"] as const)("a slow sign-in check of %s", (id) =
   });
 });
 
+it.each(["yes", "no"] as const)("waits for the new base login after a signed-out answer until %s", { timeout: 30_000 }, async (answer) => {
+  const check = await slowCheck("claude");
+  check.say("no");
+  expect((await check.first()).authenticated).toBe(false);
+  check.unsay();
+  const pending = await check.again();
+  const send = vi.fn(() => check.registry.accountSnapshot("claude")?.authenticated);
+  const line = Promise.resolve(check.registry.waitForLogin?.("claude")).then(send);
+  check.say(answer);
+  expect(pending).toMatchObject({ state: "checking" });
+  expect(send).not.toHaveBeenCalled();
+  expect(await line).toBe(answer === "yes");
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it.each(["claude", "codex"] as const)("waits for a slow answer of %s after a quick unclear one", { timeout: 30_000 }, async (id) => {
   const check = await slowCheck(id);
   check.print("hiccup");
@@ -108,6 +130,251 @@ it.each(["hiccup", "Not logged in"])("lets the newer check decide when an older 
   check.print("Logged in using ChatGPT", 2);
   await vi.waitFor(() => expect(check.pushed()).toMatchObject({ state: "available", authenticated: true }), { timeout: 3000 });
   expect(check.everPushed().filter((row) => row.state === "available" && !row.authenticated)).toEqual([]);
+});
+
+it("checks the selected Grok login during a busy rescan", async () => {
+  const driver = "grokAgent";
+  const home = temp.make(join(tmpdir(), "late-rescan-"));
+  const account = { id: "added", of: driver, home, generation: 1, identity: accountKey("ed@example.com") };
+  const login = (email: string) => writeFileSync(join(home, "auth.json"), JSON.stringify({ fixture: { refresh_token: "fixture", email } }));
+  login("ed@example.com");
+  vi.spyOn(version, "checkCliVersion").mockResolvedValue({ failure: { state: "unavailable" } });
+  const registry = new ProviderRegistry([GrokAgentDriver]);
+  registries.push(registry);
+  await registry.load({ added: { driver, account, config: { cli: "fixture" } } });
+  const live = registry.get("added")!;
+  login("stranger@example.com");
+  expect(live.matchesLogin?.()).toBe(false);
+  login("ed@example.com");
+  await live.snapshot({ rescan: true });
+  expect(live.matchesLogin?.()).toBe(true);
+  login("stranger@example.com");
+  expect(live.matchesLogin?.()).toBe(false);
+  const spawn = vi.spyOn(procs, "spawnCli").mockImplementation(() => { throw new Error("unexpected launch"); });
+  await expect(live.generateText!("private")).rejects.toThrow("Grok CLI is not signed in");
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it("answers on the selected Grok login after reload before the next check finishes", async () => {
+  const home = temp.make(join(tmpdir(), "first-grok-"));
+  const account = { id: "added", of: "grok", home, generation: 2, identity: accountKey("ed@example.com") };
+  writeFileSync(join(home, "auth.json"), JSON.stringify({ fixture: { refresh_token: "fixture", email: "ed@example.com" } }));
+  const cli = fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url));
+  const registry = new ProviderRegistry([GrokAgentDriver]);
+  registries.push(registry);
+  await registry.load({ added: { driver: "grokAgent", account, config: { cli, workspace: home } } });
+  const live = registry.get("added")!;
+  const events = recordEvents(live.adapter);
+  await live.adapter.sendTurn({ threadId: "chat", text: "hello", model: "grok-4.7" });
+  expect(await events.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+  live.invalidateAccount!();
+  await expect(live.adapter.sendTurn({ threadId: "chat", text: "private" })).rejects.toThrow("Sign in");
+});
+
+it.each(["base", "added"])("waits for a running check before naming the %s Claude login", async (kind) => {
+  const home = temp.make(join(tmpdir(), "late-base-"));
+  const account = kind === "added" ? { id: "base", of: "claude", home, generation: 1, identity: accountKey("ed@example.com") } : undefined;
+  const yes = JSON.stringify({ loggedIn: true, email: "ed@example.com", authMethod: "claude.ai", configDirectory: home });
+  let finish!: Parameters<typeof procs.execCli>[3];
+  vi.spyOn(version, "checkCliVersion").mockResolvedValue({ version: ENGINES.claude.version });
+  const run = vi.spyOn(procs, "execCli").mockImplementationOnce((_, _args, _opts, done) => done(null, yes))
+    .mockImplementation((_, _args, _opts, done) => { finish = done; });
+  const registry = new ProviderRegistry([ClaudeDriver]);
+  registries.push(registry);
+  await registry.load({ base: { driver: "claudeAgent", account, config: { cli: "fixture" }, environment: { CLAUDE_CONFIG_DIR: home } } });
+  const live = registry.get("base")!;
+  vi.useFakeTimers();
+  const known = (await live.snapshot()).accountIdentity;
+  expect(known).toBe(accountKey("ed@example.com"));
+  const check = live.snapshot({ refresh: true });
+  await vi.advanceTimersByTimeAsync(0);
+  const asked = Promise.all(Array.from({ length: 3 }, () => live.subscriptionIdentity!()));
+  await vi.advanceTimersByTimeAsync(500);
+  finish(null, yes);
+  await check;
+  expect(await asked).toEqual([known, known, known]);
+  expect(run).toHaveBeenCalledTimes(2);
+  if (account) {
+    writeFileSync(join(home, ".claude.json"), '{"cachedUsageUtilization":{}}');
+    const next = live.subscriptionIdentity!();
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementation(() => { throw new Error("unexpected launch"); });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(live.matchesLogin!()).toBe(true);
+    const refused = vi.fn();
+    const line = live.adapter.sendTurn({ threadId: "chat", text: "private", expectedIdentity: known }).catch(refused);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(refused).not.toHaveBeenCalled();
+    finish(null, yes.replace("ed@", "another@"));
+    await Promise.all([line, next]);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining("Sign in") }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(3);
+  }
+});
+
+it("names the confirmed base Claude login at a limit while its check is late only if it still matches", async () => {
+  const home = temp.make(join(tmpdir(), "late-base-"));
+  const yes = JSON.stringify({ loggedIn: true, email: "ed@example.com", authMethod: "claude.ai" });
+  writeFileSync(join(home, ".credentials.json"), '{"login":"ed"}');
+  const login = (emailAddress: string) => writeFileSync(join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress } }));
+  login("ed@example.com");
+  let finish!: Parameters<typeof procs.execCli>[3];
+  vi.spyOn(version, "checkCliVersion").mockResolvedValue({ version: ENGINES.claude.version });
+  vi.spyOn(procs, "execCli").mockImplementationOnce((_, _args, _opts, done) => done(null, yes))
+    .mockImplementation((_, _args, _opts, done) => { finish = done; });
+  const registry = new ProviderRegistry([ClaudeDriver]);
+  registries.push(registry);
+  await registry.load({ base: { driver: "claudeAgent", config: { cli: "fixture" }, environment: { CLAUDE_CONFIG_DIR: home } } });
+  const live = registry.get("base")!;
+  vi.useFakeTimers();
+  const known = (await live.snapshot()).accountIdentity;
+  const check = live.snapshot({ refresh: true });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(await check).toMatchObject({ signInPending: true });
+  const asked = live.subscriptionIdentity!();
+  await vi.advanceTimersByTimeAsync(4000);
+  const identity = await asked;
+  login("other@example.com");
+  const changed = live.subscriptionIdentity!();
+  await vi.advanceTimersByTimeAsync(4000);
+  finish(null, yes);
+  expect(await changed).toBeUndefined();
+  expect(identity).toBe(accountKey("ed@example.com"));
+  expect(identity).toBe(known);
+});
+
+it.each(["quick", "late", "settings", "stale yes", "group", "council", "stop", "stop question"])("waits for the Keychain login during an added Claude check: %s", async (outcome) => {
+  const home = temp.make(join(tmpdir(), "late-keychain-"));
+  const account = { id: "added", of: "claude", home, generation: 1, identity: accountKey("ed@example.com") };
+  const yes = JSON.stringify({ loggedIn: true, email: "ed@example.com", authMethod: "claude.ai", configDirectory: home });
+  const login = (emailAddress: string) => writeFileSync(join(home, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress } }));
+  login("ed@example.com");
+  let finish!: Parameters<typeof procs.execCli>[3];
+  vi.spyOn(version, "checkCliVersion").mockResolvedValue({ version: ENGINES.claude.version });
+  vi.spyOn(procs, "execCli").mockImplementationOnce((_, _args, _opts, done) => done(null, yes))
+    .mockImplementation((_, _args, _opts, done) => { finish = done; });
+  const spawn = vi.spyOn(procs, "spawnCli").mockImplementation(() => { throw new Error("unexpected launch"); });
+  const registry = new ProviderRegistry([ClaudeDriver]);
+  registries.push(registry);
+  await registry.load({ added: { driver: "claudeAgent", account, config: { cli: "fixture" } } });
+  const live = registry.get("added")!;
+  vi.useFakeTimers();
+  expect((await live.snapshot()).authenticated).toBe(true);
+  if (outcome !== "stale yes") {
+    const check = registry.recheck("added");
+    await vi.advanceTimersByTimeAsync(0);
+    if (outcome === "stop" || outcome === "stop question") {
+      await vi.advanceTimersByTimeAsync(3500);
+      const events = recordEvents(live.adapter);
+      const controller = new AbortController();
+      const line = (outcome === "stop" ? live.adapter.sendTurn({ threadId: "group", text: "private" })
+        : live.generateText!("private", { quick: { model: "claude-opus-5-6" }, signal: controller.signal })).catch(String);
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === "stop") await live.adapter.interruptTurn("group");
+      else controller.abort();
+      finish(null, yes);
+      await Promise.all([check, line]);
+      expect(spawn).not.toHaveBeenCalled();
+      if (outcome === "stop") expect(events.events).toMatchObject([
+        { type: "turn.started" }, { type: "turn.completed", ok: false, stopReason: "interrupted" },
+      ]);
+      return;
+    }
+    if (outcome === "group" || outcome === "council") {
+      await vi.advanceTimersByTimeAsync(3500);
+      const refused = vi.fn();
+      const line = (outcome === "group" ? live.adapter.sendTurn({ threadId: "group", text: "private" })
+        : live.generateText!("private", { quick: { model: "claude-opus-5-6" } })).catch(refused);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refused).not.toHaveBeenCalled();
+      finish(null, yes.replace("ed@", "other@"));
+      await Promise.all([check, line]);
+      expect(refused).toHaveBeenCalledOnce();
+      expect(spawn).not.toHaveBeenCalled();
+      return;
+    }
+    const send = vi.fn(() => live.matchesLogin!());
+    const line = Promise.resolve(registry.waitForLogin("added")).then(send);
+    await vi.advanceTimersByTimeAsync(outcome === "late" ? 4000 : 500);
+    const early = send.mock.calls.length;
+    if (outcome === "settings") writeFileSync(join(home, ".claude.json"), '{"oauthAccount":{"emailAddress":"ed@example.com"},"numStartups":7}');
+    finish(null, yes);
+    await check;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(live.matchesLogin!()).toBe(true);
+    expect(early).toBe(0);
+    expect(await line).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+    return;
+  }
+  vi.mocked(version.checkCliVersion).mockResolvedValueOnce({ failure: { state: "unavailable", cliMissing: false } });
+  await live.snapshot({ rescan: true });
+  expect(live.matchesLogin?.()).not.toBe(true);
+  const check = live.snapshot({ refresh: true });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(await check).toMatchObject({ signInPending: true });
+  login("other@example.com");
+  await expect(live.adapter.sendTurn({ threadId: "chat", text: "private" })).rejects.toThrow("Sign in");
+  expect(spawn).not.toHaveBeenCalled();
+  finish(null, yes);
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(live.adapter.sendTurn({ threadId: "chat", text: "still private" })).rejects.toThrow("Sign in");
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each(["logout", "replacement", "stale yes"])("keeps a renewed Claude login through a slow check until %s", async (outcome) => {
+  const home = temp.make(join(tmpdir(), "late-helper-"));
+  const account = { id: "added", of: "claude", home, generation: 1, identity: accountKey("ed@example.com") };
+  writeFileSync(join(home, ".credentials.json"), '{"login":"ed"}');
+  writeFileSync(join(home, ".claude.json"), '{"oauthAccount":{"emailAddress":"ed@example.com"}}');
+  const yes = JSON.stringify({ loggedIn: true, email: "ed@example.com", authMethod: "claude.ai", configDirectory: home });
+  let finish!: Parameters<typeof procs.execCli>[3];
+  vi.spyOn(version, "checkCliVersion").mockResolvedValue({ version: ENGINES.claude.version });
+  vi.spyOn(procs, "execCli").mockImplementationOnce((_, _args, _opts, done) => done(null, yes))
+    .mockImplementation((_, _args, _opts, done) => { finish = done; });
+  const spawn = vi.spyOn(procs, "spawnCli").mockImplementation(() => { throw new Error("helper launched"); });
+  const registry = new ProviderRegistry([ClaudeDriver]);
+  registries.push(registry);
+  await registry.load({ added: { driver: "claudeAgent", account, config: { cli: "fixture" } } });
+  const live = registry.get("added")!;
+  vi.useFakeTimers();
+  const confirmed = await live.snapshot();
+  const verified = vi.fn();
+  void live.subscriptionIdentity!().then(verified);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(verified).toHaveBeenCalledExactlyOnceWith(confirmed.accountIdentity);
+  finish(null, yes);
+  await vi.advanceTimersByTimeAsync(0);
+  const changed = vi.fn();
+  live.onSignInChanged!(changed);
+  writeFileSync(join(home, ".credentials.json"), '{"login":"ed","accessToken":"renewed"}');
+  const check = live.snapshot({ refresh: true });
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(await check).toMatchObject({ signInPending: true });
+  verified.mockClear();
+  void live.subscriptionIdentity!().then(verified);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(verified).toHaveBeenCalledExactlyOnceWith(account.identity);
+  await expect(live.generateText!("hello")).rejects.toThrow("helper launched");
+  if (outcome !== "logout") {
+    writeFileSync(join(home, ".credentials.json"), '{"login":"ed","accessToken":"renewed again"}');
+    expect(await live.subscriptionIdentity!()).toBe(account.identity);
+    writeFileSync(join(home, ".claude.json"), '{"oauthAccount":');
+    expect(await live.subscriptionIdentity!()).toBeUndefined();
+    rmSync(join(home, ".claude.json"));
+    expect(await live.subscriptionIdentity!()).toBeUndefined();
+    writeFileSync(join(home, ".claude.json"), '{"oauthAccount":{"emailAddress":"other@example.com"}}');
+    writeFileSync(join(home, ".credentials.json"), '{"login":"other"}');
+    await expect(live.generateText!("another")).rejects.toThrow("Sign in");
+    expect(await live.subscriptionIdentity!()).toBeUndefined();
+  }
+  await vi.advanceTimersByTimeAsync(SIGN_IN_ANSWER_MS);
+  expect(changed).not.toHaveBeenCalled();
+  finish(null, outcome === "logout" ? ENGINES.claude.no : outcome === "replacement" ? yes.replace("ed@", "other@") : yes);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ authenticated: outcome === "stale yes" ? undefined : outcome === "replacement" }));
+  await expect(live.generateText!("hello")).rejects.toThrow("Sign in");
+  expect(spawn).toHaveBeenCalledOnce();
 });
 
 it("lets an added Claude account in once its slow answer is there", { timeout: 30_000 }, async () => {

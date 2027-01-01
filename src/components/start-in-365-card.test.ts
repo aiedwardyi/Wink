@@ -21,19 +21,19 @@ const WORDS = {
     heading: "Say one. I'll do it.",
     pcLines: [
       "Make me something.",
-      "Come along on my phone.",
-      "Let's bring a friend.",
-      "Let two bots play.",
-      "Change your brain.",
-      "What am I looking at?",
+      "Use Wink on my phone.",
+      "Start multiplayer.",
+      "Watch two bots team up.",
+      "Switch AI model.",
+      "Screenshot and ask.",
     ],
     phoneLines: [
       "Make me something.",
       "Get files from my PC.",
-      "Let's bring a friend.",
-      "Let two bots play.",
-      "Change your brain.",
-      "What am I looking at?",
+      "Start multiplayer.",
+      "Watch two bots team up.",
+      "Switch AI model.",
+      "Ask about a photo.",
     ],
     pcSubs: [
       "A small app, built while you watch.",
@@ -41,10 +41,10 @@ const WORDS = {
       "Send a link, your friend joins us here.",
       /plays|repair|game/i,
       "Same chat, five AIs to choose from.",
-      "Point at anything and ask me.",
+      "One hotkey, no switching windows.",
     ],
     phoneSub2: "I fetch a file from your desktop.",
-    phoneSub6: "Show me a photo and ask.",
+    phoneSub6: "Show me one from your phone.",
     start: "Start",
     close: "Close",
   },
@@ -52,19 +52,19 @@ const WORDS = {
     heading: "말만 하세요. 제가 할게요.",
     pcLines: [
       "뭐 하나 만들어 주세요.",
-      "폰에서도 같이 해요.",
-      "친구도 불러요.",
-      "봇끼리 노는 거 볼래요.",
-      "다른 AI로 바꿔 볼래요.",
-      "이거 뭐예요?",
+      "폰에서도 Wink 쓸래요.",
+      "멀티플레이 시작해요.",
+      "봇 둘이 같이 일하는 거 볼래요.",
+      "AI 모델 바꿀래요.",
+      "화면 찍어서 물어볼래요.",
     ],
     phoneLines: [
       "뭐 하나 만들어 주세요.",
       "PC 파일 보내 주세요.",
-      "친구도 불러요.",
-      "봇끼리 노는 거 볼래요.",
-      "다른 AI로 바꿔 볼래요.",
-      "이거 뭐예요?",
+      "멀티플레이 시작해요.",
+      "봇 둘이 같이 일하는 거 볼래요.",
+      "AI 모델 바꿀래요.",
+      "사진 보고 답해 주세요.",
     ],
     pcSubs: [
       "작은 앱을 눈앞에서 만들어 드려요.",
@@ -72,10 +72,10 @@ const WORDS = {
       "링크를 보내면 친구가 여기로 들어와요.",
       /게임|고쳐/i,
       "대화는 그대로, AI는 다섯 중에 골라요.",
-      "아무거나 가리키고 물어보세요.",
+      "단축키 하나로, 창을 바꿀 필요 없어요.",
     ],
     phoneSub2: "PC 바탕 화면에 있는 파일을 가져와요.",
-    phoneSub6: "사진을 보여 주고 물어보세요.",
+    phoneSub6: "폰에 있는 사진을 보여 주세요.",
     start: "시작",
     close: "닫기",
   },
@@ -505,7 +505,7 @@ describe("each Start triggers the real thing once and handles edge states", () =
     expect(norm(host.textContent)).toContain(WORDS.en.pcLines[0]);
   });
 
-  it("Change your brain opens the real model picker once on double click", async () => {
+  it("Switch AI model opens the real model picker once on double click", async () => {
     const opened = vi.fn();
     window.addEventListener("orbit:open-model-picker", opened);
     try {
@@ -525,7 +525,7 @@ describe("each Start triggers the real thing once and handles edge states", () =
     }
   });
 
-  it("Let two bots play creates one duo group even on double click", async () => {
+  it("Watch two bots team up creates one duo group even on double click", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const { host, bot, posts } = await mountChat({
@@ -555,7 +555,7 @@ describe("each Start triggers the real thing once and handles edge states", () =
     await vi.waitFor(() => expect(posts.filter((p) => p.url === "/api/groups" && p.body?.duo === true)).toHaveLength(1), AFTER_FLIGHT);
   });
 
-  it("What am I looking at invokes real point-and-ask once on Windows PC", async () => {
+  it("Screenshot and ask invokes real point-and-ask once on Windows PC", async () => {
     const { host } = await mountChat({ locale: "en", mode: "pc" });
     const pointAt = (window as unknown as { ogb: { pointAt: ReturnType<typeof vi.fn> } }).ogb.pointAt;
     await vi.waitFor(() => expect(norm(host.textContent)).toContain(WORDS.en.heading));
@@ -566,7 +566,7 @@ describe("each Start triggers the real thing once and handles edge states", () =
     await vi.waitFor(() => expect(pointAt).toHaveBeenCalledTimes(1), AFTER_FLIGHT);
   });
 
-  it("Come along on my phone and Let's bring a friend open their real flows once", async () => {
+  it("Use Wink on my phone and Start multiplayer open their real flows once", async () => {
     const { host, posts } = await mountChat({ locale: "en", mode: "pc" });
     await vi.waitFor(() => expect(norm(host.textContent)).toContain(WORDS.en.heading));
     const line2 = findButtonByText(host, WORDS.en.pcLines[1]!)!;

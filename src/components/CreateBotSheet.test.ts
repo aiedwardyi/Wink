@@ -143,6 +143,37 @@ async function pressEnter(field: HTMLInputElement) {
   await flush();
 }
 
+describe("CreateBotSheet closed", () => {
+  it.each(["Escape", "Cancel", "a click beside it"].flatMap((way) => [true, false].map((fades) => [way, fades] as const)))("gives the cursor back to the field it came from (%s, fades %s)", async (way, fades) => {
+    const field = document.body.appendChild(document.createElement("textarea"));
+    field.focus();
+    const { host, root, dialog } = await renderSheet({ required: false });
+    expect(document.activeElement === host.querySelector("#create-bot-name")).toBe(true);
+    mockDispatch.mockImplementation(({ type }) => {
+      if (type === "closeCreateBot") root.render(fades ? createElement(CreateBotSheet, { required: false, closing: true }) : null);
+    });
+    try {
+      await act(async () => {
+        if (way === "Escape") document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        else if (way === "Cancel") {
+          const cancel = [...host.querySelectorAll("button")].find((button) => button.textContent === "Cancel")!;
+          cancel.focus();
+          cancel.click();
+        } else {
+          // unless the page says no, a press on the backdrop takes the cursor off every field
+          const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+          dialog.parentElement!.dispatchEvent(down);
+          expect(down.defaultPrevented).toBe(true);
+        }
+      });
+      expect(mockDispatch).toHaveBeenCalledWith({ type: "closeCreateBot" });
+      expect(document.activeElement === field).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
 describe("CreateBotSheet avatar preview", () => {
   const previewSrc = (host: HTMLElement) => host.querySelector("h1")?.parentElement?.querySelector("img")?.getAttribute("src");
 

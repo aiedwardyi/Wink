@@ -5,9 +5,10 @@ import { cloneElement, Component, isValidElement, useEffect, useState, type Reac
 import { cn } from "@/lib/cn";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { termElapsed } from "@/lib/terminal-skin";
-import { onStep, type StepClock } from "@/lib/turn-origin";
+import type { WorkStart } from "@/lib/turn-origin";
 import { SwitchModelAction } from "@/lib/no-reply-switch";
 import { shownModelSelection } from "@/state/store-transforms";
+import { serverTime } from "../../shared/send-clock";
 import type { Bot, InstanceInfo, Message, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { OrbitMark, OrbitRingFrame } from "./OrbitRing";
@@ -41,7 +42,7 @@ export class MessageBoundary extends Component<{ children: ReactNode; fallbackTe
   }
 }
 
-export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; driverKind?: string; label: string; since?: StepClock; quiet?: boolean; wrap?: boolean; onSwitch?: () => void };
+export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; driverKind?: string; label: string; since?: WorkStart; quiet?: boolean; wrap?: boolean; onSwitch?: () => void };
 
 export function roomTurnDriver(bot: Bot | TeamBot | Message["from"], instances: InstanceInfo[]) {
   if (!bot) return;
@@ -120,8 +121,7 @@ export function TurnPresence({
   quiet?: boolean;
   /** A second line instead of an ellipsis when the label does not fit. */
   wrap?: boolean;
-  /** The latest step of the turn this line stands for. */
-  since?: StepClock;
+  since?: WorkStart;
   onSwitch?: () => void;
 }) {
   const terminal = isTerminalSkin(useSkin());
@@ -214,28 +214,26 @@ function TermGlyph({ driverKind, ring }: { driverKind?: string; ring: boolean })
 
 const ELAPSED_FROM_MS = 3000;
 
-/** The time since the latest step. A short step shows no number, only its room, so the line holds still when one comes. */
-function Elapsed({ since }: { since: StepClock }) {
-  const [now, setNow] = useState(() => Date.now());
+/** The first seconds show no number, only its room, so the line holds still when one comes. */
+function Elapsed({ since }: { since: WorkStart }) {
+  const [, setNow] = useState(0);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
-    // Ticks as the step's own seconds turn: a tick of any other phase shows each late, and one that drifts skips some.
+    // Ticks as the turn's own seconds turn: a tick of any other phase shows each late, and one that drifts skips some.
     const tick = () => {
       clearTimeout(timer);
-      const at = Date.now();
+      const at = serverTime();
       if (document.visibilityState === "visible") setNow(at);
-      timer = setTimeout(tick, 1000 - (Math.max(0, at - since()) % 1000));
+      timer = setTimeout(tick, 1000 - (Math.max(0, at - since) % 1000));
     };
     tick();
     document.addEventListener("visibilitychange", tick);
-    const stopSteps = onStep(tick);
     return () => {
-      stopSteps();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", tick);
     };
   }, [since]);
-  const ms = now - since();
+  const ms = serverTime() - since;
   return <span className="min-w-[4ch] shrink-0 text-[13px] leading-none whitespace-nowrap text-ink-secondary tabular-nums">{ms >= ELAPSED_FROM_MS ? `(${termElapsed(ms)})` : null}</span>;
 }
 

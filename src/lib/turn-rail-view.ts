@@ -268,12 +268,12 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
   function layoutLens() {
     R = G.narrow ? 96 : 120;
     pos = railPositions(days, G.h, G.narrow ? 4 : 5);
-    vis.style.cssText = `right:${G.scrollbar + G.edge}px;top:${G.top}px;height:${G.h}px;width:${LENS_W}px`;
+    vis.style.cssText = `right:${G.scrollbar + G.edge}px;top:${G.top}px;bottom:${G.top}px;width:${LENS_W}px`;
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(LENS_W * dpr);
-    canvas.height = Math.max(1, Math.round((G.h + 1) * dpr));
+    canvas.height = n ? Math.max(1, Math.round((G.h + 1) * dpr)) : 1;
     // opaque ticks at the ink's alpha, so ticks that overlap never stack into a brighter blot
-    canvas.style.cssText = `width:${LENS_W}px;height:${G.h + 1}px;opacity:${inkAlpha}`;
+    canvas.style.cssText = `width:${LENS_W}px;height:${n ? G.h + 1 + "px" : "100%"};opacity:${inkAlpha}`;
     stride = n > 1 ? Math.max(1, Math.round((DRAW_PITCH * (n - 1)) / Math.max(1, G.h))) : 1;
     rest = document.createElement("canvas");
     rest.width = canvas.width;
@@ -283,7 +283,7 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
       r.setTransform(dpr, 0, 0, dpr, 0, 0);
       r.fillStyle = ink;
       const w = TICK_W * REST;
-      if (!n) r.fillRect(LENS_W - w, 0, w, G.h);
+      if (!n) r.fillRect(LENS_W - w, 0, w, 1);
       for (let t = 0; t < n; t += stride) r.fillRect(LENS_W - w, Math.round(pos[t]! * dpr) / dpr, w, 1);
     }
     drawn = "";
@@ -959,11 +959,14 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
     touch = hoverless.matches;
     const sb = scroller.offsetWidth - scroller.clientWidth;
     const next = railFrame(scroller.offsetWidth, scroller.clientHeight, sb);
-    if (!force && touch === wasTouch && next.width === G.width && next.height === G.height && next.scrollbar === G.scrollbar) return;
+    const sameWidth = !force && touch === wasTouch && next.width === G.width && next.scrollbar === G.scrollbar;
+    if (sameWidth && next.height === G.height) return;
     G = next;
-    host.style.height = `${G.height}px`;
     refreshBox();
+    host.style.height = `${G.height}px`;
     hit.style.cssText = `right:${G.scrollbar}px;top:${G.top - 8}px;height:${G.h + 16}px;width:${G.hitWidth}px`;
+    // Until the first turn loads the lens is one solid line, even as the composer folds.
+    if (sameWidth && !n && !live && !latestUp) return;
     layoutLens();
     layoutCard();
     if (live) cardAim(aimY);
@@ -1398,6 +1401,7 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
       return;
     }
     cancelAnimationFrame(resizeRaf);
+    if (touch && ink && !n) return measureFrame();
     resizeRaf = requestAnimationFrame(() => measureFrame());
   });
   resize.observe(scroller);

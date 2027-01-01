@@ -586,6 +586,36 @@ describe("applyResolvedProjectFolder", () => {
     expect([got.cwd && basename(got.cwd), got.source]).toEqual([name, "named"]);
   });
 
+  it.each([
+    ["Coffee Shop", "Coffee Menu", "Work in Coffee Menu, not coffee shop."],
+    ["Cedar.Design", "Cedar", "Use Cedar, not Cedar.Design."],
+    ["Cedar Project", "Cedar", 'Use "Cedar", not "Cedar Project".'],
+    ["바다 프로젝트", "바다", '"바다 프로젝트" 말고 "바다"를 써 줘.'],
+  ])("keeps the choice over %s on the next line too", (refused, chosen, text) => {
+    const recentPaths = [refused, chosen, "Shop"].map((name) => folder(name));
+    let remembered = recentPaths[0];
+    for (const userTexts of [[text], [text, "Keep going."]]) {
+      const cwd = applyResolvedProjectFolder({ userTexts, remembered, recentPaths, searchRoots: [], remember: (path) => { remembered = path; } });
+      expect([cwd, remembered]).toEqual([recentPaths[1], recentPaths[1]]);
+    }
+  });
+
+  it.each([
+    'Open the "Atlas project" and fix the header.',
+    'Look at "Atlas/src/app.ts".',
+    '"Atlas 프로젝트" 열어 줘.',
+  ])("still hears a folder named inside longer quoted words: %s", (text) => {
+    const recentPaths = ["Atlas", "Willow"].map((name) => folder(name));
+    expect(resolveProjectFolder({ remembered: recentPaths[1], recentPaths, searchRoots: [], userTexts: [text] })).toEqual({ cwd: recentPaths[0], source: "named" });
+  });
+
+  it.each([['Do not use "Atlas project".', 1], ['"Atlas 프로젝트" 말고 새로 만들어 줘.', 1], ['Do not use "Atlas project".', 2]])("does not keep the folder refused in quotes: %s (%i folders)", (text, count) => {
+    const recentPaths = ["Atlas", "Atlas project"].slice(0, count).map((name) => folder(name));
+    let remembered: string | undefined = recentPaths[0];
+    applyResolvedProjectFolder({ userTexts: [text], remembered, recentPaths, searchRoots: [], remember: (path) => { remembered = path; }, forget: () => { remembered = undefined; } });
+    expect(remembered).toBe(count === 2 ? recentPaths[0] : undefined);
+  });
+
   it.each(["Do not use Atlas archive.", "Do not use atlas archive, please."])("takes no name out of a refusal in small letters: %s", (text) => {
     const recentPaths = ["Atlas", "Atlas Archive", "Willow"].map((name) => folder(name));
     expect(resolveProjectFolder({ remembered: recentPaths[2], recentPaths, searchRoots: [], userTexts: [text] })).toEqual({ cwd: recentPaths[2], source: "remembered" });

@@ -542,6 +542,7 @@ export interface ModelCatalog extends ModelDestinations {
 
 export interface DriverCreateInput<Config> {
   account?: import("./account-policy.ts").AccountContext;
+  waitForLogin?(): Promise<unknown> | undefined;
   deferAccountAuth?: boolean;
   deferCatalog?: Promise<void>;
   cachedModels?: { key: string; models: ModelCatalog };
@@ -586,6 +587,7 @@ export class NeedsTurn extends Error {}
 export interface ProviderInstance {
   readonly account?: import("./account-policy.ts").AccountContext;
   accountBusy?(): boolean;
+  matchesLogin?(): boolean | undefined;
   /** Whether this loaded account has completed a turn with a staged replacement. */
   confirmedModel?(model: string): boolean;
   /** The expected dispatch model for context planning when a replacement is temporarily unavailable. */

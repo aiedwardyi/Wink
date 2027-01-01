@@ -7,6 +7,7 @@ import { CARD_BUTTON } from "@/lib/button-style";
 import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-wizard";
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
+import { useMemberAction } from "@/lib/show-pane";
 import { api, useStore, type Bot, type Group } from "@/state/store";
 
 import { DETAILS_BOX } from "./BotDetailsRows";
@@ -39,6 +40,7 @@ export function HostAddBot({ group, draft, className }: { group: Group; draft?: 
   const ownDraft = useBotsDraft();
   const activeDraft = draft ?? ownDraft;
   const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = activeDraft;
+  useMemberAction(group.threadId, "addBot", () => setAdding(true));
   const memberIds = useRef(group.memberIds);
   memberIds.current = group.memberIds;
 

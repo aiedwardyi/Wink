@@ -2,6 +2,7 @@
 import { useI18n } from "@/lib/i18n";
 import { modelChipText, modelFamilyAccent } from "@/lib/model-chip";
 import { shownModelSelection, useStore, type AppState, type Bot } from "@/state/store";
+import type { RoomModel } from "../../shared/room-model";
 import { ProviderBrandMark } from "./ProviderIcons";
 
 export function compactSidebarModelLabel(label: string): string {
@@ -22,13 +23,14 @@ export function botModel(bot: ModelBot, engine: ReturnType<typeof botEngine>, t:
   return { label, text: label && compactSidebarModelLabel(label), driverKind: engine?.driverKind, accent: modelFamilyAccent(engine?.driverKind) };
 }
 
-export function useBotModel(bot: ModelBot) {
+export function useBotModel(bot: ModelBot | RoomModel) {
   const { t } = useI18n();
   const { state } = useStore(["instances"]);
+  if ("kind" in bot) return { label: bot.label, text: bot.label, driverKind: bot.kind, accent: modelFamilyAccent(bot.kind) };
   return botModel(bot, botEngine(bot, state.instances), t);
 }
 
-export function BotModelLine({ bot, dot = false }: { bot: ModelBot; dot?: boolean }) {
+export function BotModelLine({ bot, dot = false }: { bot: ModelBot | RoomModel; dot?: boolean }) {
   const model = useBotModel(bot);
   if (!model?.text) return null;
   return (

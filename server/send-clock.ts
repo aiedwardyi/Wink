@@ -15,8 +15,10 @@ function readServerClock() {
   return { at, cap: projected };
 }
 
-export function serverClockSample(): number {
-  return readServerClock().at;
+/** What a hello and a ping tell; `moved` is how far this PC's clock was set since the server started. */
+export function serverClockSample(): { now: number; moved: number } {
+  const now = readServerClock().at;
+  return { now, moved: Math.round(now - performance.timeOrigin - performance.now()) };
 }
 
 /** The cap a send's stamp is held to, read once where the send arrives: a wait for the chat after it must not move it. */

@@ -788,6 +788,57 @@ it("on a healthy link two lines go out at once, one request each", async () => {
   expect(pc.posts.map((post) => post.text)).toEqual(["first", "second"]);
 });
 
+it("Stop returns a finished file with the offline group line for the next send", async () => {
+  const pc = computer();
+  pc.groups[0] = { ...group, working: true, busyBotId: bot.id };
+  const view = await page(pc, { room: true });
+  const input = view.host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await view.act(async () => {
+    Object.defineProperty(input, "files", { value: [new File(["one"], "sky.csv", { type: "text/csv" })] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const chips = () => view.drafts.getDraftAttachments(localStorage, roomDraft);
+  await vi.waitFor(() => expect(chips()[0]?.kind).toBe("file"));
+  const before = chips();
+  await view.drop();
+  await view.send("check this");
+  expect(view.texts()).toEqual([expect.stringContaining("sky.csv")]);
+  await view.act(async () => view.host.querySelector<HTMLElement>('[data-orbit-composer-stop]')!.click());
+  await vi.waitFor(() => expect(view.box.value).toBe("check this"));
+  expect(chips()).toEqual(before);
+  await view.back();
+  await view.send(view.box.value);
+  await vi.waitFor(() => expect(pc.posts.map((post) => post.text)).toEqual([expect.stringContaining("sky.csv")]));
+  expect(pc.uploads).toHaveLength(1);
+});
+
+it.each(["opened again", "still open"])("Stop returns the finished picture of a private line in a window %s", async (when) => {
+  const pc = computer();
+  pc.bots[0] = { ...bot, busy: true, activity: "working", workingThreadId: bot.threadId };
+  const view = await page(pc);
+  const other = when === "still open" ? await page(pc) : undefined;
+  const input = view.host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await view.act(async () => {
+    Object.defineProperty(input, "files", { value: [new File(["one"], "photo.png", { type: "image/png" })] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const chips = (from: typeof view) => from.drafts.getDraftAttachments(localStorage, draft);
+  await vi.waitFor(() => expect(chips(view)[0]?.kind).toBe("image"));
+  await view.drop();
+  await other?.drop();
+  await view.send("look at this");
+  if (other) await storageChanged(view, other);
+  await view.close();
+  const next = other ?? await page(pc, { cold: true });
+  await next.settle();
+  expect(next.texts()).toEqual([expect.stringContaining("photo-1.png")]);
+  await next.act(async () => next.store().dispatch({ type: "interrupt", botId: bot.id }));
+  await next.settle();
+  expect(next.texts()).toEqual([]);
+  expect(next.box.value).toBe("look at this");
+  expect(chips(next)).toMatchObject([{ kind: "image", path: "C:/pc/photo-1.png" }]);
+});
+
 /** Two lines held for a busy group, the second with a picture; Stop puts the first in the box and leaves the second Not sent. */
 async function stoppedGroup() {
   const pc = computer();
@@ -950,6 +1001,36 @@ it("a refused line does not write over something newer typed in another window",
   await a.settle();
   expect(a.notSent()).toEqual(["refused"]);
   expect(a.drafts.storedDraft(draft)).toBe("newer words");
+});
+
+it.each(["", "next"])("Stop in the other window returns one copy of a shared draft, later typing %j", async (later) => {
+  const pc = computer();
+  pc.bots[0] = { ...bot, busy: true, workingThreadId: bot.threadId };
+  const uploading = pending<Response>();
+  pc.upload = () => uploading.promise;
+  const a = await page(pc, { locks: true });
+  await a.pick();
+  await a.act(async () => uploading.resolve(picture("photo-1.png")));
+  await a.type("caption");
+  const b = await page(pc, { locks: true });
+  expect(b.box.value).toBe("caption");
+  const keys = ["omb-drafts", "omb-draft-attachments"];
+  const before = keys.map(key => localStorage.getItem(key));
+  await a.drop();
+  await b.drop();
+  await a.send("caption");
+  await a.close();
+  await b.act(async () => {
+    keys.forEach((key, i) => window.dispatchEvent(new StorageEvent("storage", { key, oldValue: before[i], newValue: localStorage.getItem(key) })));
+  });
+  await storageChanged(b);
+  if (later) await b.type(later);
+  await b.act(async () => b.host.querySelector<HTMLElement>("[data-orbit-composer-stop]")!.click());
+  const words = later ? "caption\n\nnext" : "caption";
+  expect.soft(b.box.value).toBe(words);
+  expect.soft(b.host.querySelectorAll("[data-attachment-tray] img")).toHaveLength(1);
+  await b.send(b.box.value);
+  expect(b.texts()).toEqual([words + '\n\n<attached-image path="C:/pc/photo-1.png" />']);
 });
 
 it("a group line cancelled in one window is not sent by another when the group is free", async () => {

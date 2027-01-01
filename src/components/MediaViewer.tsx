@@ -56,7 +56,7 @@ export function MediaViewer({ image, closing = false, onClose, previous, next, o
   const attachment = !full && image.retryPicture ? image.src : "";
   const retry = usePictureRetry(attachment);
   const src = full ?? (attachment ? retry.src : attempt ? `${image.src}${image.src.includes("?") ? "&" : "?"}retry=${attempt}` : image.src);
-  const unavailable = !original && (attachment ? retry.failed : failed);
+  const unavailable = !full && (attachment ? retry.failed : failed);
 
   useLayoutEffect(() => {
     if (!original || closing) return;

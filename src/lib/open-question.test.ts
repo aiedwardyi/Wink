@@ -431,6 +431,18 @@ describe("a reply that starts like a quoted answer", () => {
     expect(askStates([question, reply]).get(question)).toEqual({ state: "answered", reply: ANSWERED_IN_CHAT, by: reply });
   });
 
+  it.each([
+    ["pasted", '<pasted-text index="1">\nRent is due\non Friday\n</pasted-text>', "Rent is due"],
+    ["pasted with a tag in it", '<pasted-text index="1" encoding="xml">\nUse &lt;pasted-text&gt; &amp; go\n</pasted-text>', "Use <pasted-text> & go"],
+    ["cut to its tag by an older PC", '<pasted-text index="1">', ANSWERED_IN_CHAT],
+  ])("shows the words of an answer %s", (_name, text, reply) => {
+    const question = ask("q1", { staysOpen: true, options: [] });
+    const answer = said("u1", text, { answersCard: "q1" });
+    expect(askStates([question, answer]).get(question)).toEqual({ state: "answered", reply, by: answer });
+    const settled = ask("q1", { staysOpen: true, options: [], answered: text });
+    expect(askUserStatus([settled], settled)).toEqual({ state: "answered", reply });
+  });
+
   it("closes an older-style card", () => {
     expect(waiting([ask("q1"), said("u1", "Re: “notes”")])).toEqual([]);
   });

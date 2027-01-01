@@ -161,7 +161,9 @@ describe("each bot's own line in a group", () => {
       expect(both.busyBotId).toBe(atlas);
       expect(both.replying).toEqual([{ id: bolt, since: expect.any(Number), slot: expect.stringMatching(/^room-reply-/), lineId: expect.any(String), beside: true }]);
       const long = both.messages.find((row: any) => row.text?.includes("hold:helper-one"));
-      expect(both.mainTurn).toEqual({ lineId: long.id, at: long.at });
+      expect(both.mainTurn).toEqual({ lineId: long.id, at: expect.any(Number) });
+      expect(both.mainTurn.at).toBeGreaterThanOrEqual(long.at);
+      expect(both.mainTurn.at).toBeLessThan(asked);
 
       open("bolt-avatar");
       await poll(async () => (await said(room.id, bolt)).length).toBe(1);

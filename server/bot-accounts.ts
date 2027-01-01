@@ -1,3 +1,4 @@
+import { SIGNED_OUT, SIGN_IN_UNCONFIRMED } from "../shared/chat-error.ts";
 import { providerDestination } from "../shared/local-models.ts";
 import { currentModelEffort, isEffortOffered, isGrok5 } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, PREVIOUS_CODEX_ASTRA, savedModel } from "../shared/replaced-models.ts";
@@ -13,8 +14,7 @@ import type { BotRecord, Store } from "./store.ts";
 import { summaryInstance } from "./summary-instance.ts";
 import { ENGINE_NAMES } from "./turn-context.ts";
 
-export const SIGNED_OUT = "This account is signed out. Sign in again, then send your message.";
-export const SIGN_IN_UNCONFIRMED = "This account's sign-in isn't confirmed yet.";
+export { SIGNED_OUT, SIGN_IN_UNCONFIRMED };
 const cliMissing = (engine: string) => `${engine} isn't installed or isn't answering on this PC.`;
 
 export class BotAccounts {
@@ -61,7 +61,7 @@ export class BotAccounts {
       if (this.registry.accountBlocked(selection.instanceId)) throw new AccountError(this.blocked(selection.instanceId));
       return selection;
     }
-    const instance = this.validate(accountId, selection);
+    const instance = this.validate(accountId, selection, undefined, true);
     if (!supports(instance)) {
       throw new AccountError("This account cannot run this bot's tools. Use Set as Main on the Usage page to choose another account");
     }
@@ -315,10 +315,15 @@ export class BotAccounts {
     return rotation.snapshot().some(slot => slot.base === base && rotation.allowed(slot) && (known || rotation.offers!(slot.id, model)));
   }
 
-  private validate(id: string, selection: ModelSelection, bot?: BotRecord) {
+  private validate(id: string, selection: ModelSelection, bot?: BotRecord, forTurn = false) {
     const instance = this.registry.get(id);
     if (!instance || !this.available(id)) {
       throw new AccountError(!this.accounts.drains[id] && this.registry.accountBlocked(id) ? this.blocked(id) : "This account is unavailable or draining. Sign in again in Settings > Connections");
+    }
+    if (instance.matchesLogin) {
+      const matches = instance.matchesLogin();
+      if (matches === false) throw new AccountError(SIGNED_OUT);
+      if (matches === undefined && !(forTurn && this.registry.canWaitForLogin(id))) throw new AccountError(SIGN_IN_UNCONFIRMED);
     }
     if (!listsModel(instance.models, selection.model) && !this.canHandOff(instance, selection.model)) {
       throw new AccountError("This account does not offer the selected model; choose a model first", 400, bot && "main-model", bot?.name);

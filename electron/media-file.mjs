@@ -46,6 +46,18 @@ export function registerMediaImageIpc(ipcMain, { trusted, optionsFor }) {
   });
 }
 
+const driveChecks = new Map();
+export async function fileGone(file, { fsp = fs, platform = process.platform } = {}) {
+  const drive = platform === "win32" ? path.win32.parse(file).root.toLowerCase() : file.match(/^\/(?:Volumes|Network|net|mnt|media)\/[^/]+/)?.[0] ?? "/";
+  if (platform === "win32" && !/^[a-z]:\\$/.test(drive)) return false;
+  const check = (driveChecks.get(drive) ?? Promise.resolve()).then(() => fsp.lstat(file))
+    .then(() => false, (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR");
+  driveChecks.set(drive, check);
+  const gone = await check;
+  if (driveChecks.get(drive) === check) driveChecks.delete(drive);
+  return gone;
+}
+
 export async function localMediaFile(file, { dataDir, fsp = fs, platform = process.platform }) {
   try {
     let rawPath = file?.path;

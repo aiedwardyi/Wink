@@ -60,6 +60,7 @@ export interface LanePlace {
 /** An edit, or with `go` a line or another save that keeps its place between the edits. */
 interface LaneStep<Patch> {
   patch: Partial<Patch>;
+  fromList?: boolean;
   failed: Array<() => void>;
   ended: Array<() => void>;
   go?: (signal: AbortSignal) => Promise<unknown>;
@@ -96,11 +97,11 @@ export interface BotPatchQueueOptions<Row = BotAnnouncement, Patch = BotUpdatePa
   ) => Promise<Row | undefined>;
   reconcile: (botId: string, signal: AbortSignal) => Promise<Row | null>;
   onAuthoritative: (bot: Row, optimisticOverlay: Partial<Patch>) => void;
-  onError: (error: Error) => void;
+  onError: (error: Error, owner?: string) => void;
 }
 
 export interface BotPatchQueue<Row = BotAnnouncement, Patch = BotUpdatePatch> {
-  enqueue: (botId: string, patch: Patch, fallback: Row, onError?: () => void, place?: LanePlace) => void;
+  enqueue: (botId: string, patch: Patch, fallback: Row, onError?: () => void, place?: LanePlace, fromList?: boolean) => void;
   /** Whether an edit made now leaves together with the one before it. */
   merges: (botId: string) => boolean;
   flush: (botId: string) => Promise<void>;
@@ -207,7 +208,7 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
     drain(entry);
   };
 
-  const save = async (entry: Entry, { patch, failed, ended }: LaneStep<Patch>, controller: AbortController): Promise<void> => {
+  const save = async (entry: Entry, { patch, failed, ended, fromList }: LaneStep<Patch>, controller: AbortController): Promise<void> => {
     entry.inFlight = patch;
     entry.controller = controller;
 
@@ -245,7 +246,7 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
         if (disposed || entry.cancelled) return;
         if (bot) options.onAuthoritative(editedFields(bot, stateOverlay(patch)), laterEdits(entry));
         if (!landed) {
-          options.onError(caught instanceof Error ? caught : new Error(String(caught)));
+          options.onError(caught instanceof Error ? caught : new Error(String(caught)), fromList ? undefined : entry.botId);
           for (const onError of failed) onError();
         }
         setDescriptionSaveStatus(entry.botId, patch, landed ? "saved" : "idle", laterEdits(entry));
@@ -301,7 +302,7 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
   };
 
   return {
-    enqueue(botId, patch, fallback, onError, place) {
+    enqueue(botId, patch, fallback, onError, place, fromList) {
       if (disposed || !Object.keys(patch).length) return;
       const entry = entryOf(botId);
       entry.fallback ??= fallback;
@@ -309,6 +310,7 @@ export function createBotPatchQueue<Row extends { id: string } = BotAnnouncement
       const last = previous && merges(entry) && !previous.place?.doneElsewhere?.() && JSON.stringify(previous.place?.behind) === JSON.stringify(place?.behind)
         ? previous : insert(entry, { patch: {}, failed: [], ended: [], place });
       last.patch = { ...last.patch, ...patch };
+      last.fromList ||= fromList;
       if (onError) last.failed.push(onError);
       if (place?.ended) last.ended.push(place.ended);
       schedule(entry);

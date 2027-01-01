@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale } from "@/lib/i18n";
 import { forgetTranslations, useTranslationAvailable } from "@/lib/room-translate";
 import type { RoomLine } from "@/lib/team-rooms";
+import * as language from "../../shared/message-language";
 
 import { AutoTranslateRow } from "./RoomAlertsRow";
 import { RoomLineTranslation, RoomTranslateButton, RoomTranslationText, TeamRoomTranscript } from "./TeamRoomRow";
@@ -56,6 +57,28 @@ async function render(shown = lines, base = "/api/rooms/r1") {
 const button = () => host.querySelector<HTMLButtonElement>('button[data-room-translate]');
 
 describe("teammate translation", () => {
+  it("builds one name search for 200 rows and a new one when the roster changes", async () => {
+    const build = vi.spyOn(language, "translationNames");
+    const messages = Array.from({ length: 200 }, (_, i) => ({ ...lines[0]!, id: String(i), entryId: String(i), text: `@총무실장 ready ${i}` }));
+    const draw = async (reactionNames: Map<string, string>) => act(async () => root.render(createElement(TeamRoomTranscript, {
+      base: "/api/rooms/r1", label: "Planning", lines: messages, mine: () => false, onReply: () => {}, reactionNames,
+    })));
+    try {
+      const names = new Map([["bot:b", "총무실장"]]);
+      await draw(names);
+      expect(host.querySelectorAll("[data-team-room-content]")).toHaveLength(200);
+      expect(button()).toBeNull();
+      expect(build).toHaveBeenCalledTimes(1);
+      await draw(names);
+      expect(build).toHaveBeenCalledTimes(1);
+      await draw(new Map());
+      expect(build).toHaveBeenCalledTimes(2);
+      expect(button()).not.toBeNull();
+    } finally {
+      build.mockRestore();
+    }
+  });
+
   it("drops a local bubble's translation when its source text changes", async () => {
     const props = { base: "/api/rooms/r1", entryId: "m-b1", canTranslate: true, children: (translation: Parameters<typeof RoomTranslationText>[0]["translation"] | null) => translation && [
       createElement(RoomTranslateButton, { key: "button", translation }),
@@ -229,6 +252,70 @@ describe("teammate translation", () => {
         if (body.auto) return translated(body.ids);
         return Promise.resolve(Response.json({ lines: Object.fromEntries(Object.entries(saved).filter(([id]) => body.ids.includes(id))), wanted: auto ? body.ids.filter((id) => !saved[id]) : [] }));
       });
+    });
+
+    it("hides an old translation and its button as soon as the joined roster arrives", async () => {
+      const text = "@법률 · 강아지 @법률 · 김채송화 @비서실장 Please check with 유진 and 민서.";
+      const message = { ...line("old", text), author: { kind: "person" as const, id: "past", name: "민서" } };
+      saved.old = { text: "Old English copy", shown: true };
+      const draw = async (reactionNames?: Map<string, string>) => act(async () => root.render(createElement(TeamRoomTranscript, {
+        base: "/api/joined/rooms/r1", label: "Planning", lines: [message], mine: () => false, onReply: () => {}, reactionNames,
+      })));
+      await draw();
+      expect(shown()).toEqual(["Old English copy"]);
+      await draw(new Map([["bot:short", "법률"], ["bot:b", "법률 · 강아지"], ["bot:c", "법률 · 김채송화"], ["bot:d", "비서실장"], ["person:p", "유진"]]));
+      expect(shown()).toEqual([]);
+      expect(button()).toBeNull();
+    });
+
+    it.each([["en", "Thanks @법률 · 강아지 and 비서실장!"], ["ko", "@Share of Model Chief of Staff 확인했어요."], ["ko", "@Share of Model Chief of Staff에게 전달해 주세요."]] as const)("skips a hosted line in %s with foreign names", async (lang, text) => {
+      applyLocale(lang);
+      const props = { base: "/api/rooms/r1", entryId: "old", text, withoutNames: language.translationNames(null, ["법률", "법률 · 강아지", "비서실장", "Share of Model Chief of Staff"]).without, canTranslate: true };
+      await act(async () => root.render(createElement(RoomLineTranslation, { ...props, children: (translation) => translation && createElement(RoomTranslateButton, { translation }) })));
+      expect(button()).toBeNull();
+      expect(asked()).toEqual([]);
+    });
+
+    it.each([false, true])("shows only the English @everyone line's translation in Korean: joined=%s", async (joined) => {
+      applyLocale("ko");
+      const messages = [line("old", "@everyone 확인 부탁드려요"), line("new", "@everyone please check")];
+      saved.old = { text: "Duplicate", shown: true };
+      saved.new = { text: "@everyone 확인해 주세요.", shown: true };
+      if (joined) {
+        await render(messages, "/api/joined/rooms/r1");
+      } else {
+        await act(async () => root.render(messages.map(({ text, entryId }) => createElement(RoomLineTranslation, {
+          key: entryId, base: "/api/rooms/r1", entryId, text, canTranslate: true, children: (translation) => translation && [
+            createElement(RoomTranslateButton, { key: "button", translation }),
+            createElement(RoomTranslationText, { key: "text", translation, markdown: false }),
+          ],
+        }))));
+      }
+      expect(host.querySelectorAll("[data-room-translate]")).toHaveLength(1);
+      expect(shown()).toEqual(["@everyone 확인해 주세요."]);
+      expect(asked().flatMap(({ ids }) => ids)).toEqual(["new"]);
+    });
+
+    it.each([
+      "@계약 · 이보라 @총무실장 PR merge 해주세요",
+      "@총무실장 ```\nls\n```",
+      "@계약 · 이보라 @총무실장 https://a.kr",
+    ].flatMap((text) => [false, true].map((joined) => ({ text, joined }))))("keeps readable Korean lines button-free: $text joined=$joined", async ({ text, joined }) => {
+      applyLocale("ko");
+      const names = ["계약", "계약 · 이보라", "총무실장"];
+      saved.old = { text: "PR을 병합해 주세요.", shown: true };
+      if (joined) {
+        await act(async () => root.render(createElement(TeamRoomTranscript, {
+          base: "/api/joined/rooms/r1", label: "Planning", lines: [line("old", text)], mine: () => false, onReply: () => {},
+          reactionNames: new Map(names.map((name, i) => [`bot:${i}`, name])),
+        })));
+      } else {
+        const props = { base: "/api/rooms/r1", entryId: "old", text, withoutNames: language.translationNames(null, names).without, canTranslate: true };
+        await act(async () => root.render(createElement(RoomLineTranslation, { ...props, children: (translation) => translation && createElement(RoomTranslateButton, { translation }) })));
+      }
+      expect(button()).toBeNull();
+      expect(shown()).toEqual([]);
+      expect(asked()).toEqual([]);
     });
 
     it("shows a translation at once after another chat, and the original stays chosen", async () => {
