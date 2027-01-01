@@ -75,7 +75,8 @@ export async function steerRoomSend(
   if (!steersSend(adapter, true, false)) return null;
   const said = answersCard ? linkedAnswerText(path, path.length, answersCard, text) : text;
   const notes = closedAskNotes(path, said, undefined, only.id, [], adapter.capabilities.ownToolsOnly);
-  const prompt = [...notes, ...turnRegistry.steerNotes(slot, text, human), promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
+  const beside = turnRegistry.steerNotes(slot, text, human);
+  const prompt = [...notes, ...beside.notes, promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
   let dropped = false;
   let took = adapter?.capabilities.steerConsumed !== true;
   const input = beginPeerUserReply(only.id, slot, prompt, took ? "taken" : "pending", {
@@ -102,8 +103,9 @@ export async function steerRoomSend(
     adopt();
     return row;
   };
-  turnRegistry.joins(slot, { text, pasted, replyToId: replyTo?.id }, notes);
+  turnRegistry.joins(slot, { text, pasted, replyToId: replyTo?.id }, [...notes, ...beside.notes]);
   const steered = await adapter.steer(slot, prompt, (read) => {
+    if (read) beside.accepted?.();
     dropped = !read;
     took = read;
     if (read && row) store.patchRow?.(threadId, row.id, { steerRead: true });
@@ -118,6 +120,7 @@ export async function steerRoomSend(
     }
     if (input?.consumed(read)) drain?.();
   }, { fromUser: human || adapter.provider !== "codex", approval: only.autoApprove ? "auto" : "ask" }).catch(() => false);
+  if (steered && took) beside.accepted?.();
   if (row) return row;
   if (!steered || dropped) {
     input?.cancel();

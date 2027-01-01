@@ -25,7 +25,8 @@ import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 import { mayUseTool } from "./tool-access.ts";
 import { turnAudience } from "./turn-audience.ts";
-import { ensureWorkspace, memorySystemPrompt } from "./workspace.ts";
+import { recallTurn } from "./memory-lookup.ts";
+import { ensureWorkspace } from "./workspace.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const cut = (from: string, to: string, scope = source) => sliceBetween(scope, from, to, "index.ts");
@@ -89,7 +90,7 @@ function groupFixture() {
     store, roomChain, roomWorkerDelivery, hostedMembersBegan, hostedTurnRoot, turnAudience, askById, askRiders, askFromHost,
     asksWork, hopStarts, askAnswer, isOwedReply, guestWakes, ownerWakes, memberReminders: new WeakSet(), guestStartedTurns: new Set(), wokenTurns: new Set(),
     roomBotIds: () => new Set(group.memberIds), sharedBotIds: () => new Set(group.memberIds.filter((id) => botShared(roomId, id))),
-    taskPacketForWrite: (id: string) => store.taskPacket(id), ensureWorkspace, memorySystemPrompt, mayUseTool, aboutYouPrompt,
+    taskPacketForWrite: (id: string) => store.taskPacket(id), ensureWorkspace, recallTurn, memoryLookup: { take: () => [] }, PANE_WAKE_PROMPT, guestRoster: undefined, slot: threadId, answering: undefined, latestUser: undefined, mayUseTool, aboutYouPrompt,
     memoryShareOf: () => undefined, memoryNotesEnabled, cfg: {}, selection: {}, instance: { adapter: {} }, integrations: {},
     cwd: ".", access: {}, system: "", projectFolderPrompt: blank, detailedRepliesEnabled: () => false, ALWAYS_REPLY_INSTRUCTIONS: "",
     DEFAULT_RULES: "", renderSkillInstructions: blank, selectedSkills: [], installedPlaybookInstructions: blank, text: "",

@@ -933,7 +933,7 @@ it("asks nothing again that the person stopped, also while the engine still ends
   expect(started).toEqual(["Shade?"]);
 });
 
-const alone = { turnOpts: { messages: [] }, composeUserTurnPrompt, myRoomBotTurns: { fromOthers: (): string | undefined => undefined }, bot: { id: "me" }, history: [] as Message[], unreadLines, guests: { quote: "" } };
+const alone = { roomRecall: { notes: [] }, turnOpts: { messages: [] }, composeUserTurnPrompt, myRoomBotTurns: { fromOthers: (): string | undefined => undefined }, bot: { id: "me" }, history: [] as Message[], unreadLines, guests: { quote: "" } };
 
 it.each<[string, Partial<Message>, string | undefined, Partial<Message>[], boolean, boolean]>([
   ["its own words", {}, undefined, [{}], true, true],

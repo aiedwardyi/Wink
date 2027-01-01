@@ -78,7 +78,7 @@ test("a background check asks the file directly on a second disk", async () => {
 });
 
 for (const [platform, drive, local] of [["win32", "Z:\\", "C:\\photo.png"], ["darwin", "/Volumes/Slow/", "/Users/a/photo.png"]]) {
-  test("ten checks on a sleeping drive leave room for a local picture on " + platform, async () => {
+  test("ten checks on a sleeping drive leave room for a local picture on " + platform, { skip: !path.isAbsolute(local) }, async () => {
     const disk = Promise.withResolvers();
     const started = Promise.withResolvers();
     const files = Array.from({ length: 10 }, (_, i) => (i % 2 && platform === "win32" ? drive.toLowerCase() : drive) + i + ".txt");

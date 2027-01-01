@@ -192,7 +192,7 @@ describe("a group turn's reply line", () => {
   const sent = property("text", "accountNote?.text");
   // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
   function roomTurnText(authority?: string, cfg: object = {}, member = false): string {
-    const deps = { member: member ? { votes: {} } : undefined, vote: member, sharing: [], atWork: "", restNote: undefined, guests: { here: "", quote: "" }, voteInstruction, roomContext: "Edward: hi", linkedFiles: "", askNote, authority, bot: { name: "Wink" }, riders: [], ownTools: false, forGuests: false, duoNote: () => "", group: {}, roomThreadId: "room", latestUser: undefined, store: {}, cardContinuation: undefined, accountNote: { text: "" }, topics: "", finishedNotice: "", roomPauseNotice: () => "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+    const deps = { member: member ? { votes: {} } : undefined, vote: member, sharing: [], atWork: "", roomRecall: { notes: [] }, restNote: undefined, guests: { here: "", quote: "" }, voteInstruction, roomContext: "Edward: hi", linkedFiles: "", askNote, authority, bot: { name: "Wink" }, riders: [], ownTools: false, forGuests: false, duoNote: () => "", group: {}, roomThreadId: "room", latestUser: undefined, store: {}, cardContinuation: undefined, accountNote: { text: "" }, topics: "", finishedNotice: "", roomPauseNotice: () => "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
   }
   // the current message a 1:1-engine turn sends, from startClaimedTurn itself

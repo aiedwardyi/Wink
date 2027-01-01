@@ -241,6 +241,7 @@ import {
   type ModelSelection,
   type PrepareFocus,
   type ProviderInstance,
+  type QuickText,
   type RequestOutcome,
   type RuntimeEvent,
   type SendTurnInput,
@@ -251,12 +252,12 @@ import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { settleSizeRefusals } from "./drivers/size-refusal.ts";
 import "./comms-visibility.ts";
 import type { CommsBus } from "./comms-visibility.ts";
-import { closeMessageDb, fillRowLists, firstBotReplyAt, lastMessageAt, messageDatabase, pageVersion, promptRowsFor, threadVersion } from "./message-db.ts";
+import { closeMessageDb, fillRowLists, firstBotReplyAt, lastMessageAt, pageVersion, promptRowsFor, threadVersion } from "./message-db.ts";
 import { promptChat, saveNextPrompt, skipOutside } from "./prompt-chat.ts";
 import { unreadWorkerPage, workerPage, workerPermissions } from "./worker-permissions.ts";
 import { lateWorkerStatus } from "./late-worker-status.ts";
 import "./turn-index.ts";
-import { composeUserTurnPrompt, inertMentions, rowsFor, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
+import { attachmentLabels, composeUserTurnPrompt, inertMentions, rowsFor, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { replyActivity } from "./reply-activity.ts";
 import { createReplyHistory } from "./reply-history.ts";
 import { createQuietEnd } from "./quiet-end.ts";
@@ -437,7 +438,6 @@ import {
   workspaceDir,
   memoryHealth,
   memoryShare,
-  memorySystemPrompt,
   memoryWords,
   readMemoryTopic,
   restingNow,
@@ -447,13 +447,12 @@ import {
 } from "./workspace.ts";
 import { MEMORY_SAVE_TOOL, peekMemory, rememberMemoryWrite } from "./memory-save.ts";
 import { orderPrompt } from "./main-order.ts";
-import { createMemoryPass } from "./memory-pass.ts";
+import { createMemoryPass, noteGenerator } from "./memory-pass.ts";
 import { createMemorySleep } from "./memory-sleep.ts";
 import { createDreamLive } from "./dream-live.ts";
-import { nightTokens, restartWaits, restPlan } from "./note-rest-plan.ts";
+import { forumNight, labelChoices } from "./night-choices.ts";
 import { PICKS_FILE } from "./picks.ts";
 import { createRestBack } from "./rest-back.ts";
-import { chatRows, firstChatAt } from "./note-use.ts";
 import { startNote, startOrder, startsOnce } from "./start-lines.ts";
 import { aboutYouPrompt, aboutYouRoutes, closeStartCard, startCard, syncStartCard } from "./about-you.ts";
 import { localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
@@ -461,7 +460,7 @@ import { importMemoryPins } from "./import-memory-pin.ts";
 import { importMemoryRoute, importMemoryTool, importTurnGate } from "./memory-import-offer.ts";
 import { goalRoute } from "./goal-route.ts";
 import { createMemoryHealthCheck } from "./memory-health.ts";
-import { botAsks, createMemoryLookup, cursorKey } from "./memory-lookup.ts";
+import { botAsks, createMemoryLookup, cursorKey, recallTurn } from "./memory-lookup.ts";
 import { createProjectNotesCheck, validateProjectNotes, workerReportTimes } from "./project-notes.ts";
 import { createUnlandedWork, reportNotes } from "./unlanded.ts";
 import { closedAskLine, createAskPrs, createKnownRepos, remoteRepo, repoNotes, reposIn, withClosed } from "./ask-prs.ts";
@@ -790,6 +789,7 @@ const modelLabel = (instance: ProviderInstance | undefined | null, model: string
 let starting = true;
 const startupModels: Promise<void>[] = [];
 const LIMIT_TRACK_DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"];
+const nightReviews = new WeakSet<QuickText>();
 const planModels: PlanModels = new PlanModels({
   instance: id => registry.get(id),
   snapshot: id => registry.accountSnapshot(id),
@@ -804,7 +804,14 @@ const registry = new ProviderRegistry(BUILT_IN_DRIVERS.map(driver => ({
     if (starting && !updated && instance.modelsReady && !instance.hidden) startupModels.push(instance.modelsReady);
     providerUpdates.guardHelpers(instance);
     settleSizeRefusals(instance.adapter);
-    if (LIMIT_TRACK_DRIVERS.includes(instance.driverKind)) planModels.attach(instance);
+    if (LIMIT_TRACK_DRIVERS.includes(instance.driverKind)) {
+      // A missing second opinion must not rotate back to the first reviewer.
+      const direct = instance.generateText?.bind(instance);
+      planModels.attach(instance);
+      const routed = instance.generateText;
+      if (direct && routed) instance.generateText = (prompt, opts) =>
+        (opts?.quick && nightReviews.has(opts.quick) ? direct : routed)(prompt, opts);
+    }
     return instance;
   },
 })), { cacheDir: DATA_DIR, inUse: (id) => store.bots.some((bot) => bot.modelSelection.instanceId === id) });
@@ -2576,11 +2583,10 @@ async function importProfileChanges(): Promise<void> {
   if (bound.size) guestClient.botSyncIdsChanged(bound);
   if (!remote.invalidFiles.length) {
     ensureMemorySyncDevice(memorySyncLedger, memoryJobDevice);
-    for (const [botId, syncId] of Object.entries(profileSyncSettings.botMap)) {
+    for (const syncId of Object.values(profileSyncSettings.botMap)) {
       const owner = Object.hasOwn(state.botOrigins, syncId) ? state.botOrigins[syncId] : undefined;
       const fallback = Object.hasOwn(state.botFallbacks, syncId) ? state.botFallbacks[syncId] : undefined;
-      if (!pinMemoryJobOwner(memorySyncLedger, syncId, owner, fallback)) continue;
-      if (memoryJobsHere(botId)) memorySleep.onSettled(botId);
+      pinMemoryJobOwner(memorySyncLedger, syncId, owner, fallback);
     }
     saveMemoryLedger();
   }
@@ -4466,6 +4472,13 @@ function oweChat(event: Extract<RuntimeEvent, { type: "session.compacted" }>) {
     if (held === undefined) return store.markShortened(bot.id, threadId, providerInstanceId, sessionId);
     store.recordSessionSystem(providerInstanceId, sessionId, held);
     store.clearTold(bot.id, threadId, providerInstanceId, sessionId);
+    const turn = turnSeeds.get(threadId);
+    const active = turn?.instanceId === providerInstanceId && turn.cursor === sessionId && (!turn.turnId || turn.turnId === event.turnId);
+    memoryLookup.shortened(bot.id, threadId, sessionId, active);
+    if (active) {
+      turn.shortened?.();
+      if (turn.told) turn.told.length = 0;
+    }
     const seed = systemSeeds.get(threadId);
     if (seed?.instanceId === providerInstanceId && seed.cursor === sessionId && (!seed.turnId || seed.turnId === event.turnId)) {
       systemSeeds.release(threadId, seed);
@@ -4512,7 +4525,7 @@ const settledTurnIdByThread = new Map<string, string>();
 // Thread → what its running 1:1 turn certifies on completion: the summary id
 // (null: none) it was dispatched with, for the session it resumed or started.
 /** `opens`: the chat has no line before this turn. */
-const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean; appMaker: boolean; userMessageId?: string; question?: string; opens: boolean; notices?: Array<() => void> }>();
+const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean; appMaker: boolean; userMessageId?: string; question?: string; opens: boolean; notices?: Array<() => void>; told?: string[]; shortened?: () => void }>();
 const paneDeliveries = new PaneDeliveries(store);
 // Thread → the system text its running 1:1 turn leaves its session holding.
 const systemSeeds = new TurnSeeds<{ instanceId: string; cursor: unknown; system: string }>();
@@ -4607,7 +4620,10 @@ const memoryPass = createMemoryPass({
   enabled: memoryJobEnabled,
   busy: (botId, threadId) => botWorking(botId, threadId),
   isRoomTask: (threadId) => roomTaskThreads().has(threadId),
-  onSaved: (botId) => void memoryLookup.refresh(botId, true),
+  onSaved: (botId) => {
+    void memoryLookup.refresh(botId, true);
+    memorySleep.onSaved(botId);
+  },
   ownerChat: (botId, threadId) => dreamThreads(botId).includes(threadId),
   host: deviceMachine,
 });
@@ -4640,20 +4656,38 @@ function tidyLine(botId: string, runId: string) {
   }
   return undefined;
 }
-const restNight = nightTokens(DATA_DIR);
+const restNight = (botId: string, quick: QuickText) => {
+  const bot = store.bot(botId);
+  if (!bot) return null;
+  const own = ownNoteEngine(botId) ? botAccounts.resolve(bot) : undefined;
+  const account = own ? undefined : botAccounts.noteAccount();
+  const instance = own ? registry.get(own.instanceId) : registry.instances().find((each) =>
+    each.driverKind === "claudeAgent" && each.enabled && each.generateText && (!account || (account.available && account.instanceId === each.instanceId)));
+  if (!instance?.generateText) return null;
+  if (own && instance.driverKind === "grokAgent" && instance.textModel !== own.model) return null;
+  const options = own ? { model: own.model } : quick;
+  nightReviews.add(options);
+  return noteGenerator([], undefined, {
+    ...instance, textModel: options.model, generateText: (prompt, opts) => instance.generateText!(prompt, { ...opts, quick: options }),
+  }, { limits: rateLimitsByInstance, save: () => scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR), signedOut: signedOutHelpers });
+};
 const routineTexts = (botId: string) => (routines?.listRoutines() ?? []).filter((routine) => routine.botId === botId && routine.enabled).map(({ name, prompt }) => `${name}\n${prompt}`);
-// the same switch as Auto Notes: it edits the same file
+// the same switch as Auto Notes
 const memorySleep = createMemorySleep({
   dataDir: DATA_DIR,
   bots: () => store.bots.map((bot) => bot.id),
+  startup: (start) => startupTiming.afterPaint("night", async () => {
+    await startupTiming.waitFor("probes");
+    start();
+  }),
   live: (botId) => dreamLive.live(botId),
-  enabled: (botId) => memoryJobEnabled(botId) && memoryJobsHere(botId),
+  enabled: memoryJobEnabled,
   notesOn: (botId) => memoryNotesEnabled(cfg, store.bot(botId)),
   // the lines that go in before an alarm may use what a rest would put away
   busy: (botId) => botWorking(botId) || Boolean(routines?.lettingInto(botId)),
-  changed: (botId) => {
+  changed: (botId, night = false) => {
     broadcast({ kind: "memory.changed", botId });
-    void memoryLookup.refresh(botId, true);
+    void memoryLookup.refresh(botId, !night);
   },
   // saved now, so a restart before the next sync pass still knows the tidy alone made this change
   tidied: (botId, before, after) => {
@@ -4668,17 +4702,12 @@ const memorySleep = createMemorySleep({
   },
   told: (botId, runId) => tidyLine(botId, runId) !== undefined,
   routines: routineTexts,
-  restPlan: (botId, signal) => restPlan(botId, {
-    folder: workspaceDir,
-    dataDir: DATA_DIR,
-    rows: (id, from, to) => chatRows(messageDatabase(), dreamThreads(id), from, to),
-    since: (id) => firstChatAt(messageDatabase(), dreamThreads(id)),
+  label: (botId, pass) => labelChoices(botId, { ...pass, generate: noteHelper(botId), quick: (options) => restNight(botId, options), routines: routineTexts }),
+  restPlan: (botId, signal) => forumNight(botId, {
     generate: noteHelper(botId),
+    quick: (options) => restNight(botId, options),
     forum: FORUM_VOTES ? (date) => forumTurnWatcher.night(botId, date) : undefined,
     forumReviewed: FORUM_VOTES ? (date) => forumTurnWatcher.reviewed(botId, date) : undefined,
-    resting: restingNow,
-    routines: routineTexts,
-    ...restNight,
     signal,
   }),
   dream: dreamLive,
@@ -6669,6 +6698,7 @@ bus.subscribe((event: RuntimeEvent) => {
             currentCursor: store.taskByThread(bot.id, event.threadId)?.resumeCursors[seed.instanceId],
           });
           const told = restBack.settled(bot.id, event.threadId, Boolean(seeded));
+          if (seeded && seed.told) told.push(...seed.told);
           if (seeded && told.length) store.markTold(bot.id, event.threadId, seed.instanceId, seed.cursor, told);
           if (seeded) {
             store.markResumeSeeded(bot.id, event.threadId, {
@@ -7648,11 +7678,6 @@ function notesChanged(botId: string) {
     restBack.restore(botId);
   } else if (notesOff.delete(botId)) {
     restBack.restore(botId);
-    try {
-      restartWaits(DATA_DIR, botId);
-    } catch {
-      console.warn("[memory-sleep] could not restart the waits");
-    }
   }
 }
 store.onChange((change) => {
@@ -8826,19 +8851,32 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   const stoppedNotes = [...doneForTurn(activeMessages, userMessage, askedBefore, ownTools), ...(replaysTranscript ? [] : stoppedRepliesSinceLastUserTurn(activeMessages, skipTranscript, task.providerSessionBoundId))];
   const resumeCursor = !rewound && !fresh && !recycled ? task.resumeCursors[instanceId] : undefined;
   const ownWords = ownChat && turnStartedByUser(opts) && !notOwnerChats().has(threadId);
+  const mode = taskOnly || !supportsWorkspaceFiles(instance.driverKind) ? false
+    : guestRoster || forGuests || opts?.guest && !opts.groupReply ? "guest"
+    : opts?.groupReply || notOwnerChats().has(threadId) ? "choices" : "all";
+  const recent: string[] = [];
+  const attached = text.match(/<attached-file\s[^>]*>/)?.[0];
+  let file = attached && attachmentLabels(attached, "", (name) => name);
+  for (let i = activeMessages.length - 1; mode === "all" && i >= 0 && recent.length < 2; i--) {
+    const row = activeMessages[i]!;
+    if (row.id === userMessage.id || row.guest || takenBack(row)) continue;
+    if (isSentByPerson(row) && !row.origin && row.text) recent.unshift(row.text);
+    if (!file && row.tool?.ok && /^(read|read_file|open_file)$/i.test(row.tool.verb ?? row.tool.name)) file = row.tool.detail?.input;
+  }
+  const query = opts?.paneNoteWake && paneNotes.length ? paneNotes.map((note) => note.replace(/^\[[^\n]*\]\n/, "")).join("\n\n") : opts?.groupReply ? opts.transcriptText ?? "" : text;
   const recallFor = (cursor: typeof resumeCursor) => {
-    const session = ownWords ? store.toldSession(bot.id, threadId, instanceId, cursor) : undefined;
+    const session = mode || ownWords ? store.toldSession(bot.id, threadId, instanceId, cursor) : undefined;
     const restNote = ownWords ? restBack.opens(bot.id, threadId, session, supportsWorkspaceFiles(instance.driverKind) ? "owner" : "none") : undefined;
-    const memoryNotes = turnStartedByUser(opts) && supportsWorkspaceFiles(instance.driverKind) && !notOwnerChats().has(threadId)
-      ? memoryLookup.take(bot.id, threadId, cursor, text, session?.system, [...(session?.told ?? []), ...(restNote?.marks ?? [])])
-      : [];
+    const recall = recallTurn(memoryLookup, mode, bot.id, threadId, cursor, query, session?.system, [...(session?.told ?? []), ...(restNote?.marks ?? [])],
+      mode === "choices" ? { maxPicks: memoryShareOf(instance, model)?.picks } : { recent, file });
+    const { notes: memoryNotes, memorySystemPrompt } = recall;
     const forumNotes = turnStartedByUser(opts) && supportsPrivateForumRecall(instance.driverKind) && !notOwnerChats().has(threadId)
       ? boardRecall.take(bot.id, threadId, text, cursorKey(cursor))
       : [];
-    const recallNotes = [...memoryNotes, ...forumNotes, ...(restNote ? [restNote.text] : [])];
-    return { memoryNotes, forumNotes, restNote, recallNotes };
+    const recallNotes = [...memoryNotes, ...folded.flatMap(recall.fold), ...forumNotes, ...(restNote ? [restNote.text] : [])];
+    return { recall, memorySystemPrompt, memoryNotes, forumNotes, restNote, recallNotes };
   };
-  let { memoryNotes, forumNotes, restNote, recallNotes } = recallFor(resumeCursor);
+  let { recall, memorySystemPrompt, memoryNotes, forumNotes, restNote, recallNotes } = recallFor(resumeCursor);
   const closedAsk = closedAskNotes(activeMessages, text, userMessage.id, undefined, ownWords && !opts?.guest && !userMessage.guest ? store.otherChatCards(bot.id, threadId) : undefined, ownTools);
   const syncNotes = threadSyncV2?.notes(threadId, chat.path()) ?? [];
   let mailParts = reportTurn || privateHelper ? [] : mailForTurn(store, threadId, paneNoteIds, modelContextWindow, paneTokens, undefined, webhook, guestRoster, ownTools);
@@ -9384,7 +9422,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // sendTurn is still running, and a clear afterwards would take that
       // new cursor with it.
       if (!taskOnly && rewound) store.clearResumeCursors(bot.id, threadId);
-      registration = turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", attended: !webhook && !isUnattended(bot.id, threadId), depth: commsDepth, limited: integrations.agents?.env.OMB_PEER_LIMITED === "1", rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen, turnLineId: resumedLine(threadId, opts?.turnLineId ?? (opts?.limitWaitId ? opts.userMessageId : undefined)), keepGoingWake: opts?.keepGoingWake, typed: !opts?.unattended && turnStartedByUser(opts), unshared: webhook || opts?.unshared, ...(commsDepth > 0 && { peerForum: opts?.peerForum ?? { scope: undefined } }) });
+      registration = turnRegistry.prepare({ recall: (line) => recall.steer(line), botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", attended: !webhook && !isUnattended(bot.id, threadId), depth: commsDepth, limited: integrations.agents?.env.OMB_PEER_LIMITED === "1", rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen, turnLineId: resumedLine(threadId, opts?.turnLineId ?? (opts?.limitWaitId ? opts.userMessageId : undefined)), keepGoingWake: opts?.keepGoingWake, typed: !opts?.unattended && turnStartedByUser(opts), unshared: webhook || opts?.unshared, ...(commsDepth > 0 && { peerForum: opts?.peerForum ?? { scope: undefined } }) });
       if (integrations.agents?.env.OMB_TEAM_REPORTS === "1" && fullTools && !opts?.guest && !webhook) registration.reportNote = reportNote;
       const started = await dispatchAdapterTurn(threadId, async () => {
         checkPreparation();
@@ -9429,10 +9467,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const pauseTarget = lane ? "group" : !opts?.guest && turnStartedByUser(opts) && ownerChats(bot, notOwnerChats()).includes(threadId) ? "private" : null;
         const report = fullTools && turnStartedByUser(opts) && !opts?.unattended && !opts?.guest && !webhook ? teamReports.turnNote(userMessage) : "";
         const joinedReports = (from = 0) => registration?.reportNote ? taken.slice(from).map(({ row }) => teamReports.turnNote(row)).filter(Boolean) : [];
+        const latePrompts = (from = 0) => late.slice(from).flatMap((line, i) => [...recall.fold(line, folded.length + from + i), line]);
         const withLate = (base: string) => {
           const note = pauseTarget ? crossChatPause.noteFor(bot.id, threadId, pauseTarget, turnMessageOrder, turnOpts.userName) : null;
           if (note && note.seq > deliveredPauseSeq) deliveredPauseSeq = note.seq;
-          return [base, ...(report ? [report] : []), ...late, ...joinedReports(), ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(finishedNotice ? [finishedNotice] : []), ...(pressureNotice ? [pressureNotice] : []), ...(note ? [note.text] : [])].join("\n\n");
+          return [base, ...(report ? [report] : []), ...latePrompts(), ...joinedReports(), ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(finishedNotice ? [finishedNotice] : []), ...(pressureNotice ? [pressureNotice] : []), ...(note ? [note.text] : [])].join("\n\n");
         };
         const approval = bot.autoApprove && !readOnly ? "auto" : "ask";
         // only the owner reads this turn's answer, and nobody else asked for it
@@ -9587,8 +9626,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             store.markProviderSessionBound(bot.id, threadId, opts?.cardContinuation ? activeMessages.at(-1)?.id ?? userMessage.id : userMessage.id);
             seed.cursor = undefined;
             resumeCursor = undefined;
+            ({ recall, memorySystemPrompt, memoryNotes, forumNotes, restNote, recallNotes } = recallFor(undefined));
             system = freshSystem();
-            ({ memoryNotes, forumNotes, restNote, recallNotes } = recallFor(undefined));
             turnPrompt = orderPrompt([...turnNotes, ...recallNotes], currentPrompt, order);
             // the new session goes by the per-turn rule, or the next turn resumes it with another tool list and launches again
             if (importMemory) {
@@ -9596,7 +9635,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
               if (!importMemory) delete integrations.agents?.env.OMB_IMPORT_MEMORY;
             }
             text = withLate(systemRecycleText(!systemRecycle));
-          } else text = [latestCompactionId === sessionCompactionId ? text : withTaskRecord(text, durableTaskRecordText), ...late.slice(lateCount), ...joinedReports(takenCount)].join("\n\n");
+          } else text = [latestCompactionId === sessionCompactionId ? text : withTaskRecord(text, durableTaskRecordText), ...latePrompts(lateCount), ...joinedReports(takenCount)].join("\n\n");
           console.info(`[session] ${JSON.stringify({ threadId, reason: recycleDeferred ? "recycle-deferred-background" : systemRecycle ? "system" : "compaction", lastTurnToolRounds, sessionToolRounds })}`);
         }
         if (live.adapter.capabilities.pinnedSystem === true) {
@@ -9832,6 +9871,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const told = memoryNotes.length ? memoryLookup.accepted(botId, threadId) : [];
         restNote?.given();
         if (ownWords && userMessageId) restBack.look(botId, threadId, activeMessages, userMessageId, told);
+        else recall.delivered?.push(...told);
+        if (recall.delivered) {
+          seed.told = recall.delivered;
+          seed.shortened = recall.shortened;
+        } else if (!ownWords && told.length) seed.told = told;
         if (forumNotes.length) boardRecall.accepted(botId, threadId);
         for (const mark of seed.notices ?? []) mark();
         if (!taskOnly) store.markReactionsDelivered(botId, threadId, reactionsSeen);
@@ -11468,6 +11512,12 @@ async function runClaimedGroupMemberTurn(
   // Personal context follows who started the chain, independently of this bot's PC access.
   let asked: ChainAsk | undefined = authority ?? chainAsk;
   const notesShare = memoryShareOf(instance, selection.model);
+  const roomQuery = cardContinuation === PANE_WAKE_PROMPT ? workers.text.join("\n") : cardContinuation ??
+    (hop ? history.findLast((row) => row.from && row.kind === "text" && (!chainAnswer || row.roomEntryId === chainAnswer || row.roomParts?.includes(chainAnswer)))?.text
+      : answering ? store.row(threadId, answering)?.text : latestUser?.text) ?? "";
+  const roomRecall = recallTurn(memoryLookup, !workspace || webhook ? false : guestRoster || forGuests || guest ? "guest" : "choices",
+    bot.id, slot, undefined, roomQuery, undefined, [], { maxPicks: notesShare?.picks });
+  const { memorySystemPrompt } = roomRecall;
   const roomSystem =
     system +
     projectFolderPrompt(cwd, workspace) +
@@ -11595,13 +11645,14 @@ async function runClaimedGroupMemberTurn(
     const restNote = ownWords ? restBack.opens(bot.id, roomThreadId, undefined, workspace ? "group" : "none") : undefined;
     turnRegistry.prepare({
       botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop, attended, limited: integrations.agents?.env.OMB_PEER_LIMITED === "1",
+      recall: roomRecall.steer,
       reportNote: integrations.agents?.env.OMB_TEAM_REPORTS === "1" && fullTools && !guest && !webhook ? reportNote : undefined,
       roomMentionChain: { spoken, readOnly: Boolean(access.readOnly), chainAsk: asked, over: turn?.over, tagged: turn?.tagged },
       ...(hop > 0 && !peerLimited && { peerForum: chainForum(spoken, Boolean(group.hosted), roomThreadId) }),
       turnLineId: cardContinuation ? undefined : dispatchedInstructionId,
       rootId: rootForStart(roomThreadId, (deliverWake && !guestChain && !webhook && workers.start) || { kind: "inherit", rootId }, bot.id),
       docFix: verifyDoc.fixTurn(bot.id, roomThreadId, text),
-      typed: typed && onlyTyped([answering ? store.row(roomThreadId, answering) : null, ...riders.map((ask) => store.findLast(threadId, (row) => row.roomEntryId === ask.entryId)), ...unreadLines(bot.id, history)], [...roomNotes, accountNote?.text, restNote?.text, guests.quote]),
+      typed: typed && onlyTyped([answering ? store.row(roomThreadId, answering) : null, ...riders.map((ask) => store.findLast(threadId, (row) => row.roomEntryId === ask.entryId)), ...unreadLines(bot.id, history)], [...roomNotes, ...roomRecall.notes, accountNote?.text, restNote?.text, guests.quote]),
       unshared,
       asOwner: workers.asOwner && !unshared && !guestChain && !limitClaim && !roomMail.length && !guests.quote
         && (typed ? (authority ? [lead, ...riders].every(askFromHost) : !group.hosted || store.row(roomThreadId, dispatchedInstructionId ?? "")?.author?.kind === "host") : ownerWake || (cardContinuation === PANE_WAKE_PROMPT && workers.text.length > 0)),
@@ -11637,7 +11688,7 @@ async function runClaimedGroupMemberTurn(
       const sentSystem = ownTools ? ownToolsSystem(roomSystem, live, selection.model) : roomSystem;
       const start = {
         window: catalogWindow, ownTools, system: sentSystem, history: () => roomLines, record: [roomRecord ?? ""],
-        text: [accountNote?.text, topics, atWork, restNote?.text, text, forGuests ? "" : duoNote(group, roomThreadId, latestUser?.text, store), guests.quote, guests.here, finishedNotice, roomPauseNotice(), detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE, member?.votes && !member.file ? voteInstruction : "", sharing.length ? groupFolderLine(sharing) : ""].filter(Boolean).join("\n\n"),
+        text: [accountNote?.text, topics, atWork, restNote?.text, ...roomRecall.notes, text, forGuests ? "" : duoNote(group, roomThreadId, latestUser?.text, store), guests.quote, guests.here, finishedNotice, roomPauseNotice(), detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE, member?.votes && !member.file ? voteInstruction : "", sharing.length ? groupFolderLine(sharing) : ""].filter(Boolean).join("\n\n"),
       };
       const fitted = fitRoom(start);
       if (!fitted.text.includes(roomContext)) sentContext = fitted.text;
@@ -11747,7 +11798,7 @@ async function runClaimedGroupMemberTurn(
   const replyText = answered ? turnAnswer(store, threadId, bot.id, messagesAtStart).said : "";
   const published = settledOutcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, chainAnswer ?? (typeof chainAsk === "string" ? askAnswer(chainAsk) : turnRootId), !works, fail, unshared, cut, !answered);
   const answerId = published ? store.messagesFor(threadId).slice(messagesAtStart).findLast((row) => row.from?.botId === bot.id && row.roomEntryId && !(row.vote && row.roomReplyId !== member?.id))?.roomEntryId : undefined;
-  const sharing = share?.(published ? store.messagesFor(threadId).findLast((row) => row.id === answer?.row?.id)?.roomEntryId : undefined);
+  const sharing = share?.(published && answer?.row ? store.row(threadId, answer.row.id)?.roomEntryId : undefined);
   if (sharing && published && group.hosted && !cut) {
     const { roomId } = group.hosted;
     const rows = store.messagesFor(threadId).slice(messagesAtStart).filter((row) => row.from?.botId === bot.id);

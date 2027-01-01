@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { backNow, parseResting, pickMark, renderResting, restingItems, type RestLine } from "./note-rest.ts";
+import { backNow, parseResting, pickMark, renderResting, restingItems, type RestLine, type RestNight } from "./note-rest.ts";
 import { applyPicks, currentPicks } from "./picks.ts";
 import { sessionSystemFile } from "./session-system.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
@@ -43,15 +43,21 @@ const api = async (method: string, path: string, body?: object): Promise<any> =>
 };
 const memory = (botId: string, name: string) => join(home, ".orbit", "workspaces", botId, "memory", name);
 const resting = (botId: string) => restingItems(TIMELINE, "", parseResting(readFileSync(memory(botId, "resting.md"), "utf8"))!).map(({ text }) => text);
+/** As the app does it after a night: the lookup learns what the list says now. */
+const lists = async (botId: string, nights: RestNight[]) => {
+  writeFileSync(memory(botId, "resting.md"), renderResting(nights));
+  const { text } = await api("GET", `/api/bots/${botId}/memory`);
+  await api("PUT", `/api/bots/${botId}/memory`, { text });
+};
 const newBot = async (engine: Engine = "claude") => {
   const { bot } = await api("POST", "/api/bots", { name: "Pixel" });
   await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: engine, model: ENGINES[engine].model } });
   mkdirSync(memory(bot.id, ""), { recursive: true });
   writeFileSync(memory(bot.id, "decisions.md"), TIMELINE);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT]));
   const live = at(".orbit/dream-live.json");
   const { bots } = existsSync(live) ? JSON.parse(readFileSync(live, "utf8")) : { bots: {} };
   writeFileSync(live, JSON.stringify({ bots: { ...bots, [bot.id]: "live" } }));
+  await lists(bot.id, [NIGHT]);
   return bot as { id: string; threadId: string };
 };
 const says = (text: string) => ({ type: "assistant", message: { id: `msg-${text}`, model: "claude-fake", content: [{ type: "text", text }] } });
@@ -112,7 +118,7 @@ it("reaches the running turn with a tool call, leaves the list, and shows no lin
   finds(["Sidebar width: 240 px"]);
   const before = given().length;
   expect(await send(bot, "set the sidebar width", "done", { tool_hook: { tool_name: "Read", until: true } })).not.toContain("240 px");
-  expect(given().slice(before)).toEqual([expect.stringMatching(/^\[Wink recall: .*\n- Sidebar width: 240 px$/s)]);
+  expect(given().slice(before)).toEqual([expect.stringMatching(/^\[Wink recall: .*\n- [\d-]+: Sidebar width: 240 px$/s)]);
   await vi.waitFor(() => expect(resting(bot.id)).toEqual(["Card corners: Round"]), { timeout: 5_000 });
   finds([]);
   expect(await send(bot, "thanks", "welcome")).not.toContain("240 px");
@@ -126,7 +132,7 @@ it("rides in front of the next message, once, when the answer was done first", a
   await send(bot, "draw the card", "drawn");
   await vi.waitFor(() => expect(resting(bot.id)).toEqual(["Sidebar width: 240 px"]), { timeout: 10_000 });
   finds([]);
-  expect(await send(bot, "one more", "drawn again")).toMatch(/Wink recall.*- Card corners: Round.*Current message:\s+one more/s);
+  expect(await send(bot, "one more", "drawn again")).toMatch(/Wink recall.*- [\d-]+: Card corners: Round.*Current message:\s+one more/s);
   expect(await send(bot, "thanks", "welcome")).not.toContain("Card corners");
 }, 60_000);
 
@@ -153,7 +159,7 @@ it("reaches a bot at work in a group", async () => {
   const before = given().length;
   plays("set in the room", { tool_hook: { tool_name: "Read", until: true } });
   await api("POST", `/api/groups/${group.id}/messages`, { text: "set the sidebar width" });
-  await vi.waitFor(() => expect(given().slice(before)).toEqual([expect.stringContaining("- Sidebar width: 240 px")]), { timeout: 20_000 });
+  await vi.waitFor(() => expect(given().slice(before)).toEqual([expect.stringContaining(": Sidebar width: 240 px")]), { timeout: 20_000 });
   await vi.waitFor(() => expect(resting(bot.id)).toEqual(["Card corners: Round"]), { timeout: 20_000 });
 }, 60_000);
 
@@ -180,7 +186,7 @@ it.each(Object.keys(ENGINES) as Engine[])("tells an open chat on %s once what a 
   const told = (prompt: string) => LINES.map(({ text }) => prompt.split(text).length - 1);
   expect(told(await say("draw the first card"))).toEqual([0, 0]);
   const other = { ...NIGHT, runId: "night-2", at: AT + 180_000, undoneAt: AT + 240_000, lines: LINES.slice(1) };
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([{ ...NIGHT, lines: LINES.slice(0, 1) }, other], LINES.slice(0, 1), AT + 300_000)));
+  await lists(bot.id, backNow([{ ...NIGHT, lines: LINES.slice(0, 1) }, other], LINES.slice(0, 1), AT + 300_000));
   const next = await say("Do the next one the same way");
   expect(told(next)).toEqual([1, 1]);
   expect(next).toMatch(/Wink recall.*Do the next one the same way/);
@@ -193,7 +199,7 @@ it("sends a choice that came back once when the message asks for it", async () =
   const say = talk(bot, "claude");
   const count = (prompt: string) => prompt.split("Sidebar width: ").length - 1;
   await say("draw the first card");
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  await lists(bot.id, backNow([NIGHT], LINES.slice(0, 1), AT + 300_000));
   expect(count(await say("what is the sidebar width?"))).toBe(1);
   expect(count(await say("so the sidebar width is right"))).toBe(0);
 }, 60_000);
@@ -205,7 +211,7 @@ it.each(Object.keys(ENGINES) as Engine[])("tells an open chat on %s once what th
   const count = (prompt: string) => prompt.split("Sidebar width: ").length - 1;
   await say("draw the first card");
   expect(count(await say("what is the sidebar width?"))).toBe(1);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  await lists(bot.id, backNow([NIGHT], LINES.slice(0, 1), AT + 300_000));
   expect(count(await say("draw the next one"))).toBe(0);
 }, 90_000);
 
@@ -218,10 +224,10 @@ it("tells a running turn nothing its start has told, until that changes", async 
   const tool = { tool_hook: { tool_name: "Read", until: true } };
   const turn = send(bot, "what is the sidebar width?", "narrow", tool, tool);
   await vi.waitFor(() => expect(given()).toHaveLength(before + 1), { timeout: 15_000 });
-  expect(given().at(-1)).toMatch(/getting them\.\]\n- Card corners: Round$/);
+  expect(given().at(-1)).toMatch(/getting them\.\]\n- [\d-]+: Card corners: Round$/);
   writeFileSync(memory(bot.id, "decisions.md"), applyPicks(TIMELINE, [{ kind: "tweak", key: "Sidebar width", said: "260 px on wide screens", at: AT + 240_000 }])!.text);
   expect(await turn).toContain("Sidebar width: 240 px");
-  expect(given().slice(before + 1)).toEqual([expect.stringMatching(/getting them\.\]\n- Sidebar width: 240 px \+ 260 px on wide screens$/)]);
+  expect(given().slice(before + 1)).toEqual([expect.stringMatching(/getting them\.\]\n- [\d-]+: Sidebar width: 240 px \+ 260 px on wide screens$/)]);
 }, 60_000);
 
 it("starts from current notes when a held chat cannot resume", async () => {
@@ -233,7 +239,7 @@ it("starts from current notes when a held chat cannot resume", async () => {
   const say = talk(bot, "gemini");
   expect(await say("make a sketch")).toContain(NOTE);
   writeFileSync(notes, kept);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  await lists(bot.id, backNow([NIGHT], LINES.slice(0, 1), AT + 300_000));
   writeFileSync(at("missing"), "");
   try {
     const fresh = await say("add the details");
@@ -258,7 +264,7 @@ it("records the notes the replacement session received when its instructions are
   await say("open the map");
   expect(held()).toContain(NOTE);
   writeFileSync(notes, kept);
-  writeFileSync(memory(bot.id, "resting.md"), renderResting([NIGHT]));
+  await lists(bot.id, [NIGHT]);
   await api("PATCH", `/api/bots/${bot.id}`, { autoApprove: false });
   await say("draw a route");
   const { calls } = JSON.parse(readFileSync(at("calls.json"), "utf8"));
@@ -290,7 +296,7 @@ it.runIf(process.platform === "win32").each(Object.keys(ENGINES) as Engine[])("a
   writeFileSync(notes, "# Notes\n- Recipes are written in grams\n");
   const say = talk(bot, engine);
   await say("draw the first card");
-  writeFileSync(memory(bot.id, "resting.md"), renderResting(backNow([NIGHT], LINES.slice(0, 1), AT + 300_000)));
+  await lists(bot.id, backNow([NIGHT], LINES.slice(0, 1), AT + 300_000));
   for (const path of [memory(bot.id, "decisions.md"), memory(bot.id, "resting.md"), notes]) await locked(path, () => say(`next one, ${path.split(/[\\/]/).at(-1)} is held`));
   expect((await shown(bot.id)).messages.filter((row: any) => row.kind === "text" && row.role === "user")).toHaveLength(4);
 }, 120_000);

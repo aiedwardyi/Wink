@@ -864,7 +864,7 @@ it("tells a turn on a question with a file no more than a turn without a card", 
   const told: boolean[] = [];
   const line = index.split("\n").find((one) => one.includes('voteInstruction : ""'))!.trim().slice("text: ".length, -1);
   await f.run(f.ask('@Bot0 @Bot1 Which logo?\n<attached-file path="logo.txt" />'), f.councilRun(async () => { throw new Error("no short answer expected"); }), async (member) => {
-    const { output } = built("const output = " + line, "output", { accountNote: { text: "" }, topics: "", atWork: "", restNote: undefined, forGuests: false, duoNote: noop, group: f.group, roomThreadId: f.thread, latestUser: undefined, store: f.store, guests: { here: "", quote: "" }, finishedNotice: "", roomPauseNotice: () => "", detailedRepliesEnabled: () => true, cfg: {}, member, voteInstruction: "HOW TO VOTE", sharing: [], text: "" });
+    const { output } = built("const output = " + line, "output", { accountNote: { text: "" }, topics: "", atWork: "", roomRecall: { notes: [] }, restNote: undefined, forGuests: false, duoNote: noop, group: f.group, roomThreadId: f.thread, latestUser: undefined, store: f.store, guests: { here: "", quote: "" }, finishedNotice: "", roomPauseNotice: () => "", detailedRepliesEnabled: () => true, cfg: {}, member, voteInstruction: "HOW TO VOTE", sharing: [], text: "" });
     told.push(String(output).includes("HOW TO VOTE"));
     answers(member, "Logo");
   });

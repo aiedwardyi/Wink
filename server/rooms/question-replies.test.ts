@@ -178,7 +178,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         ...ownLineDeps({ store }),
         post: undefined, turn: undefined, spoken: new Set(), asked: undefined, guest: false, restBack, workspace: "room",
         webhook: false, unshared: false, session: undefined, member, vote: member.snapshot, sharing: [], ownTurn: { from: { botId: member.bot.id }, ask: false }, group, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
-        cardContinuation: undefined, dispatchedInstructionId: line.id, answering: line.id, riders: [], roomNotes: [], onlyTyped, unreadLines, history: [],
+        cardContinuation: undefined, dispatchedInstructionId: line.id, answering: line.id, riders: [], roomNotes: [], roomRecall: { notes: [] }, onlyTyped, unreadLines, history: [],
         bus: { subscribe(fn: (event: object) => void) { listeners.add(fn); return () => listeners.delete(fn); } },
         instance, providerReload: {
           started(slot: string) { captured.set(slot, member.bot.id); return instance; }, settled: noop,

@@ -9,9 +9,8 @@ import { sha8 } from "./memory-clean.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
 import { createMemorySleep, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep, type MemorySleepDeps } from "./memory-sleep.ts";
 import type { RestItem, RestPlan } from "./note-rest-plan.ts";
-import { lineMark, mergeResting, parseResting, renderResting, RESTING_FILE, restingPicks, standing, type RestNight } from "./note-rest.ts";
-import { pickOutcome, savePickResult, type ResultReader } from "./pick-results.ts";
-import { applyPicks, currentPicks, PICKS_FILE, pickStamp, renderTimeline } from "./picks.ts";
+import { lineMark, mergeResting, parseResting, pickMark, renderResting, restedKeys, RESTING_FILE, restingPicks, standing, type RestNight } from "./note-rest.ts";
+import { applyPicks, currentPicks, PICKS_FILE, picksBlock, pickShown, pickStamp, promptTokens, renderTimeline, REST, shownPicks, type PickEntry } from "./picks.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 import { memoryFileRaw, memorySystemPrompt, readMemoryTopic, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
 
@@ -73,7 +72,9 @@ describe("a night with a rest plan", () => {
   };
   const full = () => ({ rest: [width(), choice("Merge the login fix", "Yes, go ahead", "go-ahead")], back: [] });
 
+  const was = { ...REST };
   beforeEach(() => {
+    Object.assign(REST, { bytes: 0, names: Infinity, newest: 0 });
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     vi.spyOn(console, "info").mockImplementation(() => {});
@@ -96,55 +97,155 @@ describe("a night with a rest plan", () => {
     sleep = start();
   });
   afterEach(() => {
+    Object.assign(REST, was);
     for (const each of open.splice(0)) each.dispose();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it("accepts only quoted results from the pick's chat when a night reader is supplied", async () => {
-    sleep.dispose();
-    const notes = applyPicks("", [{ ...pick("Layout", "Tiles", NOW - DAY), thread: "chat", messageId: "a" }])!.text;
-    writeFileSync(picksPath(), notes);
-    const row = { role: "bot" as const, kind: "text" as const, id: "after", text: "The menu fits", at: NOW };
-    const messages = vi.fn(() => [row]);
-    const result = { who: "bot" as const, text: row.text, at: row.at, messageId: row.id };
-    const read = vi.fn(() => result).mockReturnValueOnce({ ...result, text: "It was perfect" });
-    plan = { rest: [], back: [] };
-    const prompt = memorySystemPrompt(bot);
-    sleep = start({ pickResults: { read, messages } });
+  it("keeps the subject and the other words of what left, through the file, a second PC and Undo", async () => {
+    const keys = ["make it narrower", "왼쪽 메뉴 너무 넓어", "a; b | c", "x".repeat(41), ...Array.from({ length: 12 }, (_, i) => `word ${i}`)];
+    asked.mockResolvedValue({ rest: currentPicks(topic(PICKS_FILE)).slice(0, 2).map(({ id, key, picked }) => ({ kind: "pick", id, text: `${key}: ${picked}`, why: "go-ahead", about: "sidebar", keys })), back: [] });
     await quiet();
-    expect(messages).toHaveBeenCalledWith("chat");
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(topic(PICKS_FILE)).toBe(notes);
-    await nextNight(plan);
-    expect(pickOutcome(currentPicks(topic(PICKS_FILE))[0]!).actual?.text).toBe(row.text);
-    expect(memorySystemPrompt(bot)).toBe(prompt);
+    const list = topic(RESTING_FILE)!;
+    const [first] = restedKeys(nights()).values();
+    expect(first).toEqual({ topic: "sidebar", keys: ["make it narrower", "왼쪽 메뉴 너무 넓어", "a b c", ...Array.from({ length: 7 }, (_, i) => `word ${i}`)] });
+    expect(renderResting(nights())).toBe(list);
+    expect(mergeResting(list, "")).toBe(list);
+    expect(restingNow(bot).every(({ text }) => !text.includes("narrower"))).toBe(true);
+    sleep.undo(bot, sleep.latest(bot)!.runId);
+    expect(restedKeys(nights()).size).toBe(0);
   });
 
-  it("opens a 100,000-row chat once for 600 picks and skips picks with results", async () => {
+  it("gives a night with many parts longer than one answer may take", async () => {
     sleep.dispose();
-    const entries = Array.from({ length: 602 }, (_, i) => {
-      const at = NOW - DAY + i * 60_000;
-      const thread = i === 1 ? "other" : i === 2 ? "settled" : "chat";
-      return { id: pickStamp(at), at, thread, messageId: "a" + i, key: "Layout " + i, picked: "Tiles", over: [], overPictures: [], files: [], tweaks: [], extra: [] };
-    });
-    const row = { role: "bot" as const, kind: "text" as const, id: "after", text: "The menu fits", at: NOW };
-    const result = { who: "bot" as const, messageId: row.id, text: row.text, at: NOW };
-    for (const i of [2, 3]) expect(savePickResult(entries[i]!, result, row)).toBe(true);
-    writeFileSync(picksPath(), renderTimeline({ head: "", entries }));
-    let scans = 0;
-    const rows = Array.from({ length: 100_000 }, (_, i) => ({ ...row, id: String(i) }));
-    rows[50_000] = { ...row, get id() { scans++; return "middle"; } };
-    const messages = vi.fn((thread: string) => thread === "chat" ? rows : [row]);
-    const read = vi.fn<ResultReader>((pick, history) => ({ ...result, messageId: pick.messageId === "a0" ? "0" : history.at(-1)!.id }));
-    plan = { rest: [], back: [] };
-    sleep = start({ pickResults: { read, messages } });
+    bot = `rest-night-${++seq}`;
+    writeMemoryFile(bot, NOTES);
+    writeFileSync(picksPath(), TIMELINE);
+    let stopped: AbortSignal | undefined;
+    let free = () => {};
+    sleep = start({ restPlan: (_id, signal) => { stopped = signal; return new Promise((ok) => { free = () => ok(null); }); } });
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(stopped?.aborted).toBe(false);
+    free();
+    await sleep.idle();
+  });
+
+  it("never makes a front heavier, nor costs a small window a choice it showed", async () => {
+    writeFileSync(picksPath(), applyPicks("", Array.from({ length: 5 }, (_, i) => pick(`Small ${i}`, "Blue", NOW - (20 + i) * DAY)))!.text);
+    asked.mockResolvedValue({ rest: currentPicks(topic(PICKS_FILE)).map(({ id, key, picked }) => ({ kind: "pick", id, text: `${key}: ${picked}`, why: "small-unused", about: "page" })), back: [] });
+    const before = memorySystemPrompt(bot);
     await quiet();
-    expect({ opens: messages.mock.calls.length, picks: read.mock.calls.length, scans }).toEqual({ opens: 2, picks: 600, scans: 1 });
-    expect(messages.mock.calls).toEqual([["chat"], ["other"]]);
-    expect(currentPicks(topic(PICKS_FILE)).filter((entry) => pickOutcome(entry).actual).length).toBe(602);
-    await nextNight(plan);
-    expect(messages).toHaveBeenCalledTimes(2);
+    expect(before.startsWith(memorySystemPrompt(bot))).toBe(true);
+    const text = applyPicks("", Array.from({ length: 5 }, (_, i) => pick(`Choice ${i}`, `Blue ${i} ${"and wide ".repeat(i === 2 ? 30 : 8)}`, NOW - (20 + i) * DAY)))!.text;
+    const gone = currentPicks(text)[2]!.id;
+    const away = Object.assign(new Set([gone]), { notice: "\nSettled before. When a message touches one of these, read it before you act or answer: one search for the subject in memory/resting.md gives the question, the whole answer and the day.\n[1 older choice: page]" });
+    for (const max of [60, 120, 200, 300, 600, 1_000]) {
+      const [was, now] = [picksBlock(text, max, NOW), picksBlock(text, max, NOW, away)];
+      const shown = (block: string) => currentPicks(text).filter((entry) => entry.id !== gone && pickShown(entry, shownPicks(block))).length;
+      expect(Buffer.byteLength(now)).toBeLessThanOrEqual(Buffer.byteLength(was));
+      expect(promptTokens(now)).toBeLessThanOrEqual(Math.max(max, promptTokens(was)));
+      expect(shown(now)).toBeGreaterThanOrEqual(shown(was));
+    }
+  });
+
+  /** `days` of `count` answers each, every fifth a rule, and the night after each day. */
+  const filled = (days: number, count: number) => {
+    const entries = Array.from({ length: days * count }, (_, n): PickEntry => {
+      const [day, i] = [Math.floor(n / count), n % count];
+      return { id: pickStamp(NOW + day * DAY + i * 60_000), key: `${n % 5 ? "Order" : "Rule"} ${day}x${i}`, picked: `${n % 5 ? "Packed and sent" : "Only with a yes"} ${"and so on ".repeat((day + i) % 7)}`.trim(), over: [], overPictures: [], files: [], tweaks: [], extra: [] };
+    });
+    const list = Array.from({ length: days }, (_, day): RestNight => ({
+      runId: `n${day}-choices`, at: NOW + day * DAY + 3_600_000,
+      lines: entries.slice(day * count, (day + 1) * count).map((entry, i) => ({ kind: "pick", id: entry.id, text: `${entry.key}: ${entry.picked}`, why: "go-ahead", mark: pickMark(entry), ...((day * count + i) % 5 ? { back: false, about: `parcel ${day}x${i}`, keys: ["box"] } : { back: true, reach: "always" as const, about: `rule ${day}x${i}`, keys: ["box"] }) })),
+    }));
+    const text = (to: number) => renderTimeline({ head: "", entries: entries.slice(0, to) });
+    return { entries, list, text };
+  };
+  const reread = (list: RestNight[]) => parseResting(renderResting(list))!;
+
+  it.each([3, 10, 18])("stays within its size for a year of %i answers a day, one in and one out", (count) => {
+    Object.assign(REST, was);
+    const { entries, list, text } = filled(365, count);
+    for (const day of [3, 90, 364]) {
+      let before: Set<string> | undefined;
+      for (let n = day * count; n <= (day + 1) * count; n++) {
+        const nights = reread(list.slice(0, n === (day + 1) * count ? day + 1 : day));
+        const away = restingPicks(text(n), nights);
+        const block = picksBlock(text(n), Infinity, NOW + day * DAY, away);
+        expect(Buffer.byteLength(block)).toBeLessThanOrEqual(REST.bytes);
+        const own = entries.slice(0, n);
+        expect(own.slice(-20).every(({ id }) => !away.has(id))).toBe(true);
+        const left = own.filter(({ id }) => away.has(id));
+        const size = ({ key, picked }: PickEntry) => (key.startsWith("Rule") ? key.length + picked.length : 0);
+        const kinds = ["Order", "Rule"].map((kind) => own.slice(0, -20).filter(({ key }) => key.startsWith(kind)).sort((a, b) => size(b) - size(a)).map(({ id }) => away.has(id)));
+        // the oldest first, of the rules the longest, and no rule before the last of the others
+        for (const gone of kinds) expect(gone).toEqual(gone.toSorted((a, b) => +b - +a));
+        if (kinds[1]!.includes(true)) expect(kinds[0]).not.toContain(false);
+        const names = /older choices: (.*)\]/.exec(away.notice ?? "")?.[1] ?? "";
+        const most = left.reduce((sum, { key }) => sum + Buffer.byteLength(key) + 4, 0);
+        const firm = left.filter(({ key }) => key.startsWith("Rule"));
+        // once a rule has to leave, the names take only what is over
+        if (left.length && !firm.length) expect(Buffer.byteLength(names)).toBeGreaterThan(Math.min(REST.names - 30, most / 2));
+        const full = away.notice?.includes("Older rules");
+        if (names) expect(names.startsWith((firm.length ? firm : left).at(-1)!.key.replace("Order", "parcel").replace("R", "r"))).toBe(true);
+        if (!full) expect(firm.filter(({ key }) => !names.split(", ").includes(key.replace("R", "r")))).toEqual([]);
+        if (before && n < (day + 1) * count) expect([...away].filter((id) => !before!.has(id)).length).toBeLessThanOrEqual(8);
+        before = away;
+      }
+    }
+  });
+
+  it.each([390, 430])("gives the names only what is left when answers of %i bytes that must stand whole fill the front", (size) => {
+    Object.assign(REST, was);
+    const entries = Array.from({ length: 550 }, (_, n): PickEntry => ({
+      id: pickStamp(NOW + n * 3_600_000), key: n < 450 ? `Parcel ${n}` : `Slot ${n}`, picked: n < 450 || n === 549 ? "Packed and sent" : `Keep <slot> ${"and so on ".repeat(60)}`.slice(0, size - 40).trim(), over: [], overPictures: [], files: [], tweaks: [], extra: [],
+    }));
+    // the newest has its label too: the sorting is done
+    const nights = reread([{ runId: "n-choices", at: NOW + 600 * 3_600_000, lines: [...entries.slice(0, 450), entries.at(-1)!].map((entry, n) => ({
+      kind: "pick", id: entry.id, text: `${entry.key}: ${entry.picked}`, why: "go-ahead", mark: pickMark(entry), back: false, about: `parcel with its own long name ${n}`, keys: ["box"],
+    })) }]);
+    const text = renderTimeline({ head: "", entries });
+    const block = picksBlock(text, Infinity, NOW + 600 * 3_600_000, restingPicks(text, nights));
+    const whole = Buffer.byteLength(block.slice(0, block.indexOf("\nSettled before")));
+    expect(block).toMatch(size === 390 ? /\n\[450 older choices: parcel/ : /\n\[450 older choices\]/);
+    expect(Buffer.byteLength(block)).toBeLessThanOrEqual(Math.max(REST.bytes, whole + 400));
+  });
+
+  it("shows the same front on both PCs, whatever the order of nights and the hour", () => {
+    Object.assign(REST, was);
+    const { list, text } = filled(200, 10);
+    const show = (nights: RestNight[], at: number) => {
+      vi.setSystemTime(at);
+      const away = restingPicks(text(2_000), nights);
+      return [picksBlock(text(2_000), Infinity, NOW + 200 * DAY, away), ...away];
+    };
+    const one = show(reread(list), NOW + 200 * DAY);
+    const two = mergeResting(renderResting(list.slice(100)), renderResting(list.slice(0, 120)));
+    for (const at of [new Date(2027, 5, 6, 23, 59).getTime(), new Date(2027, 5, 7, 0, 1).getTime(), NOW - 400 * DAY]) expect(show(parseResting(two)!, at)).toEqual(one);
+  });
+
+  it("never makes a name of what no night sorted, an Undo brought back or the lookup holds back", () => {
+    Object.assign(REST, { bytes: 3_000, newest: 0 });
+    const { entries, list, text } = filled(10, 10);
+    const show = (nights: RestNight[], own = text(100)) => restingPicks(own, reread(nights));
+    expect(show(list).has(entries[1]!.id)).toBe(true);
+    expect(show([{ ...list[0]!, undoneAt: list[9]!.at }, ...list.slice(1)]).has(entries[1]!.id)).toBe(false);
+    expect(show([{ ...list[0]!, lines: list[0]!.lines.filter(({ id }) => id !== entries[1]!.id) }, ...list.slice(1)]).has(entries[1]!.id)).toBe(false);
+    const secret = renderTimeline({ head: "", entries: entries.map((entry, i) => i === 1 ? { ...entry, picked: "password is hunter2hunter2" } : entry) });
+    const marks = currentPicks(secret).find(({ id }) => id === entries[1]!.id)!;
+    expect(show([{ ...list[0]!, lines: list[0]!.lines.map((line) => line.id === marks.id ? { ...line, mark: pickMark(marks) } : line) }, ...list.slice(1)], secret).has(marks.id)).toBe(false);
+  });
+
+  it("shows the newest words in every window, never the old ones alone", () => {
+    const text = applyPicks("", [
+      pick("Mail to members", "Yes, always send it", NOW - 9 * DAY), ...Array.from({ length: 12 }, (_, i) => pick(`Box ${i}`, "Sent off today", NOW - (8 - i / 2) * DAY)),
+      { kind: "tweak" as const, key: "Mail to members", said: "No, ask me first", at: NOW - DAY },
+    ])!.text;
+    for (let max = 20; max < 400; max += 3) {
+      const block = picksBlock(text, max, NOW);
+      if (block.includes("always send it")) expect(block).toContain("ask me first");
+    }
   });
 
   it("rests the choices and leaves MEMORY.md and decisions.md byte for byte as they are", async () => {
@@ -274,34 +375,101 @@ describe("a night with a rest plan", () => {
     await quiet();
     expect(topic(RESTING_FILE)).toBeNull();
     plan = full();
+    await quiet(3_600_000);
     sleep.onSettled(bot);
-    await quiet(SLEEP_GAP_MS);
+    await quiet(0);
     expect(asked).toHaveBeenCalledTimes(2);
     expect(memorySystemPrompt(bot)).not.toContain("Sidebar width");
   });
 
-  it("waits while the bot is busy or its Auto Notes are off, then rests at the next quiet spell", async () => {
-    busy = true;
-    await quiet();
+  it("starts at the first finish from four local time, also on a busy day", async () => {
+    sleep.dispose();
+    vi.setSystemTime(NOW - 8 * 3_600_000 - 1);
+    sleep = start();
+    sleep.onSettled(bot);
+    await quiet(0);
+    expect(asked).not.toHaveBeenCalled();
+    await quiet(1);
+    expect(asked).not.toHaveBeenCalled();
+    sleep.onSettled(bot);
+    await quiet(0);
+    expect(asked).toHaveBeenCalledTimes(1);
+    for (let n = 0; n < 70; n++) {
+      sleep.onSettled(bot);
+      await quiet(600_000);
+    }
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts failed attempts across restarts, and waits for both an hour and another reply", async () => {
+    plan = null;
+    await quiet(0);
+    expect(asked).toHaveBeenCalledTimes(1);
+    sleep.onSettled(bot);
+    await quiet(3_600_000);
+    sleep.dispose();
+    sleep = start();
+    await quiet(0);
+    expect(asked).toHaveBeenCalledTimes(1);
+    for (const count of [2, 3, 3]) {
+      sleep.onSettled(bot);
+      await quiet(0);
+      expect(asked).toHaveBeenCalledTimes(count);
+      await quiet(3_600_000);
+    }
+    await nextNight(full());
+    expect(asked).toHaveBeenCalledTimes(4);
+  });
+
+  it("reviews one bot at a time and never starts a queued reply before four the next day", async () => {
+    sleep.dispose();
+    const other = `rest-night-${++seq}`;
+    writeMemoryFile(other, NOTES);
+    mkdirSync(join(workspaceDir(other), "memory"), { recursive: true });
+    writeFileSync(join(workspaceDir(other), "memory", PICKS_FILE), TIMELINE);
+    let finish!: (plan: RestPlan) => void;
+    asked.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    vi.setSystemTime(NOW + DAY / 2 - 60_000);
+    sleep = start({ bots: () => [bot, other] });
+    sleep.onSettled(other);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked.mock.calls.map(([id]) => id)).toEqual([bot]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    finish(full());
+    await sleep.idle();
+    expect(asked.mock.calls.map(([id]) => id)).toEqual([bot]);
+    await vi.advanceTimersByTimeAsync(4 * 3_600_000);
+    sleep.onSettled(other);
+    sleep.onSettled(bot);
+    await quiet(0);
+    expect(asked.mock.calls.map(([id]) => id)).toEqual([bot, other, bot]);
+  });
+
+  it("asks while busy, skips Auto Notes off, then writes the one answer at the next idle finish", async () => {
     enabled = false;
-    busy = false;
     await quiet();
     expect(asked).not.toHaveBeenCalled();
-    enabled = true;
-    duringPlan = () => void (busy = true);
+    enabled = busy = true;
+    duringPlan = () => sleep.onTurn(bot);
     sleep.onSettled(bot);
-    await quiet();
+    await quiet(0);
+    expect(asked).toHaveBeenCalledTimes(1);
     expect(topic(RESTING_FILE)).toBeNull();
-    [busy, duringPlan] = [false, () => {}];
-    await quiet();
+    busy = false;
+    sleep.onSettled(bot);
+    await quiet(0);
+    expect(asked).toHaveBeenCalledTimes(1);
     expect(memorySystemPrompt(bot)).not.toContain("Sidebar width");
   });
 
-  it("does nothing the second time a plan names what already rests", async () => {
+  it("writes nothing when nothing moved, without hiding yesterday's Undo", async () => {
     await quiet();
-    const before = [topic(RESTING_FILE), sleep.latest(bot)];
+    const before = sleep.latest(bot);
     await nextNight(full());
-    expect([topic(RESTING_FILE), sleep.latest(bot)]).toEqual(before);
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(nights().map(({ lines }) => lines.length)).toEqual([2]);
+    expect(sleep.latest(bot)).toEqual(before);
+    expect(archived).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a returned choice loaded after a clock that ran ahead is set right", async () => {

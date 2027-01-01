@@ -475,9 +475,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // a step can have told a mark while this waited
       turnOpts.delivered = store.taskByThread(bot.id, threadId)?.reactionsDelivered;
       const quoting = (line: string) => consumable ? composeUserTurnPrompt(line, turnOpts) : promptWithReply(line, replyTo, turnOpts.userName);
+      const beside = turnRegistry.steerNotes(threadId, text, human);
       const prompt = [
         ...notes,
-        ...turnRegistry.steerNotes(threadId, text, human),
+        ...beside.notes,
         ...(covered ? [ANSWER_NOW] : []),
         ...(pressure ? [pressure.text] : []),
         quoting(input),
@@ -498,13 +499,14 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       peerInput = beginPeerUserReply(bot.id, threadId, prompt, consumable ? "pending" : "taken");
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
       const arrived = rideAlong(reactions);
-      if (!moved) turnRegistry.joins(threadId, { text, pasted: pasted ?? ask?.pasted }, [...notes, quoting("")]);
+      if (!moved) turnRegistry.joins(threadId, { text, pasted: pasted ?? ask?.pasted }, [...notes, ...beside.notes, quoting("")]);
       steered = !moved && await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken, _afterReply, unproven) => {
           arrived();
           recorded ??= receipt?.saved();
           if (deps.quitting?.() && (!taken || (unproven && adapter.provider === "codex"))) return;
           if (taken && ownsReply()) {
+            beside.accepted?.();
             read = true;
             receipt?.take(store);
           }
@@ -556,6 +558,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       else receipt?.declined();
       // an engine that cannot tell took the note with the line
       if (!steered || !consumable) {
+        if (steered) beside.accepted?.();
         pressure?.settle(steered);
         callLinesTaken(store, threadId, turnOpts, steered);
       }

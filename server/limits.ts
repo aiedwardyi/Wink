@@ -80,6 +80,7 @@ export const KEPT_LIMITS: Limits = {
   "server/memory-lookup.ts": { MAX_ROWS: TOKENS, MAX_CHARS: TOKENS, MAX_CORPUS_BYTES: FILE, MAX_TERMS: TOKENS, MAX_WORD: TOKENS },
   "server/memory-sync.ts": { MAX_EDITS: STATE, MAX_CUT_LINES: STATE },
   "server/memory-pass.ts": { MAX_PASSES: AUTO, MAX_PENDING: AUTO },
+  "server/night-choices.ts": { "at most 40 characters including spaces": PROMPT },
   "server/openmaus-status-capsule.ts": { MAX_CACHE_BYTES: FILE },
   "server/phone-access.ts": { MAX_BODY_BYTES: BODY },
   "server/phone-devices.ts": { MAX_PAIRING_ATTEMPTS: OUTSIDER, MAX_CREDENTIAL_LENGTH: OUTSIDER },
