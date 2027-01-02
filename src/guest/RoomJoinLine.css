@@ -1,0 +1,42 @@
+[data-room-join] {
+  --join-line: var(--color-hairline, var(--hairline));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-ink-secondary, var(--ink-secondary));
+}
+
+[data-room-join]::before, [data-room-join]::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  min-width: 12px;
+  background: linear-gradient(90deg, transparent, var(--join-line) 55%);
+  opacity: .72;
+}
+[data-room-join]::after { transform: scaleX(-1); }
+.rows [data-room-join] { margin-top: 10px; }
+
+[data-join-pill] {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  border: 1px solid var(--join-line);
+  border-color: color-mix(in srgb, var(--join-line) 68%, transparent);
+  border-radius: 999px;
+  background: var(--color-app, var(--app));
+  padding: 4px 12px;
+}
+
+[data-join-text] { display: flex; min-width: 0; white-space: pre; }
+[data-join-text] strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--color-ink, var(--ink));
+}

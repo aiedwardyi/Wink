@@ -1,0 +1,59 @@
+name: Shard timings
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+# least privilege: read CI artifacts, push one branch, open one PR
+permissions:
+  actions: read
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: shard-timings
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: refresh vitest shard timings
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ci/shard-timings
+      BASE: review-base
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: review-base
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      # the vitest-N.json artifacts expire after 7 days, so only recent runs still have them
+      - name: Download vitest reports from recent green runs
+        run: |
+          for id in $(gh run list --workflow ci.yml --branch "$BASE" --event push --status success --limit 7 --json databaseId --jq '.[].databaseId'); do
+            gh run download "$id" --pattern 'vitest-*' --dir "reports/$id" || echo "::warning::run $id has no reports"
+          done
+          find reports -name 'vitest-*.json' | sort > reports.txt
+          if [ ! -s reports.txt ]; then echo "::error::no vitest reports found"; exit 1; fi
+          wc -l < reports.txt
+      - name: Recompute timings
+        run: xargs node scripts/vitest-shards.mjs --update < reports.txt
+      - name: Open or update the refresh PR
+        run: |
+          if git diff --quiet scripts/vitest-timings.json; then
+            echo "timings unchanged, nothing to do"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add scripts/vitest-timings.json
+          git commit -m "ci: refresh vitest shard timings"
+          git push --force origin "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --head "$BRANCH" --base "$BASE" --title "ci: refresh vitest shard timings" --body "Weekly refresh of scripts/vitest-timings.json from the last 7 green $BASE runs."
+          fi

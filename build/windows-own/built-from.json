@@ -1,0 +1,14 @@
+{
+  "conpty.node": {
+    "source": "38620d75cbee0ca654627243ecd4d76abf4ee9314afcd2139243d48f5a3bd226",
+    "file": "a4f68e139a62b370e42325c431392cd81bf23d9650e871d01b3bbbc280081997"
+  },
+  "give-way.dll": {
+    "source": "9fd590156c46949f3681e64089e30a79c4284cedef7a8fdc264c93ce60042c53",
+    "file": "e0ce23f80846f461ccd9c97c5d06d87af8b25296dfe40dcbfd4f9fd96d6b26d5"
+  },
+  "point-ask.exe": {
+    "source": "1afb25a014e70541301f71ba51d3d3260660aa93fac7e0b75570c71d87cbec5c",
+    "file": "1b6c0c9da3db3e49e4938f292e27243b27c1df29e443048ffa418ee5a32b8a7d"
+  }
+}

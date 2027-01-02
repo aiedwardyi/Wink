@@ -1,0 +1,3 @@
+/* The wave lies over the still picture of guest.css. */
+.wave { --scene-fallback: none; position: fixed; z-index: -1; inset: 0; contain: strict; pointer-events: none; }
+.wave canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }

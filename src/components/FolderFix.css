@@ -1,0 +1,21 @@
+.folder-fix-error {
+  transition: opacity var(--motion-fast) var(--ease-exit);
+}
+
+.folder-fix-success {
+  transition: opacity var(--motion-moderate) var(--ease-standard);
+}
+
+.folder-fix[data-folder-fix="fading"] .folder-fix-error {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@starting-style {
+  .folder-fix-success { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folder-fix-error,
+  .folder-fix-success { transition: none; }
+}

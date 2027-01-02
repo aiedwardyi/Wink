@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist-server",
+    "rewriteRelativeImportExtensions": true,
+    "declaration": false,
+    "sourceMap": false
+  },
+  "exclude": [
+    "server/**/*.test.ts",
+    "server/testing",
+    "server/phone-relay/testing",
+    "server/**/testing"
+  ],
+  "include": [
+    "server"
+  ]
+}
