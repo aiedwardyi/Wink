@@ -130,9 +130,10 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
       </button>
     </div>
   );
+  const selectMembers = (id: string) => phone ? openPaneTool("workers", id, undefined) : showGroupTab(id, "people");
   const peopleTab = people && threadId && (
     <div data-pane-people className={rail ? "pane-rail-item" : "show-pane-tab"} data-selected={onMembers || undefined}>
-      <button type="button" role="tab" aria-selected={onMembers} title={t("show.members")} onClick={() => showGroupTab(threadId, "people")}>
+      <button type="button" role="tab" aria-selected={onMembers} title={t("show.members")} onClick={() => selectMembers(threadId)}>
         <Users size={rail ? 17 : 13} aria-hidden /><span className={rail ? "sr-only" : undefined}>{t("show.members")}</span>
       </button>
     </div>
@@ -211,10 +212,9 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
   if (activityTab) keys.push("activity");
   if (peopleTab) keys.push("people");
   const swipe = phone && !hidden && !closing && (!selected || keys.includes(selected)) ? selected ?? "tools" : null;
-  const before = swipe && neighborId(keys, swipe, -1);
   const after = swipe && neighborId(keys, swipe, 1);
-  const beside = (key: string) => key === before || key === after;
-  const hides = (key: string): KeptTab | undefined => key === selected ? undefined : key === before ? -1 : key === after ? 1 : true;
+  const beside = (key: string) => key === after;
+  const hides = (key: string): KeptTab | undefined => key === selected ? undefined : key === after ? 1 : true;
   const checkPage = watch ?? (beside("check") && card && threadId ? { card, threadId, live: verifyCardAction(card, !card.doc) === "live" } : undefined);
   const members = onMembers || beside("people");
   const hasTimeline = keep.includes("timeline");
@@ -302,23 +302,22 @@ export const ShowPane = memo(function ShowPane({ details, item, watch, media = f
     if (row && !event.deltaX) slide(row, event.deltaY);
   };
 
-  useTabSwipe(ref, swipe && JSON.stringify([threadId, before, swipe, after]), step => {
+  useTabSwipe(ref, swipe && JSON.stringify([threadId, swipe, after]), step => {
     const pane = ref.current;
-    const key = step === 1 ? after : before;
-    if (!key && step === -1) return onDetails || !pane ? undefined : { page: pane, open: () => {
+    if (step === -1) return pane ? { page: pane, open: () => {
       // the swipe already took it off the screen, so its own exit does not play
       pane.style.animation = "none";
       pane.style.transform = "translateX(100%)";
       dismiss();
-    } };
+    } } : undefined;
     const page = pane?.querySelector<HTMLElement>(":scope > .verify-watch-frame:not([data-kept])");
     if (!page || !threadId) return;
-    if (!key) return { page };
+    if (!after) return { page };
     const next = ref.current?.querySelector<HTMLElement>(`:scope > [data-kept="${step}"]`);
-    const entry = views.find(view => view.key === key)?.entry;
+    const entry = views.find(view => view.key === after)?.entry;
     return { page, next, open: () => {
-      if (key === "details") selectDetails();
-      else if (key === "people" || key === "activity") showGroupTab(threadId, key);
+      if (after === "people") selectMembers(threadId);
+      else if (after === "activity") showGroupTab(threadId, after);
       else if (entry) open(entry);
     } };
   });
@@ -646,7 +645,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
               ? <LazyFallback.Provider value={null}><ShowPdf key={loads} src={src} onReady={() => setReady(true)} onFail={() => setFailed(true)} /></LazyFallback.Provider>
               : item.kind === "text"
                 ? text !== undefined && <pre ref={page}>{text}</pre>
-                : pageSrc && <iframe ref={frame} key={loads} name={String(from)} src={pageSrc} sandbox="allow-scripts" title={name} onLoad={() => setReady(true)} />}
+                : pageSrc && <iframe ref={frame} key={loads} name={String(from)} src={pageSrc} sandbox="allow-scripts" allow="clipboard-write" title={name} onLoad={() => setReady(true)} />}
       </div>
     </div>
   );

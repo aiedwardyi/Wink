@@ -254,7 +254,7 @@ describe("forum recall", () => {
 
   it("shows each fix once per provider session, and keeps only the current session's marks", () => {
     const { recall, solved } = setup();
-    const lookup = withBoardRecall({ refresh: async () => {}, ready: () => undefined, take: () => [], accepted: () => [], release() {}, settled: async () => {} }, recall);
+    const lookup = withBoardRecall({ refresh: async () => {}, ready: () => undefined, take: () => [], accepted: () => [], release() {}, shortened() {}, settled: async () => {} }, recall);
     solved();
     expect(lookup.take("ada", "t1", undefined, TYPED)).toHaveLength(1);
     lookup.accepted("ada", "t1");
@@ -280,7 +280,7 @@ describe("forum recall", () => {
   });
 
   it("rides memory lookup's take after its rows, and adds nothing when off", () => {
-    const lookup: MemoryLookup = { refresh: async () => {}, ready: () => undefined, take: () => ["[memory]"], accepted: () => [], release() {}, settled: async () => {} };
+    const lookup: MemoryLookup = { refresh: async () => {}, ready: () => undefined, take: () => ["[memory]"], accepted: () => [], release() {}, shortened() {}, settled: async () => {} };
     const on = setup();
     on.solved();
     expect(withBoardRecall(lookup, on.recall).take("ada", "t1", undefined, TYPED)).toEqual(["[memory]", expect.stringContaining(TITLE)]);

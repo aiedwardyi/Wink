@@ -13,11 +13,12 @@ import { closeMessageDb, messageDatabase, workerReportFilter, workerTurnEndFilte
 import { loadProfileSyncSettings, PROFILE_SYNC_CHANGES_DIR, PROFILE_SYNC_FORMAT, PROFILE_SYNC_VERSION, saveProfileSyncSettings, writeSyncOperation } from "./profile-sync.ts";
 import { Store, type Message } from "./store.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { CONFLICT_NOTICE } from "../shared/sync-notice.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
 
 const root = join(import.meta.dirname, "..");
-const port = 28800 + Math.floor(Math.random() * 10_000);
+const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 const home = testHome();
 const userData = join(home, "user-data");

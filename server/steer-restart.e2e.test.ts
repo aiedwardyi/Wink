@@ -290,7 +290,7 @@ it.each([false, true])("continues the interrupted group turn once (member read t
   await vi.waitFor(async () => expect(await next.answers(id)).toBe(read ? 2 : 1), { timeout: 30_000 });
   await settled(next, id);
   const resumed = prompts().slice(before);
-  if (read) expect(resumed[0]).toContain("Reply only.");
+  if (read) expect(resumed[0]).toContain("got no visible answer.");
   expect(resumed.map(marks)).toEqual(read ? [["MARK104"], ["MARK104"]] : [["MARK104"]]);
   // its own answer under the line keeps the bot from answering it twice
   if (read) expect(resumed[1]).toMatch(/Add MARK104\n(?:Blue: \[[^\n]*\n)?Blue: hello from fake claude/);

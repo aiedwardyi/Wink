@@ -6,10 +6,11 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import type { Message } from "./store.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const FAKE_CLAUDE = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 let home: string;
 let child: ChildProcess | undefined;

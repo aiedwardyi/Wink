@@ -11,13 +11,14 @@ import { appendMessage, ASK_BATCH, closeMessageDb, messageDatabase, replaceThrea
 import { Store, type Message } from "./store.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { harnessFetch, spawnHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { testHome } from "./testing/test-home.ts";
 import { OPEN_CHAT_HEADER, WORKER_STATUS_HEADER } from "./chat-tail.ts";
 import { lateWorkerStatus, type LateWorkerStatus } from "./late-worker-status.ts";
 import { workerPermissions } from "./worker-permissions.ts";
 
 const root = join(import.meta.dirname, "..");
-const port = 28800 + Math.floor(Math.random() * 10_000);
+const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 const home = testHome();
 const spyLog = join(home, "main-sql.jsonl");

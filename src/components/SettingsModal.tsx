@@ -8,7 +8,8 @@ import {
 } from "@/lib/settings-chrome";
 import { SavedKeys } from "./ApiKeys";
 import { BackButton } from "./BackButton";
-import { updaterActions, useManualCheck, useUpdaterState } from "@/lib/updater";
+import { serverErrorText } from "@/lib/server-error-text";
+import { useManualCheck, useUpdatePress, useUpdaterState } from "@/lib/updater";
 import { EnginesSettings } from "./EnginesSettings";
 import { useDevices } from "./DeviceSwitcher";
 import { ProfileFields } from "./ProfileFields";
@@ -116,7 +117,7 @@ async function readTeamStats(): Promise<TeamView> {
 
 export function UpdatesRow() {
   const { t } = useI18n();
-  const s = useUpdaterState(true);
+  const { s, failed, run } = useUpdatePress(useUpdaterState(true));
   const { acknowledged, check } = useManualCheck(s?.status ?? "idle");
   const [devices] = useDevices(!window.ogb?.updater);
   const pcName = window.ogb?.updater ? undefined : devices.find((device) => device.current)?.name;
@@ -125,10 +126,10 @@ export function UpdatesRow() {
     void window.ogb?.getAppVersion?.().then(setAppVersion, () => {});
   }, []);
   if (!window.ogb?.updater && !s) return null;
-  const updater = updaterActions();
   const version = appVersion ?? s?.appVersion;
-  const label =
-    s?.status === "checking"
+  const label = failed !== undefined
+    ? serverErrorText(failed, "errors.connection")
+    : s?.status === "checking"
       ? t("settings.updates.checking")
       : s?.status === "available"
         ? t("settings.updates.available", { version: s.version ?? "" })
@@ -158,12 +159,12 @@ export function UpdatesRow() {
         </div>
         <button
           onClick={() => {
-            if (s?.status === "available") return void updater.download().catch(() => {});
+            if (s?.status === "available") return void run("download").catch(() => {});
             if (s?.status === "downloaded") {
               trackButton("update-install", s.version);
-              return void updater.install().catch(() => {});
+              return void run("install").catch(() => {});
             }
-            check();
+            check(() => run("check"));
           }}
           disabled={s?.status === "checking" || s?.status === "downloading" || s?.status === "installing"}
           className={cn(ROW_BUTTON, "text-ink")}

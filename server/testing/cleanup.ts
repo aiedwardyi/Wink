@@ -64,8 +64,7 @@ export interface WaitForExitOptions {
  *
  * From there: resolve on `close`, escalate to SIGKILL only after `graceMs`,
  * and keep waiting for `close` even then — a SIGKILL is not an exit either,
- * it just makes one imminent. The final backstop bounds the whole thing so a
- * wedged child can never hang the suite.
+ * it just makes one imminent.
  *
  * A loaded CI runner loses that race; a laptop wins it every time, which is
  * why it reads as a phantom.
@@ -86,7 +85,7 @@ export function waitForExit(
       if (timer) clearTimeout(timer);
       resolve();
     };
-    child.on("close", done);
+    child.once("close", done);
 
     if (signal) {
       try {
@@ -96,11 +95,7 @@ export function waitForExit(
       }
     }
 
-    timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      timer = setTimeout(done, 2_000);
-      timer.unref?.();
-    }, graceMs);
+    timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
     timer.unref?.();
   });
 }

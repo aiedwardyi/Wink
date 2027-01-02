@@ -14,13 +14,15 @@ export async function updateBridgeResponse(
   access: TerminalBridgeAccess | null,
   action: UpdateAction,
   fetchImpl: typeof fetch = fetch,
+  before = Infinity,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   if (!access) return { status: 200, body: { status: "unavailable" } };
   let res: Response;
   try {
     res = await fetchImpl(`${access.url}/v1/update/${action}`, {
       method: action === "state" ? "GET" : "POST",
-      headers: { authorization: `Bearer ${updateGrant(access.token)}` },
+      // A second less than the wait below, so the desktop never acts on a press answered as failed.
+      headers: { authorization: `Bearer ${updateGrant(access.token)}`, "x-press-before": String(Math.min(before, Date.now() + 4_000)) },
       signal: AbortSignal.timeout(action === "check" ? 60_000 : 5_000),
     });
   } catch {

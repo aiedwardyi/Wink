@@ -1,6 +1,8 @@
 /** Subpixel slack for "at the rest position" - not a magnet zone. Handles
  * high-DPI fractional scaling without creating a wide snap zone. */
 export const BOTTOM_FOLLOW_THRESHOLD = 16;
+/** A phone chat a finger scrolled this far off its end is being read, until it is back this close. */
+export const FINGER_LEAVES_BOTTOM = 4;
 
 const followScrollTops = new WeakMap<HTMLElement, number>();
 const keyScrollTops = new WeakMap<HTMLElement, number>();
@@ -164,13 +166,15 @@ export function shouldResumeBottomFollow({
   previousScrollTop,
   scrollTop,
   distanceFromBottom,
+  within = BOTTOM_FOLLOW_THRESHOLD,
 }: {
   following: boolean;
   previousScrollTop: number;
   scrollTop: number;
   distanceFromBottom: number;
+  within?: number;
 }): boolean {
-  return !following && scrollTop > previousScrollTop && distanceFromBottom < BOTTOM_FOLLOW_THRESHOLD;
+  return !following && scrollTop > previousScrollTop && distanceFromBottom < within;
 }
 
 type ScrollBox = Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">;

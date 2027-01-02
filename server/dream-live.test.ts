@@ -337,12 +337,12 @@ describe("dreaming's wiring", () => {
 
   it("refreshes recall whenever Sleep changes a bot's memory, so the next question finds a moved line", () => {
     const sleepCall = index.slice(index.indexOf("const memorySleep = createMemorySleep({"), index.indexOf("const projectNotesCheck = "));
-    expect(sleepCall).toMatch(/changed: \(botId\) => \{\s*broadcast\(\{ kind: "memory\.changed", botId \}\);\s*void memoryLookup\.refresh\(botId, true\);/);
+    expect(sleepCall).toMatch(/changed: \(botId, night = false\) => \{\s*broadcast\(\{ kind: "memory\.changed", botId \}\);\s*void memoryLookup\.refresh\(botId, !night\);/);
   });
 
-  it("shows what rests by the prompt's switch and writes only where the nights run", () => {
+  it("runs a night on the PC in use regardless of the bot's first PC", () => {
     const sleepCall = index.slice(index.indexOf("const memorySleep = createMemorySleep({"), index.indexOf("const projectNotesCheck = "));
-    expect(sleepCall).toContain(" enabled: (botId) => memoryJobEnabled(botId) && memoryJobsHere(botId),");
+    expect(sleepCall).toContain(" enabled: memoryJobEnabled,");
     expect(sleepCall).toContain(" notesOn: (botId) => memoryNotesEnabled(cfg, store.bot(botId)),");
   });
 

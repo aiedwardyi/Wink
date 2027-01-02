@@ -2,6 +2,27 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.372] - 2027-01-02
+
+### Fixed
+- One press of Restart in Settings restarts Wink on your other PC, even after your phone wakes up or reconnects.
+- A long chat opens faster and shows the open questions for the version you're reading.
+- On a phone, pulling back a little from the end of a chat keeps your place as new lines arrive.
+- Copy buttons work on pages in the side tab.
+- On a phone, a swipe right closes the side pane from any tab.
+- A bot keeps all its tools when it answers a message it missed.
+
+## [1.0.371] - 2027-01-02
+
+### Changed
+- A bot with many card answers starts a new chat lighter: they have 40 KB of room. A new one goes in and the oldest settled ones step back, standing rules last. The newest 20 always stay.
+- Nothing is deleted. The bot still sees the names of the newest ones that stepped back, finds an answer again when you speak of it, and one Undo on the Memory page brings them all back.
+- Each new answer is sorted right after you give it. After the update a bot with many answers sorts the old ones once in the background, which uses some of your plan.
+
+### Fixed
+- An answer you changed later no longer stands in front while the newer one is away.
+- A bot finds an older answer also when you ask about it in other words.
+
 ## [1.0.370] - 2027-01-02
 
 ### Added

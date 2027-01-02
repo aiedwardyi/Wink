@@ -44,6 +44,20 @@ describe("update bridge proxy", () => {
     expect(access.calls).toEqual(["GET /v1/update/state", "POST /v1/update/download"]);
   });
 
+  it("gives the desktop less time than the page waits, and never more than the press has left", async () => {
+    const given: number[] = [];
+    const bridgeFetch: typeof fetch = async (_, init) => {
+      given.push(Number(new Headers(init?.headers).get("x-press-before")) - Date.now());
+      return Response.json({ status: "downloaded" });
+    };
+    const access = { url: "http://127.0.0.1:1", token: TOKEN };
+    await updateBridgeResponse(access, "install", bridgeFetch);
+    await updateBridgeResponse(access, "install", bridgeFetch, Date.now() - 60_000);
+    expect(given[0]).toBeGreaterThan(0);
+    expect(given[0]).toBeLessThan(5_000);
+    expect(given[1]).toBeLessThan(0);
+  });
+
   it("does not pass a bridge denial through as state", async () => {
     const access = await startBridge();
     expect(await updateBridgeResponse({ ...access, token: "stale-secret" }, "check")).toEqual({

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { noteServerTime } from "../../shared/send-clock";
 import type { LiveEventSourceLike, LiveEventsPlatform } from "./live-events";
+import { onHoldReleased, reloadHeld } from "./reload-hold";
 import { updaterActions, watchRemoteUpdater, type UpdaterState } from "./updater";
 
 class FakeEventSource implements LiveEventSourceLike {
@@ -35,6 +37,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 afterEach(() => {
   vi.useRealTimers();
+  noteServerTime();
   vi.unstubAllGlobals();
 });
 
@@ -126,6 +129,143 @@ describe("remote updater fallback", () => {
     vi.stubGlobal("window", { ogb: undefined });
     await updaterActions().install();
     expect(fetchMock).toHaveBeenCalledWith("/api/update/install", expect.objectContaining({ method: "POST" }));
+  });
+
+  /** `/api/update/now` answers from question number `from` on, `/api/health` only when `awake`. */
+  function farPc(from: number, awake: boolean) {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { ogb: undefined });
+    const seen = { questions: 0, cut: 0, presses: [] as number[] };
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/update/install") {
+        seen.presses.push(JSON.parse(String(init.body)).before);
+        return Promise.resolve(Response.json({ status: "downloaded" }));
+      }
+      if (path === "/api/health" && awake) return Promise.resolve(Response.json({ ok: true }));
+      if (path === "/api/update/now" && (seen.questions += 1) >= from) return Promise.resolve(Response.json({ now: 5_000_000 }));
+      return new Promise((_, reject) => {
+        init.signal!.addEventListener("abort", () => { if (path === "/api/update/now") seen.cut += 1; reject(init.signal!.reason); });
+      });
+    });
+    return seen;
+  }
+
+  it("drops a dead connection once that PC answers over another one, and sends the press once by that PC's clock", async () => {
+    const seen = farPc(3, true);
+    const press = updaterActions().install();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(seen.presses).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await press;
+    expect(seen.cut).toBe(2);
+    expect(seen.presses).toEqual([5_000_000 + 23_000]);
+  });
+
+  it("sends the press after waking and waiting 3 seconds for a PC that answers nowhere, and keeps its connection", async () => {
+    const seen = farPc(Infinity, false);
+    const pc = Date.now() - 60_000;
+    noteServerTime(pc);
+    vi.setSystemTime(Date.now() + 600_000);
+    const end = pc + 600_000 + 25_000;
+    const press = updaterActions().install();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(seen.presses).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await press;
+    expect(seen).toMatchObject({ questions: 1, cut: 0, presses: [end] });
+  });
+
+  it("asks for that PC's clock again when the first connection is refused", async () => {
+    vi.stubGlobal("window", { ogb: undefined });
+    let questions = 0;
+    const presses: number[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path !== "/api/update/now") return presses.push(JSON.parse(String(init!.body)).before), Response.json({ status: "downloaded" });
+      if ((questions += 1) === 1) throw new TypeError("Failed to fetch");
+      return Response.json({ now: 5_000_000 });
+    });
+    await updaterActions().install();
+    expect(questions).toBe(2);
+    expect(presses[0]! - 5_025_000).toBeLessThanOrEqual(0);
+    expect(presses[0]!).toBeGreaterThan(5_015_000);
+  });
+
+  it("waits before retrying a refused clock connection and leaves no sixth question open", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { ogb: undefined });
+    const started = Date.now();
+    const presses: number[] = [];
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+      const elapsed = Date.now() - started;
+      if (path === "/api/update/now") {
+        if (init?.signal) signals.push(init.signal);
+        if (elapsed < 50) return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve(Response.json({ now: 5_000_000 }));
+      }
+      if (elapsed < 50) return Promise.reject(new TypeError("Failed to fetch"));
+      presses.push(JSON.parse(String(init!.body)).before);
+      return Promise.resolve(Response.json({ status: "installing" }));
+    });
+    const brief = updaterActions().install();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await brief;
+    expect(signals).toHaveLength(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(presses).toEqual([5_000_000 + 24_000]);
+
+    const refused: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+      if (path === "/api/update/now") {
+        if (init?.signal) refused.push(init.signal);
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }
+      return Promise.resolve(Response.json({ status: "installing" }));
+    });
+    const allRefused = updaterActions().install();
+    await vi.advanceTimersByTimeAsync(8_000);
+    await allRefused;
+    expect(refused).toHaveLength(5);
+    expect(refused.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("sends the press at once to an older Wink that does not tell its clock", async () => {
+    vi.stubGlobal("window", { ogb: undefined });
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (path: string) => {
+      asked.push(path);
+      return path === "/api/update/now" ? Response.json({ error: "not found" }, { status: 404 }) : Response.json({ status: "downloaded" });
+    });
+    await updaterActions().install();
+    expect(asked).toEqual(["/api/update/now", "/api/update/install"]);
+  });
+
+  it("holds the update reload from the press until the action settles", async () => {
+    vi.stubGlobal("window", { ogb: undefined });
+    let resolveClock!: (res: Response) => void;
+    let resolveAck!: (res: Response) => void;
+    const clock = new Promise<Response>((resolve) => { resolveClock = resolve; });
+    const ack = new Promise<Response>((resolve) => { resolveAck = resolve; });
+    const events: string[] = [];
+    const stop = onHoldReleased(() => events.push("released"));
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path === "/api/update/now") return clock;
+      events.push("post");
+      return ack;
+    });
+    try {
+      const press = updaterActions().install();
+      expect(reloadHeld()).toBe(true);
+      resolveClock(Response.json({ now: 5_000_000 }));
+      await vi.waitFor(() => expect(events).toEqual(["post"]));
+      expect(reloadHeld()).toBe(true);
+      resolveAck(Response.json({ status: "installing" }));
+      await press;
+      expect(reloadHeld()).toBe(false);
+      expect(events).toEqual(["post", "released"]);
+    } finally {
+      stop();
+    }
   });
 
   it("keeps the preload bridge on desktop", () => {

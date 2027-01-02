@@ -143,12 +143,14 @@ export function queuePeer(bus: CommsBus, from: BotRecord, item: DelegationItem, 
       if (state !== "ready") updateReceipt(id, { state: "ready" });
       return;
     }
-    const prompt = peerMessagePrompt(from, body, { replyTo: current.ownTools ? undefined : `reply:${from.id}:${id}` });
+    const beside = direct ? turn.recall?.(body) : undefined;
+    const prompt = [...(beside?.notes ?? []), peerMessagePrompt(from, body, { replyTo: current.ownTools ? undefined : `reply:${from.id}:${id}` })].join("\n\n");
     const scope = turnRegistry.offer(turn.turnId);
     const consumed = (read: boolean, afterReply?: boolean, unproven?: boolean) => {
       if (taken !== undefined) return;
       taken = read && !afterReply;
       confirmed = taken && !unproven;
+      if (confirmed) beside?.accepted();
       scope(taken);
       // All untaken jobs enter the normal queue in arrival order when the receiver settles.
       if (!taken && active() && findDelegationReceipt(id)?.state === "steered") updateReceipt(id, { state: "ready" });

@@ -1992,7 +1992,17 @@ export class Store {
     return this.threads.has(threadId) ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
   }
 
-  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T) {
+  /** With `walk`, which of its cards the chat shows is found off this thread; the answer stays that of the chat as it was asked. */
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T): T[] | undefined;
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T, walk: (ids: string[]) => Promise<ReadonlySet<string>>): T[] | undefined | Promise<T[] | undefined>;
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T, walk?: (ids: string[]) => Promise<ReadonlySet<string>>) {
+    const steps = this.requestSteps(threadId, page, project);
+    const asked = steps.next();
+    if (asked.done) return asked.value;
+    return walk ? walk(asked.value).then((path) => steps.next(path).value) : steps.next(this.onActivePath(threadId, asked.value)).value;
+  }
+
+  private *requestSteps<T>(threadId: string, page: readonly Message[], project: (row: Message) => T): Generator<string[], T[] | undefined, ReadonlySet<string>> {
     const shown = new Set(page.map(row => row.id));
     const waiting = (row: Message) => isOpenRequest(row) && row.card?.tool && !shown.has(row.id);
     const loaded = this.threads.peek(threadId);
@@ -2013,13 +2023,14 @@ export class Store {
     } else {
       options = mdb.quizRows(threadId).filter(row => row.card?.requestId);
       if (!options.some(waiting)) return;
+      const alarm = options.some(row => row.card?.routineRequest && waiting(row));
+      const typed = alarm && (group ? this.findLast(threadId, passesAlarm) : this.findLastOnPath(threadId, passesAlarm, { typed: true }));
+      const last = typed ? mdb.rowCursor(threadId, typed.id) : undefined;
       if (!group) {
-        const path = this.onActivePath(threadId, options.map(row => row.id));
+        // only an alarm is checked against the closed ones
+        const path = yield options.filter(row => waiting(row) || (alarm && row.card?.routineRequest)).map(row => row.id);
         options = options.filter(row => path.has(row.id));
       }
-      const typed = options.some(row => row.card?.routineRequest && waiting(row)) &&
-        (group ? this.findLast(threadId, passesAlarm) : this.findLastOnPath(threadId, passesAlarm, { typed: true }));
-      const last = typed ? mdb.rowCursor(threadId, typed.id) : undefined;
       if (last !== undefined) first = options.findLastIndex(row => mdb.rowCursor(threadId, row.id)! < last) + 1;
     }
     if (!options.some(waiting)) return;

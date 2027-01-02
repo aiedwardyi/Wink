@@ -5,6 +5,7 @@ import { createTerminalBridge } from "../../electron/terminal-bridge.mjs";
 import { createTerminalHost } from "../../electron/terminal-host.mjs";
 import { readMailboxSecret } from "../../electron/terminal-mailbox.mjs";
 import { resolveWorkerLaunch } from "../../electron/terminal-worker.mjs";
+import { waitForExit } from "./cleanup.ts";
 import { harnessToken } from "./harness-auth.ts";
 
 const helper = `
@@ -60,7 +61,7 @@ export async function chatTerminal(home, url) {
       if ((await exited)[0] !== 0) throw Error("Helper failed");
     },
     async close() {
-      for (const { child } of panes.values()) if (child.exitCode === null) child.kill();
+      await Promise.all([...panes.values()].map(({ child }) => waitForExit(child, { signal: "SIGTERM" })));
       await host.dispose();
       await bridge.close();
     },

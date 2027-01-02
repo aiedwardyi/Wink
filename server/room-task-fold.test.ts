@@ -16,11 +16,12 @@ import { z } from "zod";
 
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE_CLI = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-const PORT = 31800 + Math.floor(Math.random() * 6_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 
 let child: ChildProcess;

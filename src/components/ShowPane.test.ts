@@ -10,7 +10,7 @@ import { applyLocale, translate } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem, showMap, showMedia, showTimeline, showWorkers, tabKey, togglePane, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { linkedFileGrant, PC_HOLDER } from "../../server/linked-files";
@@ -760,7 +760,7 @@ const dragPage = async (from: number, to: number, target: Element = page()) => {
   await touch("touchend", [], target);
 };
 
-it("moves the file and its neighbour together, settles on the phone spring and ticks once", async () => {
+it("moves the file and the next one together on a left swipe, settles on the phone spring and ticks once", async () => {
   phoneMotion();
   const vibrate = vi.fn();
   Object.defineProperty(navigator, "vibrate", { configurable: true, value: vibrate });
@@ -768,19 +768,20 @@ it("moves the file and its neighbour together, settles on the phone spring and t
   const first = item("a.txt", "text"), second = item("b.txt", "text");
   showItem(first);
   showItem(second);
+  showItem(first);
   await act(async () => root.render(createElement(PhoneFiles)));
   const current = page();
   const animate = vi.spyOn(current, "animate");
-  await touch("touchstart", [[60, 300]], current);
-  await touch("touchmove", [[220, 302]], current);
-  expect(current.style.transform).toContain("160px");
-  expect(document.querySelector<HTMLElement>(".show-frame[data-kept]")!.style.transform).toContain(`${160 - window.innerWidth}px`);
+  await touch("touchstart", [[220, 300]], current);
+  await touch("touchmove", [[60, 302]], current);
+  expect(current.style.transform).toContain("-160px");
+  expect(document.querySelector<HTMLElement>(".show-frame[data-kept]")!.style.transform).toContain(`${window.innerWidth - 160}px`);
   expect(document.querySelector<HTMLElement>(".show-pane")!.style.transform).toBe("");
-  expect(onTab("t1")).toBe(tabKey(second));
+  expect(onTab("t1")).toBe(tabKey(first));
   await touch("touchend", [], current);
   expect(animate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING }));
   await land();
-  expect(onTab("t1")).toBe(tabKey(first));
+  expect(onTab("t1")).toBe(tabKey(second));
   expect(vibrate).toHaveBeenCalledExactlyOnceWith(10);
   expect(page().style.transform).toBe("");
 });
@@ -789,8 +790,9 @@ it.skipIf(!PLAYWRIGHT)("skips painting the covered chat only while the phone pag
   phoneMotion();
   showItem(item("one.txt", "text"));
   showItem(item("two.txt", "text"));
+  showItem(item("one.txt", "text"));
   await act(async () => root.render(createElement(PhoneFiles)));
-  await dragPage(40, 240);
+  await dragPage(240, 40);
   const moving = page().parentElement!.outerHTML;
   await land();
   const tab = await paint(`<div data-phone-chat-page="t1"></div>${moving}`, { viewport: { width: 390, height: 844 } });
@@ -804,7 +806,7 @@ it.skipIf(!PLAYWRIGHT)("skips painting the covered chat only while the phone pag
   expect(await opacity()).toBe("1");
 });
 
-it("only prepares adjacent files in the phone row, skipping unavailable tools", async () => {
+it("only prepares the next file in the phone row, skipping unavailable tools", async () => {
   phoneMotion(true);
   const files = ["one", "two", "three", "four"].map(name => item(name + ".txt", "text"));
   for (const file of files.slice(0, 2)) showItem(file);
@@ -813,18 +815,19 @@ it("only prepares adjacent files in the phone row, skipping unavailable tools", 
   showItem(files[1]);
   await act(async () => root.render(createElement(PhoneFiles)));
   const loaded = () => files.filter(file => vi.mocked(fetch).mock.calls.some(([url]) => url === src(file.path)));
-  expect(loaded()).toEqual(files.slice(0, 3));
+  expect(loaded()).toEqual(files.slice(1, 3));
   const next = document.querySelector('[title="three.txt"].show-frame-name')!.closest(".show-frame");
   await dragPage(300, 60);
   expect(page()).toBe(next);
   expect(onTab("t1")).toBe(tabKey(files[2]));
-  expect(loaded()).toEqual(files);
+  expect(loaded()).toEqual(files.slice(1));
   expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === src(files[2].path))).toHaveLength(1);
 });
 
 it("leaves the file open when a neighbouring Workers page hears the menu close", async () => {
   phoneMotion();
   const file = item("notes.txt", "text");
+  showItem(file);
   togglePaneTool("workers", "t1", undefined);
   showItem(file);
   await showWithCrew(crew(), { item: file, source, hidden: false });
@@ -838,17 +841,18 @@ it("springs back on touchcancel and drops both transforms if another tab opens m
   const first = item("one.txt", "text"), second = item("two.txt", "text");
   showItem(first);
   showItem(second);
+  showItem(first);
   await act(async () => root.render(createElement(PhoneFiles)));
   const current = page();
   for (const cancel of [true, false]) {
-    await touch("touchstart", [[50, 300]], current);
-    await touch("touchmove", [[260, 300]], current);
+    await touch("touchstart", [[260, 300]], current);
+    await touch("touchmove", [[50, 300]], current);
     expect(document.querySelectorAll("[data-swiping]")).toHaveLength(2);
     if (cancel) {
       await touch("touchcancel", [], current);
       await land();
-    } else await act(async () => showItem(first));
-    expect(onTab("t1")).toBe(tabKey(cancel ? second : first));
+    } else await act(async () => showItem(second));
+    expect(onTab("t1")).toBe(tabKey(cancel ? first : second));
     expect(document.querySelector("[data-swiping]")).toBeNull();
     for (const frame of document.querySelectorAll<HTMLElement>(".show-frame")) expect(frame.style.transform).toBe("");
   }
@@ -870,15 +874,12 @@ it.each([false, true])("pulls back on a left swipe past the last tab, reduced mo
   expect(current.style.transform).toBe("");
 });
 
-it.each([false, true])("moves the whole pane on a right swipe on the first tab and closes it where the finger let go, reduced motion %s", async (reduced) => {
+it.each([false, true])("closes the whole pane from the second tab and reopens on it, reduced motion %s", async (reduced) => {
   phoneMotion(reduced);
   const first = item("one.txt", "text"), second = item("two.txt", "text");
-  showItem(second);
   showItem(first);
+  showItem(second);
   await act(async () => root.render(createElement(PhoneFiles)));
-  await dragPage(60, 300);
-  await land();
-  expect(onTab("t1")).toBe(tabKey(second));
   const pane = document.querySelector<HTMLElement>(".show-pane")!;
   await touch("touchstart", [[60, 300]], page());
   await touch("touchmove", [[75, 300]], page());
@@ -890,6 +891,19 @@ it.each([false, true])("moves the whole pane on a right swipe on the first tab a
   await land();
   expect(onTab("t1")).toBeNull();
   expect([pane.style.transform, pane.style.animation]).toEqual(["translateX(100%)", "none"]);
+  await act(async () => togglePane("t1"));
+  expect(onTab("t1")).toBe(tabKey(second));
+});
+
+it("closes from Bot details on a right swipe", async () => {
+  phoneMotion(true);
+  const toggle = vi.fn();
+  const file = item("notes.txt", "text");
+  showItem(file);
+  await render({ details: { open: true, toggle, content: createElement("div", { className: "details-body" }) }, item: file, source: { threadId: "t1", messages: [] }, hidden: false });
+  await dragPage(60, 300, document.querySelector(".details-body")!);
+  expect(toggle).toHaveBeenCalledExactlyOnceWith(false);
+  expect(onTab("t1")).toBeNull();
 });
 
 it("closes from the list of tools on a right swipe, and stands in place when it opens again before it is gone", async () => {
@@ -906,7 +920,7 @@ it("closes from the list of tools on a right swipe, and stands in place when it 
   expect([pane.style.transform, pane.style.animation]).toEqual(["", ""]);
 });
 
-it("follows the phone row from the last file through Activity and Members and back", async () => {
+it("swipes left through Activity and Members and closes from Members", async () => {
   phoneMotion(true);
   const file = item("plan.txt", "text");
   showItem(file);
@@ -918,16 +932,14 @@ it("follows the phone row from the last file through Activity and Members and ba
     await dragPage(300, 60);
     expect(picked()).toBe(name);
   }
-  for (const name of ["Activity", "plan.txt"]) {
-    await dragPage(60, 300);
-    expect(picked()).toBe(name);
-  }
-  expect(onTab("t1")).toBe(tabKey(file));
+  expect(onTab("t1")).toBe("workers");
   await dragPage(60, 300);
   expect(onTab("t1")).toBeNull();
+  await act(async () => togglePane("t1", undefined, "activity"));
+  expect(picked()).toBe("Members");
 });
 
-it.each([false, true])("changes tabs from a picture on the phone, Media %s", async (media) => {
+it.each([false, true])("swipes left to advance and right to close from a picture on the phone, Media %s", async (media) => {
   phoneMotion(true);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(390);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -944,8 +956,18 @@ it.each([false, true])("changes tabs from a picture on the phone, Media %s", asy
     const image = page().querySelector("img")!;
     expect(image).not.toBeNull();
     await dragPage(left ? 300 : 60, left ? 60 : 300, image);
-    expect(onTab("t1")).toBe(tabKey(left ? last : first));
+    expect(onTab("t1")).toBe(left ? tabKey(last) : null);
   }
+});
+
+it("closes the phone pane when a right swipe starts on a picture outside Media or a file", async () => {
+  phoneMotion(true);
+  await act(async () => showWorkers("t1"));
+  await render({ workers: true, source: { threadId: "t1", messages: [] }, hidden: false });
+  const shot = document.createElement("img");
+  page().append(shot);
+  await dragPage(60, 300, shot);
+  expect(onTab("t1")).toBeNull();
 });
 
 it("leaves scrolling, two fingers, the tab row, video, sliders and text selection alone", async () => {
@@ -964,6 +986,15 @@ it("leaves scrolling, two fingers, the tab row, video, sliders and text selectio
   for (const target of [slider, wide, video, document.querySelector(".show-pane-tabs")!]) {
     await dragPage(60, 300, target);
     expect(onTab("t1")).toBe(tabKey(current));
+  }
+  const viewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: { scale: 2 } });
+  try {
+    await dragPage(60, 300, page());
+    expect(onTab("t1")).toBe(tabKey(current));
+  } finally {
+    if (viewport) Object.defineProperty(window, "visualViewport", viewport);
+    else delete (window as { visualViewport?: unknown }).visualViewport;
   }
   const paths: [number, number][][] = [[[66, 311]], [[160, 300], [230, 300]]];
   for (const points of paths) {
@@ -2198,12 +2229,12 @@ it("keeps just one folder pane behind Media after opening Timeline on a phone", 
   expect(folder?.hasAttribute("data-kept")).toBe(true);
 });
 
-it("starts loading a saved Timeline tab only when it is next to the open phone tab", async () => {
+it("starts loading a saved Timeline tab only when it follows the open phone tab", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   const response = vi.fn(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
   picks(response);
   const file = item("last.txt", "text");
-  await act(async () => { showTimeline("t1"); showMedia("t1"); showItem(file); });
+  await act(async () => { showItem(file); showMedia("t1"); showTimeline("t1"); showItem(file); });
   const props = { source: { threadId: "t1", messages: [] }, botId: "b-saved-timeline", hidden: false };
   await render({ ...props, item: file });
   expect(response).not.toHaveBeenCalled();
@@ -2222,7 +2253,7 @@ it("loads Timeline again on first activation after a failed phone preload", asyn
     .mockReturnValueOnce(new Response(null, { status: 503 }))
     .mockImplementation(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
   picks(response);
-  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  await act(async () => { showMedia("t1"); showTimeline("t1"); showMedia("t1"); });
   const props = { source, botId: "b-failed-preload", hidden: false };
   await render({ ...props, media: true });
   expect(response).toHaveBeenCalledTimes(1);
@@ -2236,7 +2267,7 @@ it("keeps the pending phone Timeline preload when first activated", async () => 
   let reply!: (response: Response) => void;
   const load = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; }));
   vi.mocked(fetch).mockImplementation((url) => String(url).includes("/memory/topics/decisions.md") ? load() : Promise.resolve(new Response(null, { status: 404 })));
-  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  await act(async () => { showMedia("t1"); showTimeline("t1"); showMedia("t1"); });
   const props = { source, botId: "b-pending-preload", hidden: false };
   await render({ ...props, media: true });
   expect(load).toHaveBeenCalledTimes(1);
@@ -2254,7 +2285,7 @@ it.each([200, 503])("reads Timeline once in the foreground after a late preload 
   const load = vi.fn<() => Response | Promise<Response>>(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries }), { status }))
     .mockImplementationOnce(() => new Promise<Response>((resolve) => { reply = resolve; }));
   picks(load);
-  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  await act(async () => { showMedia("t1"); showTimeline("t1"); showMedia("t1"); });
   const props = { source, botId: `b-late-preload-${status}`, hidden: false };
   await render({ ...props, media: true });
   expect(load).toHaveBeenCalledTimes(1);

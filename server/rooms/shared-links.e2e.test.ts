@@ -176,8 +176,8 @@ function pc(name: string, bot: string) {
       return readdirSync(dir).flatMap((answer) => readdirSync(join(dir, answer)).map((file) => readFileSync(join(dir, answer, file), "utf8"))).sort();
     },
     async stop() {
+      await this.quit();
       await this.terminal.close();
-      await stopHarness(child);
       removeTestData(home);
     },
   };
