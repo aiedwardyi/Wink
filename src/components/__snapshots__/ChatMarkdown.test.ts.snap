@@ -1,0 +1,107 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`ChatMarkdown date lines > draws "\`2025. 3. 14.\` a" as before 1`] = `"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><p><code class="rounded bg-inset px-1 py-px text-[13px]">2025. 3. 14.</code> a</p></div>"`;
+
+exports[`ChatMarkdown date lines > draws "| a |\\n|---|\\n| 2025. 3. 14. |" as before 1`] = `"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><div class="overflow-x-auto"><table class="w-full border-collapse text-[13.5px]"><thead><tr><th class="border-b border-hairline/40 px-2 py-1.5 text-left font-semibold">a</th></tr></thead><tbody><tr><td class="border-b border-hairline/20 px-2 py-1.5 align-top">2025. 3. 14.</td></tr></tbody></table></div></div>"`;
+
+exports[`ChatMarkdown date lines > draws "- 1. a" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ul class="list-disc space-y-1 pl-5">
+<li>
+<ol class="list-decimal space-y-1 pl-5">
+<li>a</li>
+</ol>
+</li>
+</ul></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "- 1. a\\n  2. b" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ul class="list-disc space-y-1 pl-5">
+<li>
+<ol class="list-decimal space-y-1 pl-5">
+<li>a</li>
+<li>b</li>
+</ol>
+</li>
+</ul></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "- a\\n- b\\n  - c" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ul class="list-disc space-y-1 pl-5">
+<li>a</li>
+<li>b
+<ul class="list-disc space-y-1 pl-5">
+<li>c</li>
+</ul>
+</li>
+</ul></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "1. [ ] a\\n2. [x] b" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol class="list-decimal space-y-1 pl-5">
+<li class="task-list-item"><input type="checkbox" disabled=""> a</li>
+<li class="task-list-item"><input type="checkbox" disabled="" checked=""> b</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "1. 1. a\\n   2. b\\n2. c" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol class="list-decimal space-y-1 pl-5">
+<li>
+<ol class="list-decimal space-y-1 pl-5">
+<li>a</li>
+<li>b</li>
+</ol>
+</li>
+<li>c</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "1. a\\n\\n   more\\n\\n2. b" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol class="list-decimal space-y-1 pl-5">
+<li>
+<p>a</p>
+<p>more</p>
+</li>
+<li>
+<p>b</p>
+</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "1. a\\n1. b\\n1. c" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol class="list-decimal space-y-1 pl-5">
+<li>a</li>
+<li>b</li>
+<li>c</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "1. a\\n2. b" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol class="list-decimal space-y-1 pl-5">
+<li>a</li>
+<li>b</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "1.\\n   12. a" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol class="list-decimal space-y-1 pl-5">
+<li>
+<ol start="12" class="list-decimal space-y-1 pl-5">
+<li>a</li>
+</ol>
+</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "11. a\\n12. b" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><ol start="11" class="list-decimal space-y-1 pl-5">
+<li>a</li>
+<li>b</li>
+</ol></div>"
+`;
+
+exports[`ChatMarkdown date lines > draws "2025.3.14. a" as before 1`] = `"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><p>2025.3.14. a</p></div>"`;
+
+exports[`ChatMarkdown date lines > draws "Words\\n2025. 3. 14. a" as before 1`] = `
+"<div class="chat-md min-w-0 [&amp;>*+*]:mt-2"><p>Words
+2025. 3. 14. a</p></div>"
+`;

@@ -1,0 +1,16 @@
+# pnpm 11 reads allowBuilds, pnpm 10 reads onlyBuiltDependencies — keep both
+# so either version runs the postinstalls this project actually needs.
+# A packages list is required for `pnpm list` (electron-builder's collector).
+packages:
+  - "."
+allowBuilds:
+  electron: true # postinstall downloads the Electron dist
+  esbuild: true # postinstall validates the platform binary
+  node-pty: true
+  electron-winstaller: false # unused — Windows builds ship NSIS
+onlyBuiltDependencies:
+  - electron
+  - esbuild
+  - node-pty
+patchedDependencies:
+  node-pty@1.1.0: patches/node-pty@1.1.0.patch

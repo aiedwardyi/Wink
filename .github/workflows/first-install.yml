@@ -1,0 +1,83 @@
+# Really installs each AI on a clean Windows PC and a clean Mac, through the
+# hidden run the first setup uses. Windows does it as a made-up user without
+# administrator rights, with the runner's own Git out of the way. Each install is
+# also closed in the middle first, beside folders named Git that are somebody else's.
+# Starts on a push to a branch named audit/<anything>, or by hand:
+# gh workflow run first-install.yml --ref <branch>
+name: First install
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["audit/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows, user without administrator rights
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: Install every AI and Git
+        shell: powershell
+        run: |
+          $password = ConvertTo-SecureString "$([guid]::NewGuid())aA1!" -AsPlainText -Force
+          New-LocalUser firstuser -Password $password | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member firstuser
+          icacls $env:GITHUB_WORKSPACE /grant 'firstuser:(OI)(CI)RX' /T /Q | Out-Null
+          $out = New-Item -ItemType Directory C:\first-install
+          icacls $out /grant 'firstuser:(OI)(CI)M' /Q | Out-Null
+          Rename-Item 'C:\Program Files\Git' Git-away
+          $node = Split-Path (Get-Command node).Source
+          # A process started for another user can keep this one's folders in its environment.
+          @"
+          `$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile'); `$env:HOME = `$env:USERPROFILE
+          `$env:HOMEDRIVE = `$env:USERPROFILE.Substring(0, 2); `$env:HOMEPATH = `$env:USERPROFILE.Substring(2)
+          `$env:APPDATA = [Environment]::GetFolderPath('ApplicationData'); `$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+          `$env:TEMP = "`$env:LOCALAPPDATA\Temp"; `$env:TMP = `$env:TEMP; New-Item -ItemType Directory -Force `$env:TEMP | Out-Null
+          `$env:USERNAME = 'firstuser'; `$env:WINK_THROWAWAY_MACHINE = '1'
+          `$env:PATH = "`$env:SystemRoot\System32;`$env:SystemRoot;`$env:SystemRoot\System32\WindowsPowerShell\v1.0;$node"
+          `$me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          "`$(`$me.Identity.Name), administrator: `$(`$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" | Out-File $out\log.txt -Encoding utf8
+          & node --experimental-strip-types scripts/first-install-check.ts 2>&1 | Out-File $out\log.txt -Append -Encoding utf8
+          `$code = `$LASTEXITCODE
+          "PATH of this user: `$([Environment]::GetEnvironmentVariable('Path', 'User'))" | Out-File $out\log.txt -Append -Encoding utf8
+          `$code | Out-File $out\code.txt -Encoding ascii
+          "@ | Set-Content $out\run.ps1 -Encoding utf8
+          $who = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\firstuser", $password)
+          $run = Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File $out\run.ps1" -Credential $who -WorkingDirectory $env:GITHUB_WORKSPACE -PassThru
+          $run.WaitForExit()
+          Get-Content $out\log.txt -Encoding utf8
+          if (!(Test-Path $out\code.txt) -or (Get-Content $out\code.txt).Trim() -ne '0') { exit 1 }
+      - name: Put the runner's Git back
+        if: always()
+        shell: powershell
+        run: if (Test-Path 'C:\Program Files\Git-away') { Rename-Item 'C:\Program Files\Git-away' Git }
+
+  mac:
+    name: Mac
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: Install every AI
+        env:
+          WINK_THROWAWAY_MACHINE: "1"
+        run: node --experimental-strip-types scripts/first-install-check.ts

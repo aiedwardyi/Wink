@@ -1,0 +1,249 @@
+{
+  "benchmark": "rams-index",
+  "version": "0.6.4",
+  "index": "design",
+  "label": "Rams Index 0.6.4 (points, 0-100), CC BY 4.0",
+  "updated": "2026-12-12",
+  "rows": [
+    {
+      "model": "claude-fable-5",
+      "effort": "default",
+      "value": 52.2,
+      "interval": {
+        "low": 46.3,
+        "high": 57.9
+      },
+      "cost_per_task": 0.532,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-fable-5-1",
+      "effort": "default",
+      "value": 88.1,
+      "interval": {
+        "low": 86,
+        "high": 91
+      },
+      "cost_per_task": 0.866,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-fable-5-2",
+      "effort": "default",
+      "value": 89,
+      "interval": {
+        "low": 85.3,
+        "high": 91.1
+      },
+      "cost_per_task": 1.737,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "effort": "default",
+      "value": 62.5,
+      "interval": {
+        "low": 56.4,
+        "high": 70.8
+      },
+      "cost_per_task": 0.006,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-carbon",
+      "effort": "default",
+      "value": 35.3,
+      "interval": {
+        "low": 28.7,
+        "high": 42.6
+      },
+      "cost_per_task": 0.158,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-neon",
+      "effort": "default",
+      "value": 61.9,
+      "interval": {
+        "low": 53.5,
+        "high": 69.7
+      },
+      "cost_per_task": 0.298,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-argon",
+      "effort": "default",
+      "value": 16,
+      "interval": {
+        "low": 13.3,
+        "high": 19
+      },
+      "cost_per_task": 0.149,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-hydrogen",
+      "effort": "default",
+      "value": 65.7,
+      "interval": {
+        "low": 58.8,
+        "high": 73.8
+      },
+      "cost_per_task": 0.11,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "effort": "default",
+      "value": 9.3,
+      "interval": {
+        "low": 6.9,
+        "high": 11.7
+      },
+      "cost_per_task": 0.056,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "effort": "default",
+      "value": 79.3,
+      "interval": {
+        "low": 71.7,
+        "high": 84.3
+      },
+      "cost_per_task": 0.432,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "effort": "default",
+      "value": 63.4,
+      "interval": {
+        "low": 57.5,
+        "high": 70.7
+      },
+      "cost_per_task": 0.061,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6-astra",
+      "effort": "default",
+      "value": 91,
+      "interval": {
+        "low": 88,
+        "high": 93.3
+      },
+      "cost_per_task": 0.428,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6-luna",
+      "effort": "default",
+      "value": 67.7,
+      "interval": {
+        "low": 61.7,
+        "high": 72.8
+      },
+      "cost_per_task": 0.005,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "default",
+      "value": 87.7,
+      "interval": {
+        "low": 83.1,
+        "high": 89.8
+      },
+      "cost_per_task": 0.15,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-4.7",
+      "effort": "default",
+      "value": 86.7,
+      "interval": {
+        "low": 83.7,
+        "high": 89.1
+      },
+      "cost_per_task": 0.132,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "default",
+      "value": 81.9,
+      "interval": {
+        "low": 75.7,
+        "high": 84.9
+      },
+      "cost_per_task": 0.039,
+      "cost_benchmark": "rams-index",
+      "cost_source": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "source_url": "https://www.rams.ai/index/data/models-v0.6.4.json",
+      "retrieved_at": "2026-12-25T04:45:44.660Z",
+      "kind": "independent"
+    }
+  ]
+}

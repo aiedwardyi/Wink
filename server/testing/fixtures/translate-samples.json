@@ -1,0 +1,52 @@
+{
+  "about": "Real answers from gemini-3.5-flash-lite to the translate prompt, for made-up messages. Each answer carries the nonce of its own ask.",
+  "tagged": [
+    {
+      "kind": "untranslated",
+      "nonce": "3fa91c0d77be42a1",
+      "people": [
+        "Morgan"
+      ],
+      "source": "<name_3fa91c0d77be42a1_0>Morgan</name_3fa91c0d77be42a1_0>님, 빠졌던 사진 12장을 모두 찾았습니다. (바다 5장, 산 4장, 도시 3장)\n\n폴더: 여행기록\\추가자료\\여름\\바다_누락사진_20260812\n\n파일명 앞의 날짜와 번호는 어제 드린 목록의 찍은 날짜, 사진 번호와 같습니다. 클라우드에는 모두 올라갔고, <name_3fa91c0d77be42a1_1>Morgan</name_3fa91c0d77be42a1_1>님 PC에는 동기화되는 대로 보입니다. 큰 사진은 조금 더 걸릴 수 있습니다.\n\n이 12장은 Summer - BeachWalk 앨범 기준입니다. 다른 앨범에서 빠진 사진은 아직 받지 않았습니다.",
+      "answer": "<name_3fa91c0d77be42a1_0>Morgan</name_3fa91c0d77be42a1_0>님, 빠졌던 사진 12장을 모두 찾았습니다. (바다 5장, 산 4장, 도시 3장)\n\n폴더: 여행기록\\추가자료\\여름\\바다_누락사진_20260812\n\n파일명 앞의 날짜와 번호는 어제 드린 목록의 찍은 날짜, 사진 번호와 같습니다. 클라우드에는 모두 올라갔고, <name_3fa91c0d77be42a1_1>Morgan</name_3fa91c0d77be42a1_1>님 PC에는 동기화되는 대로 보입니다. 큰 사진은 조금 더 걸릴 수 있습니다.\n\n이 12장은 Summer - BeachWalk 앨범 기준입니다. 다른 앨범에서 빠진 사진은 아직 받지 않았습니다."
+    },
+    {
+      "kind": "repeat-left-out",
+      "nonce": "0b6e93fd48a2c715",
+      "people": [
+        "Morgan"
+      ],
+      "source": "<name_0b6e93fd48a2c715_0>Morgan</name_0b6e93fd48a2c715_0>님, 빠졌던 사진 12장을 모두 찾았습니다. (바다 5장, 산 4장, 도시 3장)\n\n폴더: 여행기록\\추가자료\\여름\\바다_누락사진_20260812\n\n파일명 앞의 날짜와 번호는 어제 드린 목록의 찍은 날짜, 사진 번호와 같습니다. 클라우드에는 모두 올라갔고, <name_0b6e93fd48a2c715_1>Morgan</name_0b6e93fd48a2c715_1>님 PC에는 동기화되는 대로 보입니다. 큰 사진은 조금 더 걸릴 수 있습니다.\n\n이 12장은 Summer - BeachWalk 앨범 기준입니다. 다른 앨범에서 빠진 사진은 아직 받지 않았습니다.",
+      "answer": "<name_0b6e93fd48a2c715_0>Morgan</name_0b6e93fd48a2c715_0>, I found all 12 missing photos. (5 of the sea, 4 of the mountains, 3 of the city)\n\nFolder: 여행기록\\추가자료\\여름\\바다_누락사진_20260812\n\nThe date and number in front of the filenames are the same as the date taken and photo numbers from the list I gave you yesterday. They have all been uploaded to the cloud and will appear on your PC once synced. Large photos may take a little longer.\n\nThese 12 are based on the Summer - BeachWalk album. I haven't received the missing photos from other albums yet."
+    },
+    {
+      "kind": "complete",
+      "nonce": "91be0c3df25a7764",
+      "people": [
+        "Morgan"
+      ],
+      "source": "<name_91be0c3df25a7764_0>Morgan</name_91be0c3df25a7764_0>님, 빠졌던 사진 12장을 모두 찾았습니다. (바다 5장, 산 4장, 도시 3장)\n\n폴더: 여행기록\\추가자료\\여름\\바다_누락사진_20260812\n\n파일명 앞의 날짜와 번호는 어제 드린 목록의 찍은 날짜, 사진 번호와 같습니다. 클라우드에는 모두 올라갔고, <name_91be0c3df25a7764_1>Morgan</name_91be0c3df25a7764_1>님 PC에는 동기화되는 대로 보입니다. 큰 사진은 조금 더 걸릴 수 있습니다.\n\n이 12장은 Summer - BeachWalk 앨범 기준입니다. 다른 앨범에서 빠진 사진은 아직 받지 않았습니다.",
+      "answer": "<name_91be0c3df25a7764_0>Morgan</name_91be0c3df25a7764_0>, I found all 12 missing photos. (5 from the sea, 4 from the mountains, 3 from the city)\n\nFolder: 여행기록\\추가자료\\여름\\바다_누락사진_20260812\n\nThe date and number in front of the file names are the same as the date taken and photo number from the list I gave you yesterday. They have all been uploaded to the cloud and will appear on your PC, <name_91be0c3df25a7764_1>Morgan</name_91be0c3df25a7764_1>, as soon as they sync. Large photos may take a little longer.\n\nThese 12 photos are based on the Summer - BeachWalk album. I haven't received the missing photos from other albums yet."
+    },
+    {
+      "kind": "three-people",
+      "nonce": "5e02c7719bd4af36",
+      "people": [
+        "지은",
+        "서준",
+        "하늘"
+      ],
+      "source": "<name_5e02c7719bd4af36_0>지은</name_5e02c7719bd4af36_0>이가 <name_5e02c7719bd4af36_1>서준</name_5e02c7719bd4af36_1>한테 파일을 보냈다고 했는데 <name_5e02c7719bd4af36_2>하늘</name_5e02c7719bd4af36_2>이는 아직 못 받았대요. @<name_5e02c7719bd4af36_3>서준</name_5e02c7719bd4af36_3> 다시 보내 줄 수 있어요?",
+      "answer": "<name_5e02c7719bd4af36_0>지은</name_5e02c7719bd4af36_0> said she sent the file to <name_5e02c7719bd4af36_1>서준</name_5e02c7719bd4af36_1>, but <name_5e02c7719bd4af36_2>하늘</name_5e02c7719bd4af36_2> says she hasn't received it yet. @<name_5e02c7719bd4af36_3>서준</name_5e02c7719bd4af36_3> can you send it again?"
+    }
+  ],
+  "respelled": {
+    "people": [
+      "지은",
+      "서준",
+      "하늘"
+    ],
+    "source": "지은이가 서준한테 파일을 보냈다고 했는데 하늘이는 아직 못 받았대요. @서준 다시 보내 줄 수 있어요?",
+    "answer": "Jieun said she sent the file to Seojun, but Haneul hasn't received it yet. @서준 Can you send it again?"
+  }
+}

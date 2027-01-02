@@ -1,0 +1,602 @@
+// Call mode — the bot on the line.
+//
+// The loop is deliberately HALF-DUPLEX: the microphone is live only when
+// the bot is not speaking. The dictation helper is Apple's SFSpeechRecognizer
+// running on raw AVAudioEngine input with no acoustic echo cancellation, so
+// a mic left open through playback transcribes the bot's own voice back into
+// the conversation and the two of them talk forever. Interrupting is a tap
+// or Escape instead, which is honest and cannot feed back. (Full-duplex
+// barge-in needs AEC on the capture path — a follow-up, not a footnote.)
+//
+// Turn-taking uses a small silence endpointer in the native helper. Apple's
+// buffer-backed recognizer does not finalize on silence by itself: the helper
+// has to end the audio stream, which then produces the final transcript.
+//
+// The other half of making a call bearable is narration. An agent turn is
+// 5-60 seconds of tool calls; silence that long reads as a dropped call. So
+// every activity chip the harness narrates (`tool.spoken`) is read aloud as
+// it happens, which is why waiting feels like listening to someone work
+// rather than listening to nothing.
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Loader2, Phone, PhoneOff, X } from "lucide-react";
+import { isVoiceLine } from "../../shared/live-call";
+
+import { useStore, visibleMessages, type Bot } from "@/state/store";
+import { currentCall, deferCallCleanup, endCall, startCall, useOnCall } from "@/lib/call";
+import { speaker } from "@/lib/tts";
+import { useSpeech } from "@/lib/tts/useSpeech";
+import { usePushToTalk } from "@/lib/push-to-talk";
+import { isHeldInCall, isShownMessage } from "@/lib/shown-message";
+import { MausAvatar } from "./Avatar";
+import { visibleRequests } from "@/lib/open-question";
+import { isRoutineApproval, pendingApprovals, spokenApprovalPrompt } from "./PendingApproval";
+import { CARD_BUTTON } from "@/lib/button-style";
+import { cn } from "@/lib/cn";
+import { dictationRefused } from "@/lib/desktop";
+import { t as translate, useI18n } from "@/lib/i18n";
+import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { usePresence } from "@/lib/use-presence";
+import { useBackLayer } from "@/lib/use-back-layer";
+import { consentOf } from "@/lib/live-call/consent";
+import { sendInput } from "@/lib/usage-stats";
+import { useChatPreview } from "@/lib/chat-preview";
+
+type Phase = "listening" | "sending" | "working" | "speaking";
+const CALL_ENDPOINT_MS = 850;
+
+export function CallButton({ bot, helpAbove = false }: { bot: Bot; helpAbove?: boolean }) {
+  return (
+    <CallTargetButton
+      targetId={bot.id}
+      targetName={bot.name}
+      voices={[bot.voice]}
+      setupBotId={bot.id}
+      requireExplicitVoices={false}
+      helpAbove={helpAbove}
+    />
+  );
+}
+
+export function CallTargetButton({
+  targetId,
+  targetName,
+  voices,
+  setupBotId,
+  requireExplicitVoices,
+  onStart,
+  helpAbove = false,
+}: {
+  targetId: string;
+  targetName: string;
+  voices: Array<string | undefined>;
+  /** Agent profile to open when voice setup is missing (rooms choose a member). */
+  setupBotId?: string;
+  /** Rooms cannot rely on one workspace fallback for multiple speakers. */
+  requireExplicitVoices: boolean;
+  onStart?: () => void;
+  helpAbove?: boolean;
+}) {
+  const { state, dispatch } = useStore(["config"]);
+  const { t } = useI18n();
+  const { capabilities, ready: capabilitiesReady } = useDesktopCapabilities();
+  const active = useOnCall() === targetId;
+  const supported = capabilities.dictation.available && Boolean(window.ogb?.speechStart);
+  const configured = Boolean(state.config?.tts?.configured);
+  const everyTargetHasVoice = voices.length > 0 && voices.every((voice) => Boolean(voice));
+  const voiceReady =
+    configured && (requireExplicitVoices ? everyTargetHasVoice : Boolean(state.config?.tts?.ready || everyTargetHasVoice));
+  const unavailable = !active && (!capabilitiesReady || !supported || !voiceReady);
+  const voiceSetupRequired = capabilitiesReady && supported && !voiceReady;
+  const [helpOpen, setHelpOpen] = useState(false);
+  useBackLayer(unavailable && helpOpen, () => setHelpOpen(false));
+  const help = usePresence(unavailable && helpOpen);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const helpId = useId();
+  const label = active
+    ? t("chat.hangUpBot", { name: targetName })
+    : !capabilitiesReady
+      ? t("macCall.checking")
+      : !supported
+        ? t("macCall.needsMac")
+        : !configured
+          ? t("macCall.needsVoice")
+          : !voiceReady
+            ? t("macCall.pickVoice")
+            : t("chat.callBot", { name: targetName });
+
+  const reason = !capabilitiesReady
+    ? t("macCall.checkingHelp")
+    : !capabilities.dictation.available
+      ? t("macCall.needsMacHelp")
+      : !window.ogb?.speechStart
+        ? t("macCall.noSpeechHelp")
+        : !configured
+          ? t("macCall.needsVoiceHelp")
+          : !voiceReady
+            ? voices.length > 1
+              ? t("macCall.groupVoicesHelp")
+              : t("macCall.pickVoiceHelp")
+            : "";
+
+  useEffect(() => {
+    if (!helpOpen) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) setHelpOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setHelpOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [helpOpen]);
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        ref={buttonRef}
+        onClick={() => {
+          if (active) return endCall(targetId);
+          if (unavailable) {
+            setHelpOpen((open) => !open);
+            return;
+          }
+          onStart?.();
+          startCall(targetId);
+        }}
+        aria-expanded={unavailable ? helpOpen : undefined}
+        aria-controls={unavailable ? helpId : undefined}
+        aria-label={label}
+        title={label}
+        className={cn(
+          "relative flex size-9 items-center justify-center rounded-full transition-colors",
+          active
+            ? "bg-danger text-white hover:brightness-110"
+            : unavailable
+              ? "text-ink-secondary/50 hover:bg-raised hover:text-ink-secondary"
+              : "text-ink-secondary hover:bg-raised hover:text-ink",
+        )}
+      >
+        {active ? <PhoneOff size={17} /> : <Phone size={17} />}
+      </button>
+
+      {help.mounted && (
+        <div
+          id={helpId}
+          data-closing={help.closing || undefined}
+          inert={help.closing}
+          role="group"
+          aria-label={t("macCall.unavailable")}
+          className={cn("animate-pop-in absolute right-0 z-30 w-[280px] rounded-xl border border-hairline/50 bg-card p-3 text-left shadow-2xl", helpAbove ? "bottom-full mb-1.5" : "mt-1.5")}
+        >
+          <div className="text-[13px] font-medium text-ink">{t("macCall.unavailable")}</div>
+          <div className="mt-1 text-[12px] leading-[1.45] text-ink-secondary">{reason}</div>
+          {voiceSetupRequired && (
+            <button
+              type="button"
+              onClick={() => {
+                setHelpOpen(false);
+                if (setupBotId && setupBotId !== targetId) dispatch({ type: "select", id: setupBotId });
+                dispatch({ type: "toggleSettings", open: true });
+              }}
+              className={cn(CARD_BUTTON, "mt-2.5 bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-ink hover:brightness-110")}
+            >
+              {t("macCall.openSettings")}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CallOverlay({ bot }: { bot: Bot }) {
+  const preview = useChatPreview();
+  const active = useOnCall() === bot.id;
+  if (preview || !active) return null;
+  return <Call bot={bot} />;
+}
+
+function Call({ bot }: { bot: Bot }) {
+  const { state, dispatch } = useStore(["routines"]);
+  const { t } = useI18n();
+  const speech = useSpeech();
+  const initialPhase: Phase = bot.busy ? "working" : "listening";
+  const [phase, setPhase] = useState<Phase>(initialPhase);
+  const [heard, setHeard] = useState("");
+  const [note, setNote] = useState<string | null>(null);
+  const pushToTalk = usePushToTalk(bot.id, phase === "listening", () => {
+    setNote(translate("macCall.pushFailed"));
+  });
+
+  const messages = visibleMessages(bot);
+  const chat = { ...bot, routines: state.routines };
+  const approval = pendingApprovals(messages, chat)[0];
+  const question = visibleRequests(chat, messages).find(message => !message.card?.tool);
+
+  // Everything already on screen when the call starts has been read or
+  // ignored — a call must not open by reciting the backlog.
+  const spokenIds = useRef<Set<string>>(new Set());
+  const started = useRef(false);
+  if (!started.current) {
+    started.current = true;
+    for (const m of messages) spokenIds.current.add(m.id);
+  }
+
+  // the approval we last asked about aloud, so a card that stays open
+  // while the user thinks is not re-read every render
+  const askedApproval = useRef<{ requestId: string; routine: boolean; submitted: boolean } | null>(null);
+  const askedQuestion = useRef<{ requestId: string; messageId: string } | null>(null);
+  const phaseRef = useRef<Phase>(initialPhase);
+  const alive = useRef(true);
+  const sayGeneration = useRef(0);
+
+  /** Change the rendered phase and the synchronous phase used by native
+   * callbacks together. React state alone is too late: the helper can exit
+   * in the same tick as a final transcript or an intentional mute. */
+  const move = useCallback((next: Phase) => {
+    phaseRef.current = next;
+    if (alive.current) setPhase(next);
+  }, []);
+
+  const hush = useCallback(() => {
+    void window.ogb?.speechStop();
+  }, []);
+
+  const listen = useCallback(() => {
+    if (!alive.current || currentCall() !== bot.id) return;
+    move("listening");
+    setHeard("");
+    setNote(null);
+    void window.ogb?.speechStart({ endpointMs: CALL_ENDPOINT_MS }).catch(() => {
+      if (alive.current && currentCall() === bot.id) {
+        setNote(translate("macCall.micFailed"));
+      }
+    });
+  }, [bot.id, move]);
+
+  /** Speak, with the microphone closed for the duration (see the header
+   * comment — an open mic during playback is a feedback loop). */
+  const say = useCallback(
+    async (text: string) => {
+      if (!alive.current || currentCall() !== bot.id) return false;
+      const mine = ++sayGeneration.current;
+      // Move first. stopSpeech() finishes asynchronously, and its close must
+      // never observe an old "listening" phase and reopen the mic.
+      move("speaking");
+      hush();
+      await speaker.speak(text, { botId: bot.id, voiceId: bot.voice });
+      return alive.current && currentCall() === bot.id && sayGeneration.current === mine;
+    },
+    [bot.id, bot.voice, hush, move],
+  );
+
+  const sayThenListen = useCallback(
+    async (text: string) => {
+      const stillMine = await say(text);
+      if (stillMine && phaseRef.current === "speaking") listen();
+    },
+    [listen, say],
+  );
+
+  // Navigating away from this bot hangs up. Without ownership checking, the
+  // overlay disappeared but `currentCall()` remained set and auto-speak was
+  // permanently disabled for a call nobody could see.
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      sayGeneration.current += 1;
+      // StrictMode immediately remounts effects once in development. A
+      // microtask distinguishes that probe from real navigation: the probe
+      // has set alive=true again before this runs; a genuine unmount has not.
+      deferCallCleanup(bot.id, () => alive.current);
+    };
+  }, [bot.id]);
+
+  // ── the microphone ───────────────────────────────────────────────────
+  useEffect(() => {
+    const bridge = window.ogb;
+    if (!bridge) return;
+    const offTranscript = bridge.onSpeechTranscript((line) => {
+      if (!alive.current || currentCall() !== bot.id || phaseRef.current !== "listening") return;
+      if (line.error) {
+        setNote(translate("macCall.dictationStopped"));
+        return;
+      }
+      if (typeof line.text !== "string") return;
+      setHeard(line.text);
+      if (line.partial !== false) return;
+      // final result — Apple's recognizer decided the turn ended
+      const said = line.text.trim();
+      if (!said) return listen();
+
+      const open = askedApproval.current;
+      if (open) {
+        if (open.submitted) {
+          move("working");
+          hush();
+          return;
+        }
+        const consent = consentOf(said);
+        if (consent) {
+          const allow = consent === "yes";
+          // Keep this request claimed until the server's durable card patch
+          // arrives. Clearing it here lets a render in that network gap read
+          // and submit the same approval again.
+          open.submitted = true;
+          move("working");
+          hush();
+          setHeard("");
+          dispatch({
+            type: "decideRequest",
+            threadId: bot.threadId,
+            requestId: open.requestId,
+            behavior: allow ? "allow" : "deny",
+            message: allow ? undefined : "Denied by the user, on a call.",
+            onError: (error: string) => {
+              const pending = askedApproval.current;
+              if (
+                !alive.current ||
+                currentCall() !== bot.id ||
+                pending?.requestId !== open.requestId ||
+                !pending.submitted
+              ) return;
+              pending.submitted = false;
+              const detail = error.trim().slice(0, 240);
+              const decision = open.routine ? "alarm decision" : "approval";
+              void sayThenListen(
+                `I couldn't save that ${decision}${detail ? `: ${detail}` : "."} Please try again.`,
+              );
+            },
+          });
+          return;
+        }
+        // not a decision — leave the card up and say so rather than
+        // guessing consent from an ambiguous sentence
+        void sayThenListen("Sorry — is that a yes or a no?");
+        return;
+      }
+
+      const openQuestion = askedQuestion.current;
+      if (openQuestion) {
+        askedQuestion.current = null;
+        dispatch({ type: "answerCard", botId: bot.id, messageId: openQuestion.messageId, answer: said, statsInput: "call" });
+        move("working");
+        return;
+      }
+
+      move("sending");
+      sendInput("call");
+      dispatch({ type: "send", botId: bot.id, text: said, threadId: bot.threadId });
+    });
+    const offEnd = bridge.onSpeechEnd(({ code, reason }) => {
+      if (!alive.current || currentCall() !== bot.id) return;
+      if (code === 2) {
+        setNote(translate("macCall.dictationMac"));
+        return;
+      }
+      if (code === 1) {
+        setNote(
+          reason === "helper-build-failed"
+            ? translate("macCall.helperFailed")
+            : dictationRefused(reason)
+              ? translate("macCall.dictationAccess")
+              : translate("errors.request"),
+        );
+        return;
+      }
+      // the helper exits after every final result; if we are still meant
+      // to be listening, that means the user's turn ended — start the next
+      if (phaseRef.current === "listening") listen();
+    });
+    if (bot.busy && !approval && !question) move("working");
+    else listen();
+    return () => {
+      offTranscript();
+      offEnd();
+      void window.ogb?.speechStop();
+    };
+    // busy/approval are intentionally initial snapshots. Their live changes
+    // are handled below without tearing down native event listeners.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bot.id, bot.threadId, dispatch, hush, listen, move, sayThenListen]);
+
+  // ── narrate the work, speak the answer, read the approvals ───────────
+  useEffect(() => {
+    // The request may be resolved from the normal approval UI or by another
+    // client while this call is open. Do not keep treating future speech as
+    // an answer to a card that no longer exists.
+    let resumeAfterRoutine = false;
+    if (askedApproval.current && approval?.requestId !== askedApproval.current.requestId) {
+      resumeAfterRoutine = askedApproval.current.routine && askedApproval.current.submitted;
+      askedApproval.current = null;
+    }
+    if (askedQuestion.current && question?.card?.requestId !== askedQuestion.current.requestId) {
+      askedQuestion.current = null;
+    }
+    if (!approval && !question && bot.busy && phaseRef.current === "listening") {
+      move("working");
+      hush();
+    }
+    if (resumeAfterRoutine && !approval && !question && !bot.busy) {
+      listen();
+      return;
+    }
+    // Nothing may reopen capture or narrate new work while the server is
+    // durably settling this exact decision.
+    if (askedApproval.current?.submitted) return;
+    if (approval && askedApproval.current?.requestId !== approval.requestId && phase !== "speaking") {
+      askedApproval.current = {
+        requestId: approval.requestId,
+        routine: isRoutineApproval(approval),
+        submitted: false,
+      };
+      spokenIds.current.add(approval.message.id);
+      void sayThenListen(spokenApprovalPrompt(approval, bot.name));
+      return;
+    }
+    if (
+      question?.card?.requestId &&
+      askedQuestion.current?.requestId !== question.card.requestId &&
+      phase !== "speaking"
+    ) {
+      askedQuestion.current = { requestId: question.card.requestId, messageId: question.id };
+      spokenIds.current.add(question.id);
+      const detail = question.card.subtitle.trim();
+      const choices = question.card.options?.length
+        ? ` The options are ${question.card.options.join(", ")}.`
+        : "";
+      void sayThenListen(`${bot.name} asks: ${detail}${/[.!?]$/.test(detail) ? "" : "."}${choices}`);
+      return;
+    }
+    const fresh = messages.filter((m) => !spokenIds.current.has(m.id) && isShownMessage(m) && !isHeldInCall(messages, m, Boolean(bot.busy)));
+    if (!fresh.length) return;
+    // only the newest of each kind matters: a burst of tool chips should
+    // not queue thirty seconds of narration behind the actual answer
+    const reply = [...fresh].reverse().find((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && m.text?.trim());
+    const chip = [...fresh].reverse().find((m) => m.kind === "activity" && m.tool?.spoken);
+    for (const m of fresh) spokenIds.current.add(m.id);
+
+    if (reply?.text) {
+      void sayThenListen(reply.text);
+    } else if (chip?.tool?.spoken && phase === "working") {
+      void say(chip.tool.spoken).then((stillMine) => {
+        if (stillMine && phaseRef.current === "speaking") move("working");
+      });
+    }
+  }, [messages, approval, question, phase, bot.busy, bot.name, hush, listen, move, say, sayThenListen]);
+
+  // busy is the harness's word for "a turn is running"
+  useEffect(() => {
+    if (bot.busy) {
+      // An open approval deliberately keeps the mic live for yes/no. Every
+      // other busy phase is half-duplex and must close capture.
+      if (phaseRef.current !== "speaking" && !askedApproval.current && !askedQuestion.current) {
+        move("working");
+        hush();
+      }
+    } else if (
+      phaseRef.current === "working" &&
+      !askedApproval.current &&
+      !askedQuestion.current &&
+      !speaker.isSpeaking()
+    ) {
+      // A failed/cancelled turn may have no reply to trigger the normal
+      // speak-then-listen path. Recover the call instead of staying stuck.
+      listen();
+    }
+  }, [bot.busy, hush, listen, move]);
+
+  // Escape hangs up; space interrupts whatever is being said
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        e.preventDefault();
+        endCall(bot.id);
+      } else if (e.code === "Space" && speaker.isSpeaking()) {
+        if (e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [tabindex]:not([tabindex="-1"])')) return;
+        e.preventDefault();
+        sayGeneration.current += 1;
+        speaker.stop();
+        listen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bot.id, listen]);
+
+  const mascotState =
+    phase === "listening" ? "listening" : phase === "speaking" ? "sending" : phase === "sending" ? "thinking" : "working";
+  const status =
+    phase === "listening"
+      ? pushToTalk
+        ? t("macCall.pushToTalk")
+        : t("macCall.listening")
+      : phase === "sending"
+        ? t("macCall.oneMoment")
+        : phase === "speaking"
+          ? bot.name
+          : t("activity.working");
+
+  return (
+    <div data-call-cover="" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-6 bg-app/95 backdrop-blur-sm">
+      <button
+        onClick={() => endCall(bot.id)}
+        aria-label={t("macCall.hangUp")}
+        className="absolute right-5 top-5 rounded-md p-2 text-ink-secondary hover:bg-control hover:text-ink focus-visible:bg-control focus-visible:text-ink"
+      >
+        <X size={18} />
+      </button>
+
+      <MausAvatar color={bot.color} state={mascotState} size={220} animated trackPointer />
+
+      <div className="flex flex-col items-center gap-1.5 text-center">
+        <div className="text-[20px] font-medium text-ink">{bot.name}</div>
+        <div className="flex items-center gap-2 text-[13.5px] text-ink-secondary">
+          {(phase === "working" || phase === "sending") && <Loader2 size={13} className="animate-spin" />}
+          {status}
+        </div>
+      </div>
+
+      {/* one line, whichever is current: what you're saying, or what it is */}
+      <div className="min-h-[3.5rem] max-w-[560px] px-6 text-center text-[15px] leading-relaxed text-ink">
+        {phase === "listening" ? (
+          heard || (
+            <span className="text-ink-secondary">
+              {pushToTalk ? t("macCall.releaseToSend") : t("macCall.saySomething")}
+            </span>
+          )
+        ) : (
+          speech.caption
+        )}
+      </div>
+
+      {note && (
+        <div className="flex max-w-[460px] flex-col items-center gap-2 text-center text-[12.5px] text-warning">
+          <span>{note}</span>
+          <button
+            onClick={listen}
+            className={cn(CARD_BUTTON, "border border-warning/40 px-3 py-1.5 text-[12px] hover:bg-warning/10")}
+          >
+            {t("macCall.retryMic")}
+          </button>
+        </div>
+      )}
+      {speech.error && <div className="max-w-[420px] text-center text-[12.5px] text-danger">{speech.error}</div>}
+
+      <div className="flex items-center gap-3">
+        {speaker.isSpeaking() && (
+          <button
+            onClick={() => {
+              sayGeneration.current += 1;
+              speaker.stop();
+              listen();
+            }}
+            className={cn(CARD_BUTTON, "border border-hairline/50 px-4 py-2 text-[13.5px] text-ink hover:bg-raised")}
+          >
+            {t("macCall.interrupt")}
+          </button>
+        )}
+        <button
+          onClick={() => endCall(bot.id)}
+          className={cn(CARD_BUTTON, "flex items-center gap-2 bg-danger px-5 py-2.5 text-[14px] font-medium text-white hover:brightness-110")}
+        >
+          <PhoneOff size={16} /> {t("macCall.hangUp")}
+        </button>
+      </div>
+
+      <div className="text-[11.5px] text-ink-secondary/70">
+        {t("macCall.keys")}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,88 @@
+.show-people-scroll {
+  --member-line: color-mix(in srgb, var(--color-ink) 9%, var(--color-app));
+  --member-dim: light-dark(color-mix(in oklab, var(--color-ink-secondary) 92%, var(--color-app)), oklch(from color-mix(in oklab, var(--color-ink-secondary) 82%, var(--color-app)) max(l, .61) c h));
+  scroll-padding-top: 53px;
+  container-type: inline-size;
+  background: var(--color-app);
+}
+.show-people-scroll > .verify-watch-bar {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  height: auto;
+  min-height: 53px;
+  padding: 10px 13px;
+  border-bottom-color: var(--member-line);
+  background: inherit;
+}
+.show-people-scroll .show-workers-title { flex: 1; gap: 0; margin-left: 2px; }
+.show-people-scroll .show-workers-title > * { color: var(--member-dim); line-height: 16px; font-variant-numeric: normal; }
+.show-people-scroll .show-workers-title > h2 { color: inherit; font-size: 13px; font-weight: 500; letter-spacing: normal; }
+.show-people-scroll .show-workers-crest { width: 28px; height: 28px; border-radius: 7px; }
+.member-action { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: min(6px, var(--radius-xl)); font-size: 13px; font-weight: 500; white-space: nowrap; }
+/* The pickers and invite code can grow taller than the pane. They scroll with the list. */
+.show-people-scroll > .verify-watch-bar:has([aria-expanded="true"], [data-team-room-code], [role="status"], [role="alert"]) { position: relative; }
+.show-people-scroll > .verify-watch-bar > :not(.member-action, .show-workers-title, .show-workers-crest, [data-worker-crest], .contents),
+.show-people-scroll > .verify-watch-bar > .contents > :not(.member-action) { order: 1; flex-basis: 100%; min-width: 0; margin-inline: 0; }
+.show-people-scroll > .verify-watch-bar > :is(p, button:not(.member-action)) { padding-inline: 0; text-align: start; }
+
+.show-people-scroll > ul { padding-bottom: 4px; font-size: 13px; line-height: 20px; }
+.show-people-scroll > ul > li { padding-block: 5px; }
+.show-people-scroll > ul > li + li { border-top: 1px solid var(--member-line); }
+.member-row { position: relative; display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 0 13px; }
+.member-row[data-member="bot"] { padding-left: 64px; }
+.member-row > [data-member-toggle], .member-gap { flex-shrink: 0; width: 11px; }
+.member-row > [data-member-toggle]::before { content: ""; position: absolute; inset: 0; }
+/* The press dip would make the button the frame of its own cover and pull it off the row. */
+.member-row > [data-member-toggle]:active { scale: none; }
+.member-row:has(input) > [data-member-toggle] { visibility: hidden; }
+.member-row label[for] { position: relative; z-index: 1; cursor: pointer; }
+.member-row > [data-member-more] { z-index: 1; }
+.member-caption { display: flex; flex: 1 1 96px; min-width: 0; align-items: center; gap: 9px; }
+.member-name { flex: 9999 1 48px; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* What finds no room wraps out of sight: the model's words first, its mark once the name is down to 48px. */
+.member-bot, .member-bot > [data-bot-model-line] { display: flex; flex: 1 1 48px; flex-wrap: wrap; gap: 0 9px; max-width: max-content; height: 20px; overflow: hidden; }
+.member-bot > [data-bot-model-line] { flex: 1 0 14px; gap: 0 5px; color: var(--member-dim); }
+.member-bot > [data-bot-model-line] svg { margin-block: 3px; }
+.member-bot > [data-bot-model-line] .overflow-visible { scale: .8235; translate: .5px; }
+.member-avatar { position: relative; flex-shrink: 0; overflow: hidden; }
+.member-avatar > img:not(.object-cover) { scale: 1.1034; }
+.member-avatar::after, .member-row .member-face > :first-child::after { content: ""; position: absolute; inset: 0; border-radius: 4.5px; box-shadow: inset 0 0 0 1px light-dark(#0000001c, #ffffff1f); }
+.member-row .member-face > :first-child::after { border-radius: 50%; }
+/* A light theme's own green is made for letters and looks black on a dot. */
+.member-face > [data-online] { background: light-dark(oklch(from var(--color-app) calc(l - .36) .16 145), var(--color-success)); }
+.member-end { display: flex; flex-shrink: 0; align-items: center; margin-left: auto; }
+.member-end:has([data-worker-state="unreachable"]) { flex-shrink: 9999; min-width: 0; }
+.member-last { visibility: var(--under-dots, inherit); }
+/* In a narrow pane words at a row's end need the room of the tag. */
+@container (max-width: 400px) {
+  .member-end > .truncate + [data-bot-shared] { display: none; }
+  .member-end > .truncate:has(+ [data-bot-shared]) { visibility: var(--under-dots, inherit); }
+}
+.member-end .animate-spin { mask: conic-gradient(from 22deg, rgb(0 0 0 / .47), #000); }
+@media (prefers-reduced-motion: reduce) { .member-end .animate-spin { animation: none !important; } }
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  [data-member-worker] > * { min-height: 36px; line-height: 1.35; }
+  .member-row > [data-member-more] { position: absolute; right: 5px; }
+  .member-row:hover:has([data-member-more]), .member-row:has([data-member-more]:is(:focus-visible, [aria-expanded="true"])) { --under-dots: hidden; }
+}
+@media (max-width: 767px), (hover: none), (pointer: coarse) {
+  .show-people-scroll { scroll-padding-top: 65px; }
+  .show-people-scroll > .verify-watch-bar { min-height: 65px; padding-block: 14px; }
+  .member-action { height: 36px; padding: 0 12px; }
+  .member-row, [data-member-worker] > * { min-height: 44px; }
+  .member-row > [data-member-more] { width: 38px; height: 44px; margin: 0 -13px 0 -9px; opacity: 1; }
+  .member-row:not(:has([data-member-more])) { padding-right: 38px; }
+}
+
+[data-member-worker] > :focus-visible { outline-offset: -2px; }
+/* Reserve the helper's name and model space while its PC is visible. */
+[data-member-worker] [data-name-fit]::before, [data-member-worker] [data-model-fit]::after { overflow: hidden; white-space: nowrap; visibility: hidden; }
+[data-member-worker] [data-name-fit]::before { content: attr(data-name-fit); display: block; }
+[data-member-worker] [data-model-fit]::after { content: attr(data-model-fit); font-size: 12px; font-weight: 400; }
+[data-member-worker] [data-job-pc] { opacity: var(--pc-shown, 0); transition: opacity var(--motion-fast) var(--ease-standard); pointer-events: none; }
+[data-member-worker] > :focus-visible { --pc-shown: 1; }
+@media (hover: hover) and (pointer: fine) { [data-member-worker]:hover { --pc-shown: 1; } }
+@media not all and (hover: hover) and (pointer: fine) { [data-member-worker] > div:focus { --pc-shown: 1; } }

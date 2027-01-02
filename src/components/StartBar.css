@@ -1,0 +1,26 @@
+.start-bar { --key1: light-dark(#fff, color-mix(in srgb, var(--color-ink) 13%, var(--color-panel))); --key2: light-dark(color-mix(in srgb, #fff 62%, var(--color-panel)), color-mix(in srgb, var(--color-ink) 8%, var(--color-panel))); --lip: light-dark(#fff, #ffffff14); display: flex; align-items: center; gap: 12px; height: 40px; margin: 0 20px 8px; padding: 0 14px 0 4px; border-radius: 14px; background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-hairline), 0 10px 24px -16px #000a; font-size: 14px; animation: start-bar var(--motion-large) var(--ease-standard); }
+@keyframes start-bar { from { opacity: 0; transform: translateY(6px); } }
+/* Under the six it keeps its room, or the chat below would move. */
+.start-bar[data-under] { visibility: hidden; }
+/* The question in the message box says it, with the way back beside it. */
+.start-bar:has(~ [data-composer-root] [data-box-question]) { display: none; }
+.start-bar button { position: relative; flex: none; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 10px; border-radius: 10px; font-weight: 600; white-space: nowrap; color: var(--color-ink); background: linear-gradient(var(--key1), var(--key2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-ink) 12%, #0000), inset 0 1px 0 var(--lip), 0 1px 2px #0000001f; cursor: pointer; transition: transform var(--motion-fast), filter var(--motion-fast); }
+.start-bar button::before { content: ""; position: absolute; inset: -6px -4px; }
+.start-bar button:active { transform: translateY(1px); filter: brightness(.94); }
+.start-bar button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.start-bar button svg { opacity: .72; }
+.start-bar span { min-width: 0; display: flex; align-items: center; gap: 9px; color: var(--color-ink-secondary); }
+.start-bar b { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: start-bar var(--motion-large) var(--ease-standard); }
+.start-bar i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-accent); animation: start-beat 1.1s ease-in-out infinite; }
+@keyframes start-beat { 50% { opacity: .3; transform: scale(.7); } }
+.start-bar [data-mine] { color: var(--color-ink); }
+.start-bar [data-mine] i { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 26%, #0000); }
+@media (max-width: 767px) {
+  .start-bar { gap: 9px; padding-right: 9px; }
+  .start-bar button { gap: 6px; padding: 0 10px 0 9px; }
+  .start-bar span { gap: 7px; }
+  .start-bar:lang(ko) { font-size: 13px; letter-spacing: -.01em; }
+}
+.show-pane > .start-bar { flex: none; margin: 8px 12px max(8px, env(safe-area-inset-bottom)); }
+@media (max-width: 380px) { .start-bar:lang(ko) button svg { display: none; } }
+@media (prefers-reduced-motion: reduce) { .start-bar, .start-bar b, .start-bar i { animation: none; } }

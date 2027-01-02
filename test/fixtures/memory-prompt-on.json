@@ -1,0 +1,54 @@
+{
+  "source": "ca84bafbe",
+  "cases": [
+    {
+      "kind": "missing",
+      "hashes": [
+        "bc2b68c705e9d510e042236ccad16e7dbf13ddcbc1437305a6ed5f3b200fc1d6",
+        "5131e268d2ebc64015f4b78cc7614435b0f5e5751c640b219be1583f0e824673"
+      ]
+    },
+    {
+      "kind": "seed",
+      "hashes": [
+        "bc2b68c705e9d510e042236ccad16e7dbf13ddcbc1437305a6ed5f3b200fc1d6",
+        "5131e268d2ebc64015f4b78cc7614435b0f5e5751c640b219be1583f0e824673"
+      ]
+    },
+    {
+      "kind": "populated",
+      "hashes": [
+        "3286dc1d173990f79098787312bdec1c61e75431fd26b1596ebbec6624164b8c",
+        "f484c3be386c8605d7ed08f0fe76d7bb8c39967c5a7bee528ed0aaca1aafb638"
+      ]
+    },
+    {
+      "kind": "near",
+      "hashes": [
+        "c88e0fc5c7a89ade6d4f40d8bbd779f7fef7945faef671153e6cf292b7574d22",
+        "902135f39e848d17ad9a69af992a0e585069aedfed0b7ceb114d8acdc8adf2d5"
+      ]
+    },
+    {
+      "kind": "truncated",
+      "hashes": [
+        "5eec6427327e661d048fa484371f097c288f65d3be15de7b696476cfbd91de8d",
+        "4a665b14f7c6fe184514430d4eae5c93be74f72848ed22b35f81b1052e197e45"
+      ]
+    },
+    {
+      "kind": "conflict",
+      "hashes": [
+        "7850a3d245b5e08e1cb5ef8e8a247672e17645dabc6d577005bcb951b74425d0",
+        "f484c3be386c8605d7ed08f0fe76d7bb8c39967c5a7bee528ed0aaca1aafb638"
+      ]
+    },
+    {
+      "kind": "parked-only",
+      "hashes": [
+        "88c0d54d206d47a29b4f88140dc080e1f53051027b3d7dd7b7a70df93dfd0b21",
+        "5131e268d2ebc64015f4b78cc7614435b0f5e5751c640b219be1583f0e824673"
+      ]
+    }
+  ]
+}

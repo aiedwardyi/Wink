@@ -1,0 +1,6 @@
+/* Browsers can turn :focus-visible on without moving focus, even on a second click. */
+html[data-pointer-focus] :focus-visible,
+html[data-pointer-focus] :focus-visible::before,
+html[data-pointer-focus] :focus-visible::after {
+  outline: none !important;
+}
