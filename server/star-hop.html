@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Star Hop</title>
+<style>
+html,body { margin:0; width:100%; height:100%; background:#101437; overflow:hidden }
+body { display:grid; place-items:center; touch-action:none; user-select:none; cursor:pointer; -webkit-tap-highlight-color:transparent }
+svg { display:block; width:min(100vw,160vh); aspect-ratio:8/5 }
+</style>
+<body>
+<svg viewBox="0 0 640 400" role="img"></svg>
+<script>
+const params=new URLSearchParams(location.search)
+const film=params.has('film')
+const ko=/^ko/i.test(params.get('lang') || (params.has('ko')?'ko':navigator.language))
+const jumpText=ko?'눌러서 점프':'Tap to jump'
+const retryText=ko?'다시 하기':'Tap to retry'
+document.documentElement.lang=ko?'ko':'en'
+document.title=ko?'별을 향해':'Star Hop'
+const scene=document.querySelector('svg')
+const blocks=(x,y,w)=>`<g transform="translate(${x} ${y})"><rect width="${w}" height="280" fill="#3c2d74"/><rect width="${w}" height="18" fill="#509c8d"/><rect width="${w}" height="9" fill="#8ff0ad"/><rect width="${w}" y="18" height="6" fill="#211e51"/>${Array.from({length:Math.floor(w/32)},(_,i)=>`<path fill="#685096" d="M${i*32} 27h22v5H${i*32}zM${i*32+9} 51h16v4h-16z"/>`).join('')}</g>`
+  const star=(x,y,size)=>`<path transform="translate(${x} ${y}) scale(${size})" fill="#ffe771" stroke="#ffb446" stroke-width="3" d="M0-22l7 15 17 3-13 12 3 17-14-8-15 8 3-17-12-12 17-3Z"/>`
+scene.innerHTML=`<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#101437"/><stop offset=".6" stop-color="#423798"/><stop offset="1" stop-color="#c4699d"/></linearGradient></defs>
+  <path fill="url(#sky)" d="M0 0H640V400H0Z"/>
+  <g id="night"><g id="lights">${Array.from({length:85},(_,i)=>`<rect x="${(i*83+142)%640}" y="${(i*137+i*i)%287}" width="${i%3+1}" height="${i%3+1}" fill="white" opacity=".${i%6+3}"/>`).join('')}
+  </g><use href="#lights" x="640"/></g>
+  <circle cx="531" cy="104" r="56" fill="#efd6ff"/><circle cx="531" cy="104" r="67" fill="#efd6ff22"/>
+  <g id="city"><g id="street"><path fill="#282366" d="M0 197h24v-34h38v-18h19v18h23v96h20v-38h29v-20h44v53h90v-63h30v-29h26v19h23v111h35v-67h62v23h20v-76h53v23h16v-62h34v-17h20v15h34v309H0Z"/>
+  ${Array.from({length:77},(_,i)=>`<rect x="${((i*51)%54)*12+Math.floor(i/18)*26}" y="${275-(i*29%7)*10}" width="6" height="6" fill="${i%2?'#fba97e':'#8c8cf4'}" opacity=".6"/>`).join('')}
+</g><use href="#street" x="640"/></g>
+  <g id="roofs"></g>
+  <g id="fox" shape-rendering="crispEdges">
+  <path fill="#140f36" d="M-9-5h2v2h1v1h1v-7h2v1h2v1h4v-1h2v-1h2v6h1v6H6v3H2V5h-3v2h-5V4H-9V2h-2v-6h2Z"/>
+  <path fill="#ff834a" d="M-4-8l3 2h4l3-2v5h1v5H5v3H3V4h-5v2h-3V3h-3V1h-2v-4h2v2h2V0h2Z"/>
+  <path fill="#fff1ce" d="M-10-3h2v2h2v2h-3V0h-1ZM-2-1h3v1h2V-1h4v3H5v1h-7Z"/>
+  <path fill="#140f36" d="M-1-4H0v2h-1ZM4-4h1v2H4ZM1-1h2v1H1Z"/>
+  <path id="feet" fill="#140f36"/>
+  </g>
+  <g id="stars"></g>
+  ${star(52,43,.7)}
+  <g fill="#fff" font-family="Consolas,Malgun Gothic,monospace" font-weight="bold"><text id="score" x="79" y="55" font-size="36">03</text>
+  <text x="598" y="38" text-anchor="end" font-size="24" letter-spacing="2">${ko?'별을 향해':'STAR HOP'}</text>
+  <rect x="243" y="327" width="154" height="44" rx="10" fill="#141839" stroke="#bdbaf2"/><text id="hint" x="320" y="356" text-anchor="middle" font-size="22">${ko?'눌러서 점프':'Tap to jump'}</text></g>`
+const find=id=>document.getElementById(id)
+const roofs=find('roofs'), stars=find('stars'), fox=find('fox'), feet=find('feet')
+const score=find('score'), hint=find('hint'), city=find('city'), night=find('night')
+const translate=(node,x,y=0)=>node.setAttribute('transform',`translate(${x} ${y})`)
+
+// Each roof sets the gap, height, width and stars above it.
+const course=[
+  [94,259,152,[58,91,1],[117,124,.8]],
+  [97,217,130,[25,44,.7]],
+  [136,280,191,[2,141,.8],[58,87,1]],
+  [85,248,181,[75,47,.7]],
+  [104,210,151,[13,78,1],[67,47,.7]],
+  [140,292,214,[-21,145,.8],[59,51,1]],
+  [91,267,135,[37,80,1]],
+  [96,224,176,[1,72,.8],[65,48,1]],
+  [129,275,157,[24,120,1]],
+  [121,304,193,[-14,131,.8],[47,79,1]]
+]
+const speed=225, gravity=1200, lift=530, dt=1/120
+let platforms, coins, distance, ground, y, velocity, count, next, lost, tick, remainder
+function addStar(x,y,size){
+  stars.insertAdjacentHTML('beforeend',star(x,y,size))
+  coins.push({x,y,size,node:stars.lastElementChild})
+}
+function roof(x,y,w){
+  roofs.insertAdjacentHTML('beforeend',blocks(x,y,w))
+  const p={x,y,end:x+w,node:roofs.lastElementChild}
+  platforms.push(p)
+  return p
+}
+function extend(){
+  let end=platforms.at(-1).end
+  while(end<distance+715){
+    const [gap,h,w,...trail]=course[next++%course.length]
+    const x=end+gap
+    end=roof(x,h,w).end
+    for(const [dx,dy,size] of trail)addStar(x+dx,h-dy,size)
+  }
+}
+function reset(){
+  roofs.replaceChildren()
+  stars.replaceChildren()
+  platforms=[]
+  coins=[]
+  distance=next=tick=remainder=0
+  count=film?3:0
+  lost=false
+  ground=roof(0,304,film?193:530)
+  y=ground.y
+  velocity=0
+  if(film){
+    ground=null
+    y=244
+    velocity=-370
+  }else{
+    addStar(326,197,.8)
+    addStar(442,258,1)
+  }
+  extend()
+}
+function press(){
+  if(lost){reset();draw();return}
+  if(!ground)return
+  velocity=-lift
+  ground=null
+}
+function step(){
+  if(lost)return
+  tick++
+  distance=tick*dt*speed
+  const x=226+distance
+  if(film && ground && x>=ground.end-35)press()
+  if(ground && x>ground.end+17)ground=null
+  if(!ground){
+    const before=y
+    y+=velocity*dt+gravity*dt*dt/2
+    velocity+=gravity*dt
+    for(const p of platforms){
+      if(before<=p.y && y>=p.y && x>=p.x-17 && x<=p.end+17){
+        ground=p
+        y=p.y
+        velocity=0
+        break
+      }
+    }
+    if(y>480)lost=true
+  }
+  while(platforms[0].end<distance)platforms.shift().node.remove()
+  for(let i=coins.length-1;i>=0;i--){
+    const c=coins[i]
+    const hit=Math.abs(c.x-x)<31+17*c.size && Math.abs(c.y-y+35)<34+18*c.size
+    if(hit || c.x<distance-26){
+      if(hit)count++
+      c.node.remove()
+      coins.splice(i,1)
+    }
+  }
+  extend()
+}
+function draw(){
+  translate(night,-(distance*.052%640))
+  translate(city,-(distance*.23%640))
+  translate(roofs,-distance)
+  translate(stars,-distance)
+  const stride=ground?Math.sin(distance*.109):0
+  fox.setAttribute('transform',`translate(226 ${y-35-Math.abs(stride)*4}) scale(5)`)
+  feet.setAttribute('d',!ground?'':`M${-6+stride*2} 6h3v2h-3Z M${2-stride*2} 5h3v3h-3Z`)
+  const points=String(count).padStart(2,'0')
+  const label=lost?retryText:jumpText
+  if(score.textContent!==points || hint.textContent!==label || !scene.hasAttribute('aria-label')){
+    score.textContent=points
+    hint.textContent=label
+    scene.setAttribute('aria-label',document.title+' · '+points+' · '+label)
+  }
+}
+reset()
+draw()
+if(film){
+  window.show=n=>{
+    const target=Math.round(n*2)
+    if(target<tick)reset()
+    while(tick<target && !lost)step()
+    draw()
+  }
+}else{
+  let last
+  function run(time){
+    if(last!==undefined && !lost){
+      remainder+=(time-last)/1000
+      while(remainder>=dt && !lost){step();remainder-=dt}
+      draw()
+    }
+    last=time
+    requestAnimationFrame(run)
+  }
+  document.addEventListener('visibilitychange',()=>{last=undefined})
+  addEventListener('keydown',e=>{
+    if(e.code!=='Space' && e.key!==' ')return
+    e.preventDefault()
+    if(!e.repeat)press()
+  })
+  addEventListener('pointerdown',e=>{if(e.isPrimary && e.button===0)press()})
+  addEventListener('click',e=>{if(e.detail===0)press()})
+  requestAnimationFrame(run)
+}
+</script>
+</body>
+</html>

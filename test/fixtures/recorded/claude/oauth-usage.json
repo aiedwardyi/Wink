@@ -1,0 +1,151 @@
+{
+  "stamp": {
+    "engine": "claude",
+    "cliVersion": "2.1.310",
+    "recordedAt": "2026-10-29T12:07:00.727371Z",
+    "sourcePc": "work",
+    "source": "USAGE-214/remote/work-fetch.out.txt: claude usage shape"
+  },
+  "reply": {
+    "five_hour": {
+      "utilization": 30,
+      "resets_at": "2026-10-29T15:09:59.696703+00:00",
+      "limit_dollars": null,
+      "used_dollars": null,
+      "remaining_dollars": null,
+      "locked_reason": null
+    },
+    "seven_day": {
+      "utilization": 81,
+      "resets_at": "2026-11-02T07:59:59.696721+00:00",
+      "limit_dollars": null,
+      "used_dollars": null,
+      "remaining_dollars": null,
+      "locked_reason": null
+    },
+    "seven_day_oauth_apps": null,
+    "seven_day_opus": null,
+    "seven_day_sonnet": null,
+    "seven_day_cowork": null,
+    "seven_day_omelette": null,
+    "tangelo": null,
+    "iguana_necktie": null,
+    "omelette_promotional": null,
+    "nimbus_quill": null,
+    "cinder_cove": null,
+    "copper_kite": null,
+    "brass_thimble": null,
+    "harbor_lantern": null,
+    "wattle_ember": null,
+    "amber_ladder": null,
+    "granite_teacup": null,
+    "amber_cistern": null,
+    "amber_cistern_offer": null,
+    "juniper_tide": null,
+    "cedar_ember": null,
+    "starry_waterfall": null,
+    "amber_gauge": null,
+    "pace": null,
+    "extra_usage": {
+      "is_enabled": false,
+      "monthly_limit": null,
+      "used_credits": null,
+      "utilization": null,
+      "currency": null,
+      "decimal_places": null,
+      "disabled_reason": null,
+      "user_disabled": false,
+      "spend_limit_reached": false,
+      "credits_ever_enabled": false,
+      "daily": null,
+      "weekly": null
+    },
+    "limits": [
+      {
+        "kind": "session",
+        "group": "session",
+        "percent": 30,
+        "severity": "normal",
+        "resets_at": "2026-10-29T15:09:59.696703+00:00",
+        "scope": null,
+        "is_active": false
+      },
+      {
+        "kind": "weekly_all",
+        "group": "weekly",
+        "percent": 81,
+        "severity": "warning",
+        "resets_at": "2026-11-02T07:59:59.696721+00:00",
+        "scope": null,
+        "is_active": true
+      },
+      {
+        "kind": "weekly_scoped",
+        "group": "weekly",
+        "percent": 5,
+        "severity": "normal",
+        "resets_at": "2026-11-02T07:59:59.696871+00:00",
+        "scope": {
+          "model": {
+            "id": null,
+            "display_name": "<redacted>"
+          },
+          "surface": null
+        },
+        "is_active": false
+      }
+    ],
+    "spend": {
+      "used": {
+        "amount_minor": 0,
+        "currency": "USD",
+        "exponent": 2
+      },
+      "limit": null,
+      "percent": 0,
+      "severity": "normal",
+      "enabled": false,
+      "disabled_reason": null,
+      "cap": null,
+      "balance": null,
+      "auto_reload": null,
+      "disclaimer": "<redacted>",
+      "can_purchase_credits": false,
+      "can_toggle": false
+    },
+    "member_dashboard_available": false,
+    "seven_day_breakdown": {
+      "as_of": "2026-10-29T12:07:00.727371+00:00",
+      "window_started_at": "2026-10-26T07:59:59.696721+00:00",
+      "rows": [
+        {
+          "key": "<redacted>",
+          "display_name": "<redacted>",
+          "percent": 100
+        },
+        {
+          "key": "<redacted>",
+          "display_name": "<redacted>",
+          "percent": 0
+        },
+        {
+          "key": "<redacted>",
+          "display_name": "<redacted>",
+          "percent": 0
+        },
+        {
+          "key": "<redacted>",
+          "display_name": "<redacted>",
+          "percent": 0
+        }
+      ]
+    },
+    "weekly_scoped_shares": [
+      {
+        "limit_index": 2,
+        "used_percent_of_weekly": 3,
+        "allowance_percent_of_weekly": 50
+      }
+    ]
+  }
+}

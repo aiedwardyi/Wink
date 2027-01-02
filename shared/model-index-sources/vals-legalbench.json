@@ -1,0 +1,100 @@
+{
+  "benchmark": "vals-legalbench",
+  "active": false,
+  "version": "1",
+  "index": "legal",
+  "label": "Vals.ai LegalBench (overall accuracy)",
+  "updated": "2026-10-13",
+  "rows": [
+    {
+      "model": "claude-fable-5",
+      "effort": "all",
+      "value": 88.561,
+      "cost_per_task": 0.030639,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-fable-5-1",
+      "effort": "all",
+      "value": 88.511,
+      "cost_per_task": 0.051606,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-argon",
+      "effort": "all",
+      "value": 88.299,
+      "cost_per_task": 0.016117,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "effort": "all",
+      "value": 86.993,
+      "cost_per_task": 0.008109,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-5.6-terra",
+      "effort": "all",
+      "value": 85.105,
+      "cost_per_task": 0.002643,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6-astra",
+      "effort": "all",
+      "value": 87.1,
+      "source_url": "https://z.ai/blog/glm-legal",
+      "source_label": "Z.ai LegalBench comparison (Vals evaluation)",
+      "retrieved_at": "2026-11-03T10:24:49.478Z",
+      "kind": "vendor",
+      "score_date": {
+        "date": "2026-11-03",
+        "kind": "checked"
+      }
+    },
+    {
+      "model": "grok-4.6",
+      "effort": "all",
+      "value": 86.307,
+      "cost_per_task": 0.01457,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-4.7",
+      "effort": "all",
+      "value": 84.389,
+      "cost_per_task": 0.010658,
+      "cost_benchmark": "vals-legalbench",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_bench",
+      "source_url": "https://www.vals.ai/benchmarks/legal_bench",
+      "retrieved_at": "2026-10-28T01:57:05.634Z",
+      "kind": "independent"
+    }
+  ]
+}

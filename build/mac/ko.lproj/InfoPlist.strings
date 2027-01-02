@@ -1,0 +1,5 @@
+"NSMicrophoneUsageDescription" = "Wink는 음성으로 메시지를 받아쓸 때 마이크를 사용해요.";
+"NSSpeechRecognitionUsageDescription" = "Wink는 기기 안에서 음성을 글로 바꿔 메시지를 입력해요.";
+"NSAccessibilityUsageDescription" = "봇이 이 Mac을 제어하도록 허용하면 Wink가 손쉬운 사용 권한을 사용해요.";
+"NSScreenCaptureUsageDescription" = "봇이 작업하기 전에 이 Mac 화면을 볼 수 있도록 Wink가 화면 기록 권한을 사용해요.";
+"NSAppleEventsUsageDescription" = "Wink가 AI 엔진을 설치하고 로그인할 수 있도록 터미널을 열어요.";

@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+
+import { completeQuitAfterCleanup } from "./app-quit.mjs";
+import { launch } from "./testing/updater.mjs";
+
+const FIRST = "1.0.193";
+const NEXT = "1.0.194";
+const MINUTE = 60_000;
+const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_750_000_000_000 });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function open(platform = "win32") {
+  const versions = { "orbit-releases": FIRST };
+  const clock = { Date, setTimeout, clearTimeout, setInterval, clearInterval };
+  const h = launch({ after: onTestFinished }, { platform, versions, clock });
+  h.api.registerUpdaterIpc();
+  const click = () => h.ipc.get("update:install")();
+  return { ...h, versions, click, bridge: h.api.updaterBridge };
+}
+
+async function ready(platform = "win32") {
+  const h = open(platform);
+  await advance(15_000);
+  expect(h.status()).toBe("downloaded");
+  return h;
+}
+
+it.each([
+  ["in the window or Settings", (h) => h.click()],
+  ["from a phone or another PC", (h) => h.bridge.install()],
+])("Restart %s closes Wink at once and once, whatever the server is busy with", async (_name, press) => {
+  const h = await ready();
+  void press(h);
+  void press(h);
+  expect(h.status()).toBe("installing");
+  await advance();
+
+  expect(h.quits).toEqual(["quit"]);
+  expect(h.api.consumePendingUpdateInstall()).toBe(true);
+});
+
+it("Restart closes Wink at once with the downloaded release even if a newer one went live", async () => {
+  const h = await ready();
+  h.versions["orbit-releases"] = NEXT;
+  void h.bridge.install();
+  await advance();
+
+  expect(h.updater.downloads).toEqual([FIRST]);
+  expect(h.quits).toEqual(["quit"]);
+  expect(h.api.consumePendingUpdateInstall()).toBe(true);
+});
+
+it("The old Wink opens again only when the installer cannot start, never after Quit", () => {
+  function finish(pendingUpdateInstall, install) {
+    const calls = [];
+    const actions = {
+      pendingUpdateInstall,
+      quitAndInstall() {
+        calls.push("install");
+        return install();
+      },
+      relaunch() {
+        calls.push("relaunch");
+      },
+      quit() {
+        calls.push("quit");
+      },
+    };
+    completeQuitAfterCleanup(actions);
+    return calls;
+  }
+
+  const missing = () => {
+    throw new Error("installer missing");
+  };
+  const reopen = ["install", "relaunch", "quit"];
+  expect(finish(false, () => false)).toEqual(["quit"]);
+  expect(finish(true, () => true)).toEqual(["install"]);
+  expect.soft(finish(true, () => false)).toEqual(reopen);
+  expect(finish(true, missing)).toEqual(reopen);
+});
+
+it("Wink opens again when macOS reports after Restart that it cannot start the installer", async () => {
+  const h = await ready("darwin");
+  await h.bridge.install();
+  expect(h.api.consumePendingUpdateInstall()).toBe(true);
+  expect(h.api.applyPendingUpdateInstall()).toBe(true);
+  expect(h.relaunches).toEqual([]);
+
+  h.updater.nativeUpdater.emit("error", new Error("No update available, can't quit and install"));
+  await advance();
+
+  expect(h.relaunches).toEqual(["relaunch"]);
+  expect(h.quits).toEqual(["quit", "quit"]);
+});
+
+function background() {
+  const h = open();
+  const download = vi.spyOn(h.updater, "downloadUpdate");
+  return { ...h, download };
+}
+
+async function offered(h) {
+  for (const ms of [15_000, 20 * MINUTE]) {
+    await advance(ms);
+    expect(h.download).toHaveBeenCalledTimes(1);
+    expect(h.bridge.state()).toMatchObject({ status: "available", version: FIRST, background: false });
+    expect(h.states).not.toContain("error");
+  }
+}
+
+it("A damaged download stays offered without downloading again until the person presses Download", async () => {
+  const h = background();
+  h.download.mockRejectedValueOnce(new Error("sha512 checksum mismatch"));
+
+  await offered(h);
+  await h.bridge.download();
+
+  expect(h.download).toHaveBeenCalledTimes(2);
+  expect(h.bridge.state()).toMatchObject({ status: "downloaded", version: FIRST, background: false });
+});
+
+it("After a full drive Wink leaves that release alone but downloads a newer one by itself", async () => {
+  const h = background();
+  const error = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  h.download.mockImplementationOnce(async () => {
+    h.updater.emit("error", error);
+    throw error;
+  });
+
+  await offered(h);
+  h.versions["orbit-releases"] = NEXT;
+  await advance(10 * MINUTE);
+
+  expect(h.download).toHaveBeenCalledTimes(2);
+  expect(h.updater.downloads).toEqual([NEXT]);
+  expect(h.bridge.state()).toMatchObject({ status: "downloaded", version: NEXT, background: true });
+});
+
+it("Check offers the newer release after the drive filled up in the background", async () => {
+  const h = await ready();
+  h.versions["orbit-releases"] = NEXT;
+  const full = () => new Error("ENOSPC: no space left on device");
+  const download = vi.spyOn(h.updater, "downloadUpdate").mockRejectedValueOnce(full());
+  await advance(10 * MINUTE);
+  expect(h.bridge.state()).toMatchObject({ status: "downloaded", version: FIRST });
+
+  await advance(10 * MINUTE);
+  await h.bridge.check();
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(h.bridge.state()).toMatchObject({ status: "available", version: NEXT, background: false });
+  await h.bridge.download();
+  expect(h.updater.downloads).toEqual([FIRST, NEXT]);
+});
+
+it("A lost connection gets a quiet retry and the update is ready when the connection returns", async () => {
+  const h = background();
+  h.download.mockRejectedValueOnce(new Error("net::ERR_INTERNET_DISCONNECTED"));
+
+  await advance(15_000);
+  expect(h.download).toHaveBeenCalledTimes(1);
+  expect(h.bridge.state()).toMatchObject({ status: "available", version: FIRST, background: true });
+
+  await advance(MINUTE);
+  expect(h.download).toHaveBeenCalledTimes(2);
+  expect(h.bridge.state()).toMatchObject({ status: "downloaded", version: FIRST, background: true });
+  expect(h.states).not.toContain("error");
+});
