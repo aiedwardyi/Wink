@@ -54,6 +54,7 @@ import type {
 } from "../contracts.ts";
 type ModelOption = ModelCatalog["options"][number];
 import { checkCliVersion } from "./cli-version.ts";
+import { SIGN_IN_ANSWER_MS } from "./auth-status.ts";
 import { NeedsTurn, newEventId, newId } from "../contracts.ts";
 import { safeToolErrorCode } from "../forum-use.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
@@ -857,7 +858,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     let keyRefused = false;
     let cliVersion: string | undefined;
     const env = () => accountLaunch(input.account, DRIVER_KIND, [], antigravityEnvironment(input.environment, keyMode)).env;
-    const probeVersion = (rescan?: boolean) => checkCliVersion(config.cli, { timeout: 8000, env: env() }, rescan);
+    const probeVersion = (rescan?: boolean) => checkCliVersion(config.cli, { timeout: SIGN_IN_ANSWER_MS, env: env() }, rescan);
     const errorVersion = async () => cliVersion ??= (await probeVersion()).version;
     sweepAntigravityMcpLeftover(env());
     const files = input.account && antigravityFileStore(input.account.home, input.account.identity);

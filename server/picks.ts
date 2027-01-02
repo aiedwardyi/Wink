@@ -641,6 +641,19 @@ export function currentPicks(text: string | null | undefined): PickEntry[] {
   return text ? parseTimeline(text).entries.filter(isCurrentPick) : [];
 }
 
+let lastRead: { text: string; entries: PickEntry[]; picks: PickEntry[] } | undefined;
+
+// The rest list and the prompt read the same timeline. Editors still get their own copy from currentPicks.
+function promptTimeline(text: string) {
+  if (!lastRead || lastRead.text !== text) {
+    const entries = parseTimeline(text).entries;
+    lastRead = { text, entries, picks: entries.filter(isCurrentPick) };
+  }
+  return lastRead;
+}
+
+export const readPicks = (timeline: string | null): readonly PickEntry[] => timeline ? promptTimeline(timeline).picks : [];
+
 function openGoals(text: string | null | undefined): PickEntry[] {
   return text ? parseTimeline(text).entries.filter(isOpenGoal) : [];
 }
@@ -823,14 +836,17 @@ const ASKED_SHOWN_MS = 3 * 24 * 60 * 60_000;
 const shownAsked = (entry: PickEntry, now: number): PickEntry =>
   entry.asked && entry.key.includes("...") && now - entryTime(entry) <= ASKED_SHOWN_MS ? entry : { ...entry, asked: undefined };
 
+export const shownChoice = (entry: PickEntry, now: number) => pickLine(shownAsked(entry, now));
+
 const headFields = (entry: PickEntry) => (pickKey(entry.key) === pickKey(entry.picked) ? [entry.picked] : [entry.asked ?? entry.key, entry.picked]);
 const pickHead = (entry: PickEntry) => headFields(entry).map((field, index) => (index ? field : `${field} (${monthDay(entry.id)})`)).join(": ");
 
-/** The pick alone, its picture and tweaks left to the file. */
+/** The pick alone with its newest words, its picture and earlier tweaks left to the file. */
 function shortLine(entry: PickEntry): string {
-  const count = entry.tweaks.length;
-  const left = [...(entry.picture ? ["picture"] : []), ...(count ? [count === 1 ? "1 tweak" : `${count} tweaks`] : [])];
-  return `- ${pickHead(entry)}${left.length ? ` (+${left.join(", ")} on file)` : ""}`;
+  const last = tweaksShown(entry).at(-1);
+  const count = entry.tweaks.length - 1;
+  const left = [...(entry.picture ? ["picture"] : []), ...(count > 0 ? [count === 1 ? "1 tweak" : `${count} tweaks`] : [])];
+  return `- ${pickHead(entry)}${last ? ` + now: "${last.said}" (${monthDay(last.at)})` : ""}${left.length ? ` (+${left.join(", ")} on file)` : ""}`;
 }
 
 const KEYS_LEAD = "\nAlso current, on file: ";
@@ -943,25 +959,177 @@ export function shownPicks(prompt: string): ReadonlySet<string> {
   return new Set(end < 0 ? lines : lines.slice(0, end));
 }
 
-export function pickShown(entry: PickEntry, lines: ReadonlySet<string>): { fields: string[]; last?: string } | undefined {
+export function pickShown(entry: PickEntry, lines: ReadonlySet<string>): { fields: string[]; last?: string; cut?: string } | undefined {
   const forms = [entry, { ...entry, asked: undefined }];
   const full = forms.find((each) => lines.has(pickLine(each)));
   const shown = full ?? forms.find((each) => lines.has(shortLine(each)));
-  if (!shown) return;
-  if (!full) return { fields: headFields(shown) };
+  if (!shown) {
+    const long = forms.map(pickLine).filter((line) => Buffer.byteLength(line) > REST.line);
+    const cut = long.length ? cutLines(lines).find((each) => {
+      const [head, tail] = each.split(CUT);
+      return long.some((line) => line.startsWith(head!) && line.endsWith(tail!));
+    }) : undefined;
+    return cut ? { fields: [], cut } : undefined;
+  }
+  const now = tweaksShown(shown).at(-1)?.said;
+  if (!full) return { fields: [...headFields(shown), ...(now ? [now] : [])], last: now };
   const tweaks = tweaksShown(full).map(({ said }) => said);
   const option = turnedDown(full);
   return { fields: [...headFields(full), ...tweaks, ...(full.picture ? [`Picture: ${full.picture.path}`] : []), ...(option ? [`Over: ${option}`] : [])], last: tweaks.at(-1) };
 }
 
+/** Up to `bytes` every choice stands in front whole. Over it the oldest leave, those on one subject first, then the rules, then the guards, and the `names` bytes say what left. The `newest` of any kind stay; what then still has no room is cut, to `line` bytes at the least. */
+export const REST = { bytes: 40 * 1024, names: 4 * 1024, newest: 20, line: 600 };
+const GUARD_BYTES = 120;
+
+const CUT = `... (cut here, the whole answer is in memory/${PICKS_FILE}) ...`;
+const headOf = (text: string, bytes: number) => {
+  let used = 0;
+  let end = 0;
+  for (const char of text) {
+    if ((used += Buffer.byteLength(char)) > bytes) return text.slice(0, end);
+    end += char.length;
+  }
+  return text;
+};
+const turned = (text: string) => [...text].reverse().join("");
+/** Cut in its middle, as the newest words and most conditions stand last. */
+const cutLine = (line: string, bytes: number) => {
+  const half = (bytes - Buffer.byteLength(CUT)) / 2;
+  return `${headOf(line, half).trimEnd()}${CUT}${turned(headOf(turned(line), half)).trimStart()}`;
+};
+const cutsIn = new WeakMap<ReadonlySet<string>, string[]>();
+const cutLines = (lines: ReadonlySet<string>) => {
+  if (!cutsIn.has(lines)) cutsIn.set(lines, [...lines].filter((line) => line.includes(CUT)));
+  return cutsIn.get(lines)!;
+};
+
+const SETTLED = "Settled before. When a message touches one of these, read it before you act or answer: one search for the subject in memory/resting.md gives the question, the whole answer and the day.";
+const GUARDS = " The lines under this one still bind you, in short.";
+const OLDER = " Older rules than these stand there too: search it for what you are about to do.";
+const noticeOf = (count: number, guards: readonly string[], names: readonly string[], more = "") =>
+  `\n${[`${SETTLED}${guards.length ? GUARDS : ""}${more}`, ...guards, `[${count} older ${count === 1 ? "choice" : "choices"}${names.length ? `: ${names.join(", ")}` : ""}]`].join("\n")}`;
+export const NOTICE = /^Settled before\.[^\n]*\n((?:- [^\n]*\n)*)\[(\d+) older choices?(?:: ([^\]\r\n]*))?\]/m;
+
+const hangul = (word: string) => /[가-힣]/.test(word);
+/** A topic said in two languages, in the first one: up to the change of script nearest its middle. */
+const oneTongue = (name: string) => {
+  const said = name.split(" ");
+  const turns = said.flatMap((word, i) => (i && hangul(word) !== hangul(said[i - 1]!) ? [i] : []));
+  const at = turns.sort((a, b) => Math.abs(a - said.length / 2) - Math.abs(b - said.length / 2))[0];
+  return said.slice(0, at).join(" ");
+};
+
+/** The lines in front for what rests, each list the newest first, as much as `max` bytes hold: the `guards` in a line of their own, then the names of `rules`, then the other names. */
+function restNotice(count: number, { guards = [], rules = [], names = [] }: { guards?: readonly string[]; rules?: readonly string[]; names?: readonly string[] }, max = Infinity, more = ""): string {
+  const plain = (name: string) => name.toLowerCase().replace(/[\s_-]+/g, "");
+  const once = new Map<string, string>();
+  for (const name of [...rules, ...names].map(oneTongue)) {
+    const own = plain(name);
+    const key = [own.replace(/s$/, ""), own.replace(/es$/, ""), own.replace(/ies$/, "y")].find((one) => once.has(one)) ?? own;
+    if (!once.has(key)) once.set(key, name);
+  }
+  let left = max - Buffer.byteLength(noticeOf(count, [], [], more)) - (guards.length ? GUARDS.length : 0);
+  const fits = (said: readonly string[], gap: number) => {
+    const end = said.findIndex((one) => (left -= Buffer.byteLength(one) + gap) < 0);
+    return end < 0 ? said : said.slice(0, end);
+  };
+  const bound = fits(guards, 1);
+  const shown = bound.length < guards.length ? [] : fits([...once.values()], 2);
+  if (!more && (bound.length < guards.length || shown.length < new Set(rules.map(oneTongue).map(plain)).size)) return restNotice(count, { guards, rules, names }, max, OLDER);
+  return noticeOf(count, bound, shown, more);
+}
+
+function shortNotice(notice: string, max: number): string {
+  const [, guards, count, names] = NOTICE.exec(notice) ?? [];
+  return count ? restNotice(Number(count), { guards: guards!.split("\n").filter(Boolean), names: names?.split(", ") ?? [] }, max, notice.includes(OLDER) ? OLDER : "") : notice;
+}
+
+/** By the person's own words; those of the question are the bot's. */
+export const bindsInWords = ({ picked, tweaks }: PickEntry) => RULE.test([picked, ...tweaks.map(({ said }) => said)].join("\n"));
+
+/** What a label said of a choice. firm: 0 for one subject, 1 for a rule, 2 for a guard; ended: a later answer took its place. */
+export type Said = { name: string; firm: number; ended?: boolean };
+
+/** What leaves the front so that it stays within its size, and what is cut. Only the files decide, never the day, so both PCs show the same. */
+export function givesWay(text: string, said: ReadonlyMap<string, Said>, lying: ReadonlySet<string>): { ids: string[]; notice: string; cuts: Map<string, string> } | undefined {
+  const { entries, picks } = promptTimeline(text);
+  const at = new Map(picks.map((entry) => [entry, touchedAt(entry)]));
+  const newest = picks.filter((entry) => !lying.has(entry.id) && !onceOnly(entry)).reverse().sort((a, b) => at.get(b)! - at.get(a)!);
+  const lines = new Map(newest.map((entry) => [entry, shownChoice(entry, at.get(newest[0]!)!)]));
+  const bytes = new Map([...lines].map(([entry, line]) => [entry, Buffer.byteLength(line) + 1]));
+  const goals = goalsBlock(entries, false);
+  let room = REST.bytes - Buffer.byteLength(goals ? `${goals}\n\n${HEADER}` : HEADER);
+  for (const size of bytes.values()) room -= size;
+  if (room >= 0) return;
+  const sentence = Buffer.byteLength(noticeOf(99_999, [], [], GUARDS + OLDER));
+  // the sorting goes from the oldest on, so until it is near the newest only settled ones leave
+  const waits = newest.findIndex(({ id }) => said.has(id)) >= REST.newest;
+  const order = newest.slice(REST.newest).filter(({ id }) => said.has(id) && !(waits && said.get(id)!.firm)).reverse().map((entry) => ({ entry, ...said.get(entry.id)! }))
+    .sort((a, b) => a.firm - b.firm || Number(b.ended ?? false) - Number(a.ended ?? false) || (a.firm && bytes.get(b.entry)! - bytes.get(a.entry)!));
+  const start = room;
+  const gone = new Map<PickEntry, Said>();
+  const names = new Set<string>();
+  let [listed, bound] = [0, 0];
+  for (const { entry, ...one } of order) {
+    // names of finished work hold no room against a rule: the search finds them
+    if (room >= (gone.size ? sentence + Math.min(one.firm ? bound : listed, REST.names) : 0)) break;
+    room += bytes.get(entry)!;
+    gone.set(entry, one);
+    if (one.firm === 2) bound += GUARD_BYTES;
+    else if (!names.has(one.name)) listed += Buffer.byteLength(one.name) + 2;
+    names.add(one.name);
+  }
+  if (room - start <= sentence) {
+    gone.clear();
+    room = start;
+  }
+  const cuts = new Map<string, string>();
+  const long = newest.filter((entry, i) => !waits && !gone.has(entry) && bytes.get(entry)! > REST.line && (i < REST.newest || said.has(entry.id)));
+  const need = (gone.size ? sentence : 0) - room;
+  for (let most = REST.bytes / 8; need > 0 && long.length && most >= REST.line; most = most > REST.line && most / 2 < REST.line ? REST.line : most / 2) {
+    for (const entry of long) if (bytes.get(entry)! > most) cuts.set(entry.id, cutLine(lines.get(entry)!, most - 1));
+    if (long.reduce((sum, entry) => sum + Math.max(0, bytes.get(entry)! - most), 0) >= need) break;
+  }
+  for (const entry of long) if (cuts.has(entry.id)) room += bytes.get(entry)! - Buffer.byteLength(cuts.get(entry.id)!) - 1;
+  if (!gone.size) return cuts.size ? { ids: [], notice: "", cuts } : undefined;
+  // what still counts is named before what a later answer took the place of
+  const away = [...newest.filter((entry) => gone.has(entry))].sort((a, b) => Number(gone.get(a)!.ended ?? false) - Number(gone.get(b)!.ended ?? false));
+  const of = (firm: number) => away.filter((entry) => gone.get(entry)!.firm === firm);
+  const guards = of(2).map((entry) => {
+    const after = gone.get(entry)!.ended ? " (may have changed)" : "";
+    const answer = [...entry.tweaks.slice(-1).map(({ said }) => said), entry.picked].join(", said after: ").replace(/\s+/g, " ");
+    return `- ${headOf(entry.key.replace(/\s+/g, " "), GUARD_BYTES / 2)}: ${headOf(answer, GUARD_BYTES / 2 - 4 - after.length)}${after}`;
+  });
+  return { ids: [...gone.keys()].map(({ id }) => id), cuts, notice: restNotice(lying.size + away.length, { guards, rules: of(1).map((entry) => said.get(entry.id)!.name), names: of(0).map((entry) => said.get(entry.id)!.name) }, waits ? sentence + REST.names : Math.min(room, sentence + REST.names)) };
+}
+
+export const restLine = (count: number) => `\n[${count === 1 ? "1 older choice rests" : `${count} older choices rest`} in memory/${PICKS_FILE}. Search there before you say something was never decided.]`;
+
+/** fades: the finished ones still in front, which make room before a rule does; cuts: the lines of those too long to stand whole. */
+type Resting = ReadonlySet<string> & { notice?: string; fades?: ReadonlySet<string>; cuts?: ReadonlyMap<string, string> };
 /** The prompt's open goals, then its current picks less the one-time yeses and the `resting` ids, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
-export function picksBlock(text: string | null | undefined, max = Infinity, now = Date.now(), resting: ReadonlySet<string> = new Set(), notesEnabled = true): string {
-  const entries = text ? parseTimeline(text).entries : [];
+export function picksBlock(text: string | null | undefined, max = Infinity, now = Date.now(), resting: Resting = new Set(), notesEnabled = true): string {
+  if (!text) return "";
+  if (max === Infinity || resting.notice === undefined) return blockOf(text, max, now, resting, notesEnabled);
+  // in a small window the line must not cost a choice its place
+  const whole = blockOf(text, max, now, new Set(), notesEnabled);
+  const shown = (block: string, entries: readonly PickEntry[]) => {
+    const lines = shownPicks(block);
+    return entries.filter((entry) => pickShown(entry, lines));
+  };
+  const seen = shown(whole, readPicks(text).filter((entry) => !resting.has(entry.id)));
+  return !resting.notice ? whole : [shortNotice(resting.notice, 700), shortNotice(resting.notice, 0)]
+    .map((notice) => blockOf(text, Math.min(max, promptTokens(whole)), now, Object.assign(new Set(resting), { notice }), notesEnabled))
+    .find((block) => promptTokens(block) <= promptTokens(whole) && shown(block, seen).length === seen.length) ?? whole;
+}
+
+function blockOf(text: string, max: number, now: number, resting: Resting, notesEnabled: boolean): string {
+  const { entries, picks } = promptTimeline(text);
   const goals = goalsBlock(entries, max !== Infinity);
   // judged by the whole question: the shown line can drop it, and with it the word that makes a yes a decision
   const omit = new Set<string>();
-  const current = entries.filter((entry) => {
-    if (!isCurrentPick(entry)) return false;
+  const current = picks.filter((entry) => {
     if (!onceOnly(entry)) return true;
     // With notes off, a finished approval still takes its old space in a bounded brief.
     if (notesEnabled || max === Infinity) return false;
@@ -970,20 +1138,21 @@ export function picksBlock(text: string | null | undefined, max = Infinity, now 
   });
   const live = current.filter((entry) => !resting.has(entry.id)).reverse().map((entry) => shownAsked(entry, now));
   const away = current.length - live.length;
-  const left = away ? `\n[${away === 1 ? "1 older choice rests" : `${away} older choices rest`} in memory/${PICKS_FILE}. Search there before you say something was never decided.]` : "";
+  const left = away ? resting.notice ?? restLine(away) : "";
   if (!live.length) return [goals, left.trim()].filter(Boolean).join("\n\n");
   const head = goals ? `${goals}\n\n` : "";
-  if (max === Infinity) return `${head}${[HEADER, ...live.map(pickLine)].join("\n")}${left}`;
+  if (max === Infinity) return `${head}${[HEADER, ...live.map((entry) => resting.cuts?.get(entry.id) ?? pickLine(entry))].join("\n")}${left}`;
   const fits = max * UNITS_PER_TOKEN - units(left);
   const key = (entry: PickEntry) => units(entry.key);
   const join = units("; ");
   // what keyIndex would print for the listed keys plus the ones still ahead, kept as running sums
   let ahead = live.reduce((sum, entry) => sum + key(entry), 0);
   let listedUnits = 0;
-  let out = HEADER;
-  let used = units(out);
+  const lines = new Map<PickEntry, string>();
+  let used = units(HEADER);
   const listed: PickEntry[] = [];
-  for (const [index, entry] of live.entries()) {
+  const last = new Set(live.slice(REST.newest).filter(({ id }) => resting.fades?.has(id)));
+  for (const [index, entry] of [...live.filter((each) => !last.has(each)), ...last].entries()) {
     ahead -= key(entry);
     const count = listed.length + live.length - index - 1;
     const rest = count ? units(KEYS_LEAD) + listedUnits + ahead + (count - 1) * join : 0;
@@ -994,14 +1163,14 @@ export function picksBlock(text: string | null | undefined, max = Infinity, now 
     // the newest pick always shows, its words if not its picture and tweaks
     if (line || !index) {
       const shown = `\n${line ?? bare}`;
-      if (!omit.has(entry.id)) out += shown;
+      if (!omit.has(entry.id)) lines.set(entry, shown);
       used += units(shown);
     } else {
       listed.push(entry);
       listedUnits += key(entry);
     }
   }
-  out += keyIndex(listed, fits - used, KEYS_LEAD, omit);
+  const out = HEADER + live.map((entry) => lines.get(entry) ?? "").join("") + keyIndex(listed, fits - used, KEYS_LEAD, omit);
   return out === HEADER ? [goals, left.trim()].filter(Boolean).join("\n\n") : `${head}${out}${left}`;
 }
 

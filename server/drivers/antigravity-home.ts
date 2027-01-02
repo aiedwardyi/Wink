@@ -8,6 +8,7 @@ import { writeFileAtomic } from "../atomic.ts";
 import { DATA_DIR } from "../config.ts";
 import { antigravityCredentialStore, hasAntigravityToken, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt } from "./antigravity-auth.ts";
 import { execCli } from "../procs.ts";
+import { SIGN_IN_ANSWER_MS } from "./auth-status.ts";
 import { removeWorkspaceDir } from "../workspace.ts";
 
 const MCP_CONFIG = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
@@ -157,7 +158,7 @@ export function antigravityFileStore(home: string, confirmed?: string) {
   };
   const status = (cli: string, env: NodeJS.ProcessEnv) =>
     new Promise<typeof statusAccount>(done => {
-      execCli(cli, ["login", "--status"], { env, timeout: 5000 }, (error, stdout, stderr) => {
+      execCli(cli, ["login", "--status"], { env, timeout: SIGN_IN_ANSWER_MS }, (error, stdout, stderr) => {
         const match = !error && /\bSigned in as:?\s+([^\s()@]+@[^\s()@]+?)(?=\.?(?:\s|$))([ \t]+\(consumer\)\.?[ \t]*$)?/im.exec(stdout + "\n" + stderr);
         done(match ? { email: match[1], consumer: Boolean(match[2]) } : undefined);
       });

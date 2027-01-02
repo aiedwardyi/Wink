@@ -12,12 +12,13 @@ import { z } from "zod";
 import { ASKS_LIST } from "./task-asks.ts";
 import { readTaskResumePacket } from "./task-state.ts";
 import { harnessFetch as fetch, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CODEX = join(SERVER_DIR, "testing", "fake-codex-app-server.ts");
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const ANSWER = "I'll answer the model-switch question from how Wink actually stores chats and tasks.";
 const PICKER = "I'll keep the picker changes moving.";

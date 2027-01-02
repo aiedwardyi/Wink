@@ -192,7 +192,7 @@ export async function buildBrief(bot: BotRecord, messages: Message[], userName: 
   const notes = !owner ? whole
     : whole?.truncated && !whole.hidden ? fit(most - Buffer.byteLength(shownMemory(whole), "utf8") + size)
     : fit(most, Math.min(RECENT_MAX_BYTES, most - size));
-  const picks = picksPrompt(bot.id, { max: PICKS_PROMPT_TOKENS, notesEnabled });
+  const picks = picksPrompt(bot.id, { max: PICKS_PROMPT_TOKENS, notesEnabled, nights: [] });
   const about = [aboutYouFacts(), botImportFacts(bot.id)].filter(Boolean).join("\n");
   // Only what was said in the chat is call talk: a pane note, tool chip or card is a worker's screen, not his words or the bot's.
   const unsaid = new Set(messages.filter((row) => row.kind !== "text" && row.kind !== "compaction").map((row) => row.id));

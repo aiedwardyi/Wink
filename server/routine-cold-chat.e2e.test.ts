@@ -9,6 +9,7 @@ import { afterEach, expect, it } from "vitest";
 import { KEEP_GOING_RULES } from "./keep-going.ts";
 import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync.ts";
 import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -27,7 +28,7 @@ afterEach(async () => {
 });
 
 async function boot(dir: string, clockFile?: string) {
-  const port = 30800 + Math.floor(Math.random() * 10_000);
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = { HOME: dir, USERPROFILE: dir, OMB_PORT: String(port) };
   env.OMB_USER_DATA = join(dir, ".orbit");

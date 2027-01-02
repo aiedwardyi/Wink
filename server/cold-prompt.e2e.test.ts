@@ -12,6 +12,7 @@ import { savePromptRows } from "./prompt-chat.ts";
 import { Store } from "./store.ts";
 import { orderPath, writeTaskResumePacket } from "./task-state.ts";
 import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { madeUpChat, type Start } from "./testing/made-up-chats.ts";
 import { startSmallRoom } from "./testing/small-room.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -33,7 +34,7 @@ const entries = (): Array<Record<string, any>> => existsSync(log()) ? readFileSy
 const turns = () => entries().filter((entry) => entry.turn === "long");
 const settled = () => entries().filter((entry) => entry.settled === "long").length;
 
-const PORT = 20800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const HOOKS = [new URL("./testing/clock-hook.ts", import.meta.url), new URL("./testing/cold-prompt-hook.ts", import.meta.url)].flatMap(({ href }) => ["--import", href]);
 
 async function boot({ hold, die }: { hold?: string; die?: string } = {}) {

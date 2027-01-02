@@ -120,3 +120,38 @@ it("leads back from a no and from a move that failed, and starts only the last p
   await frame({ kind: "instances", instances }, "s:2");
   expect(said()).toEqual([]);
 });
+
+it("clears Your turn: pick an AI after typing a first question, picking an AI, and receiving the answer", async () => {
+  localStorage.setItem("omb-no-ai-yet", "true");
+  instances = [engine("claude", "claudeAgent", false)];
+  await frame({ kind: "instances", instances }, "s:2");
+  const box = host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+  await act(async () => {
+    const before = box.value;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "What can you help me with?");
+    (box as unknown as { _valueTracker?: { setValue: (v: string) => void } })._valueTracker?.setValue(before);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+  });
+  await press("Claude");
+  await press("Allow");
+  instances = [engine("claude", "claudeAgent", true)];
+  await frame({ kind: "instances", instances }, "s:3");
+  await vi.waitFor(() => expect(said()).toEqual(["What can you help me with?"]));
+  await frame({
+    kind: "message",
+    botId: nova.id,
+    threadId: nova.threadId,
+    message: { id: "u1", role: "user", kind: "text", text: "What can you help me with?", at: 1 },
+  }, "s:4");
+  await frame({
+    kind: "message",
+    botId: nova.id,
+    threadId: nova.threadId,
+    message: { id: "b1", role: "bot", kind: "text", text: "Hello! Ready to help.", at: 2 },
+  }, "s:5");
+  expect(line()).not.toBe("Your turn: pick an AI");
+  expect(line()).toBe("Done. What comes next?");
+});

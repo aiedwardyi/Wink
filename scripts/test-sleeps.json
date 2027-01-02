@@ -42,7 +42,6 @@
   "server/rooms/translate.test.ts": 2,
   "server/session-system.test.ts": 1,
   "server/side-chat.test.ts": 1,
-  "server/static-fallback.test.ts": 1,
   "server/steer-queue.test.ts": 3,
   "server/summary-grace-dispatch.test.ts": 1,
   "server/terminal-live.test.ts": 1,

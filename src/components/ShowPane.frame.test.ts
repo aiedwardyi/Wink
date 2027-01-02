@@ -94,6 +94,21 @@ describe.skipIf(!PLAYWRIGHT).each(["chromium", "webkit"])("a linked page in the 
     return { page, context, visits, address: await address, frame: page.frameLocator("iframe"), file };
   }
 
+  it.skipIf(engine !== "chromium")("lets Copy write to the clipboard without letting the page read it", async () => {
+    const { frame } = await pane(() => ({ "index.html": `<!doctype html><button>Copy</button><script>
+      let copied = "old text";
+      const allows = (action) => document.featurePolicy.allowsFeature("clipboard-" + action);
+      Object.defineProperty(navigator, "clipboard", { value: {
+        async writeText(text) { if (allows("write")) copied = text; }
+      } });
+      document.querySelector("button").onclick = () => navigator.clipboard.writeText("new text");
+    </script>` }));
+    const copy = frame.getByText("Copy");
+    await copy.click();
+    expect(await copy.evaluate('({ copied, write: allows("write"), read: allows("read"), origin })'))
+      .toEqual({ copied: "new text", write: true, read: false, origin: "null" });
+  });
+
   const ROWS = (count: number) => Array.from({ length: count }, (_, row) => `<p style="margin:0;height:50px">row ${row}</p>`).join("");
   /** A page of `version` that notes where its first frame after loading stands. */
   const app = (version: number, body = ROWS(60), head = "") => `<!doctype html><title>${version}</title>${head}<b id="v">version ${version}</b><button onclick="this.textContent = 'pressed'">press</button><i id="grip" draggable="true">grip</i>${body}<script>addEventListener("load", () => requestAnimationFrame(() => { window.first = scrollY; document.querySelector("#v").dataset.drawn = ""; }))</script>`;

@@ -1466,7 +1466,7 @@ describe("first engine connection", () => {
     }
   });
 
-  it.each(["en", "ko"] as const)("shows only the phone copy in %s, with no commands or polling", async (locale) => {
+  it.each(["en", "ko"] as const)("shows phone copy with Try Again and Settings in %s, with no commands or idle polling", async (locale) => {
     persistPreference(locale);
     Object.assign(window, { ogb: undefined });
     vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList);
@@ -1475,7 +1475,9 @@ describe("first engine connection", () => {
       ? "Your bots need an AI account. Set one up in Wink on your PC. Most people start with Claude."
       : "봇에는 AI 계정이 필요해요. PC의 Wink에서 설정하세요. 대부분 Claude로 시작해요.");
     expect(host.querySelector("code")).toBeNull();
-    expect(host.querySelector("button")).toBeNull();
+    expect([...host.querySelectorAll("button")].map((node) => node.textContent)).toEqual(
+      locale === "en" ? ["Try Again", "Settings"] : ["다시 시도", "설정"],
+    );
     expect(host.querySelector('svg[aria-label="Wink"]')).not.toBeNull();
     await advance(600000);
     expect(refreshInstances).not.toHaveBeenCalled();

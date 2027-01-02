@@ -117,9 +117,3 @@ export function nominate(raw: string): "quick" | "ack" | "main" {
   if (sentences.some((sentence) => COMMAND.test(sentence) && !QUESTION_START.test(sentence))) return "ack";
   return asks(sentences) ? "quick" : "ack";
 }
-
-// The quick helper can hand work back to the bot. A read-only answer cannot.
-export function plainQuestion(raw: string): boolean {
-  return nominate(raw) === "quick" && sentencesOf(raw).every(sentence =>
-    INFO_Q.test(sentence) || DO_Q.test(sentence) || KO_QUESTION.test(sentence) || sentence.search(KO_ASKS) >= 0);
-}

@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createUploads } from "../../server/uploads.ts";
-import { dropUpload, forgetUpload, queueUpload, startUpload, uploadJobs, UploadError, uploadErrorKey } from "./big-upload";
+import { dropUpload, forgetUpload, MAX_FAILURES, queueUpload, startUpload, uploadJobs, UploadError, uploadErrorKey } from "./big-upload";
 
 const ID = "0f0e0d0c-0b0a-4000-8000-000000000001";
 
@@ -81,6 +81,57 @@ describe("startUpload", () => {
     await expect(run).rejects.toBeInstanceOf(UploadError);
     await expect(run).rejects.toMatchObject({ key: "composer.uploadDiskFull" });
     expect(uploadErrorKey("busy")).toBe("composer.uploadBusy");
+  });
+
+  it.each([
+    [{ code: "save_denied" }, "composer.uploadSaveDenied"],
+    [{ code: "save_failed" }, "composer.uploadSaveFailed"],
+    [{ code: "INTERNAL_ERROR" }, "composer.uploadSaveFailed"],
+  ] as const)("tries HTTP 500 (%o) again and names the PC's reason once the tries are used up", async (body, expectedKey) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let chunks = 0;
+    const phases: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/uploads") return Response.json({ id: ID, offset: 0, chunkBytes: 16 }, { status: 201 });
+      if (url === `/api/uploads/${ID}`) return Response.json({ offset: 0, size: 10, done: false });
+      chunks++;
+      return Response.json(body, { status: 500 });
+    }));
+    const run = startUpload(file(), { onPhase: (phase, refused) => phases.push([phase, refused]) });
+    const settled = expect(run).rejects.toMatchObject({ key: expectedKey });
+    await vi.runAllTimersAsync();
+    await settled;
+    expect(chunks).toBe(MAX_FAILURES);
+    expect(phases).toEqual(Array(MAX_FAILURES - 1).fill(["resuming", true]));
+  });
+
+  it.each([408, 500, 502])("gets a file through a passing HTTP %i", async (status) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let chunks = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/uploads") return Response.json({ id: ID, offset: 0, chunkBytes: 16 }, { status: 201 });
+      if (url === `/api/uploads/${ID}`) return Response.json({ offset: 0, size: 10, done: false });
+      if (++chunks < 3) return Response.json({ code: "save_denied" }, { status });
+      return Response.json({ offset: 10, done: true, path: "C:\\Wink\\meeting.mp4" });
+    }));
+    const run = expect(startUpload(file())).resolves.toMatchObject({ path: "C:\\Wink\\meeting.mp4" });
+    await vi.runAllTimersAsync();
+    await run;
+    expect(chunks).toBe(3);
+  });
+
+  it("says the PC stopped answering when the last try got no answer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let chunks = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/uploads") return Response.json({ id: ID, offset: 0, chunkBytes: 16 }, { status: 201 });
+      if (url === `/api/uploads/${ID}`) return Response.json({ offset: 0, size: 10, done: false });
+      if (++chunks < MAX_FAILURES) return Response.json({ code: "save_denied" }, { status: 500 });
+      throw new TypeError("network down");
+    }));
+    const run = expect(startUpload(file())).rejects.toMatchObject({ key: "composer.uploadNoAnswer" });
+    await vi.runAllTimersAsync();
+    await run;
   });
 
   it("starts an upload past 10 GB and leaves the size to the disk", async () => {

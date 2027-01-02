@@ -1,7 +1,7 @@
 // Linked media and pages may leave the bot's output roots, excluding private and system folders; in the owner's own chat any linked file may.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
 import { pipeline } from "node:stream";
@@ -301,6 +301,21 @@ function outsideMedia(real: string): boolean {
   const normalized = real.replaceAll("\\", "/").toLowerCase();
   if (normalized.split("/").some((part) => part.startsWith(".") || part === "appdata")) return false;
   return !systemFolder(real);
+}
+
+/** A project's own file, checked by its caller to lie in `root`: a picture or PDF as itself, anything else as text. */
+export async function sendProjectFile(req: IncomingMessage, res: ServerResponse, real: string, root: string): Promise<void> {
+  const info = await stat(real);
+  if (!info.isFile()) throw Object.assign(new Error("not served"), { status: 404 });
+  if (res.destroyed) return;
+  if (asksStream(req.headers.accept)) return streamFile(res, real, root);
+  const media = mediaType(real);
+  res.writeHead(200, {
+    "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
+    "content-length": info.size, "x-file-mark": fileMark(info), "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
+  });
+  // A bare pipe keeps the file open once the viewer leaves.
+  pipeline(createReadStream(real), res, (error) => { if (error) res.destroy(); });
 }
 
 function systemFolder(real: string): boolean {

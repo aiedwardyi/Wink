@@ -4,7 +4,6 @@ import { writeChatError } from "./chat-error.ts";
 import { hasTable, makeTable } from "./lazy-table.ts";
 import { messageDatabase } from "./message-db.ts";
 import { lineDigest, owedLines } from "./owed-lines.ts";
-import { plainQuestion } from "./quick-route.ts";
 import { linkedAnswerText } from "./replies.ts";
 import type { StartedTurn } from "./send-receipt.ts";
 import { isSendCancelled, markSendCancelled, waitingSends } from "./steer-queue.ts";
@@ -26,7 +25,7 @@ export type AnswerStart = (botId: string, prompt: string, opts: {
   groupId?: string;
   excludeMessageIds: string[];
   cardContinuation: true;
-  webReader: true;
+  asOwner: true;
   rootStart: { kind: "inherit-thread" };
   onDispatchError: () => void;
   answerPending: () => boolean;
@@ -34,7 +33,7 @@ export type AnswerStart = (botId: string, prompt: string, opts: {
 
 type ReplyStore = Pick<Store, "bot" | "taskByThread" | "appendMessage"> & Partial<Pick<Store, "activePath" | "group" | "groupTaskByThread" | "row" | "botsFile" | "groupsFile">>;
 const waiting = new Map<string, Owed>();
-const head = "Reply only. The work may already be done. Do not act, use tools or repeat work. Answer each unanswered line below briefly in your own words, in the person's language. No tags.";
+const head = "The person's lines below got no visible answer. What they ask may already be done: do not do it again. If one asks for something still to be done, do it now. Answer each line briefly in your own words, in the person's language. No tags.";
 
 export function oweReply(botId: string, threadId: string, message: Message, groupId?: string, afterId?: string): void {
   const lineId = message.id;
@@ -82,15 +81,12 @@ export function waitingForAnswer(threadId: string, botId: string): string[] {
 
 const nudge = (text: string) => /^[?？]+$/u.test(text.trim());
 
-export function answering(threadId: string, question?: string, botId?: string): boolean {
-  let digest: string | undefined;
-  for (const line of waiting.values()) {
-    if (!line.sending || line.threadId !== threadId || (botId && botId !== line.botId)) continue;
-    if (question === undefined) return true;
-    digest ??= lineDigest(question);
-    if (line.digest === digest) return true;
-  }
-  return digest !== undefined && question !== undefined && (nudge(question) || plainQuestion(question));
+/** The running turn answers these words already: the same line again, or only a nudge. */
+export function answering(threadId: string, text: string, botId?: string): boolean {
+  const lines = [...waiting.values()].filter(line => line.sending && line.threadId === threadId && (!botId || botId === line.botId));
+  if (!lines.length) return false;
+  const digest = lineDigest(text);
+  return nudge(text) || lines.some(line => line.digest === digest);
 }
 
 export function bindOwedReply(threadId: string, turnId?: string): void {
@@ -99,10 +95,6 @@ export function bindOwedReply(threadId: string, turnId?: string): void {
 
 export function finishOwedReply(threadId: string, turnId?: string): void {
   if (waiting.size) forget([...waiting.values()].filter(line => !line.groupId && line.sending && line.threadId === threadId && line.turnId === turnId));
-}
-
-export function isOwedReply(prompt?: string): boolean {
-  return Boolean(prompt?.startsWith(head + "\n"));
 }
 
 function prepareAnswer(store: ReplyStore, batch: Owed[], joined?: Message) {
@@ -142,7 +134,7 @@ function prepareAnswer(store: ReplyStore, batch: Owed[], joined?: Message) {
   };
   const opts: Parameters<AnswerStart>[2] = {
     threadId, ...(groupId && { groupId }), excludeMessageIds: lines.map(row => row.id),
-    cardContinuation: true, webReader: true, rootStart: { kind: "inherit-thread" }, onDispatchError: done, answerPending,
+    cardContinuation: true, asOwner: true, rootStart: { kind: "inherit-thread" }, onDispatchError: done, answerPending,
   };
   return { prompt: head + "\n" + JSON.stringify(words), opts, done };
 }

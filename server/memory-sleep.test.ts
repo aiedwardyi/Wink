@@ -3,6 +3,56 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { noteGenerator, type NoteGenerator } from "./memory-pass.ts";
+
+describe("the two night reviews", () => {
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const helper = source.slice(source.indexOf("const restNight ="), source.indexOf("const routineTexts ="));
+  const run = new Function("scope", ts.transpileModule(`with (scope) { ${helper} return restNight("bot", quick); }`, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
+  }).outputText) as (scope: object) => NoteGenerator | null;
+
+  const review = (driverKind: string, model: string, generateText: ReturnType<typeof vi.fn>, nightReviews = new WeakSet()) => {
+    const own = driverKind !== "claudeAgent";
+    const instance = { instanceId: "main", driverKind, enabled: true, textModel: "grok-4.7", generateText };
+    return run({
+      store: { bot: () => ({}) }, ownNoteEngine: () => own, quick: own ? {} : { model, effort: "medium" },
+      botAccounts: { resolve: () => ({ instanceId: "main", model }), noteAccount: () => ({ instanceId: "main", available: true }) },
+      registry: { get: () => instance, instances: () => [instance] }, noteGenerator, nightReviews, rateLimitsByInstance: new Map(), signedOutHelpers: new Set(),
+    });
+  };
+
+  it.each([["claudeAgent", "claude-opus-5-6"], ["codex", "gpt-6.3-astra"]])("asks the selected %s model without tools", async (driver, model) => {
+    const call = vi.fn(async () => "ok");
+    const signal = new AbortController().signal;
+    await review(driver, model, call)!("question", signal, undefined, 300_000, "system");
+    const separate = driver === "claudeAgent";
+    expect(call).toHaveBeenCalledExactlyOnceWith(separate ? "question" : "system\n\nquestion", {
+      signal, timeoutMs: 300_000, ephemeral: true, lean: true, ...(separate ? { system: "system" } : {}),
+      quick: { model, ...(separate ? { effort: "medium" } : {}) },
+    });
+  });
+
+  it("leaves choices alone when the fixed helper cannot run the selected model", () => {
+    expect(review("grokAgent", "grok-5", vi.fn())).toBeNull();
+  });
+
+  it("never replaces a missing reviewer with another engine, but still routes ordinary helpers", async () => {
+    const nightReviews = new WeakSet();
+    const direct = vi.fn(async () => { throw new Error("unavailable"); });
+    const instance = { driverKind: "claudeAgent", generateText: direct };
+    const fallback = vi.fn(async () => "another answer");
+    const code = source.slice(source.indexOf("    if (LIMIT_TRACK_DRIVERS.includes(instance.driverKind))"), source.indexOf("    return instance;", source.indexOf("    settleSizeRefusals(instance.adapter)")));
+    new Function("scope", ts.transpileModule(`with (scope) { ${code} }`, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
+    }).outputText)({ instance, LIMIT_TRACK_DRIVERS: [instance.driverKind], nightReviews, planModels: { attach: () => Object.assign(instance, { generateText: fallback }) } });
+    const ask = review(instance.driverKind, "claude-opus-5-6", instance.generateText, nightReviews)!;
+    await expect(ask("question", new AbortController().signal)).rejects.toThrow("unavailable");
+    expect(fallback).not.toHaveBeenCalled();
+    await expect(instance.generateText()).resolves.toBe("another answer");
+  });
+});
+
 describe("the undo route", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const from = "    m = path.match(/^\\/api\\/bots\\/([\\w-]+)\\/memory\\/clean\\/undo$/);";

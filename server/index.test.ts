@@ -19,6 +19,7 @@ import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES } from "./attachments.ts";
 import { defaultComputerForNewBot } from "./local-routing.ts";
 import { readDecisions } from "./decision-log.ts";
 import { spawnHarness as spawn, harnessFetch as fetch, harnessToken } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { agentsHeaders } from "./testing/agents-caller.ts";
 import { roomResponders } from "./store.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -29,7 +30,7 @@ import { PC_LOAD_MS } from "./pc-load.ts";
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_CLAUDE_CLI = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 
 let child: ChildProcess;

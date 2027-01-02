@@ -23,6 +23,7 @@ const group: Group = {
 };
 
 let tall = 3_000;
+let wide = 560;
 let unmount: () => Promise<void>;
 const observers = new Set<() => void>();
 class Source {
@@ -49,6 +50,7 @@ async function mount(view: "chat" | "group", thread = bot) {
     : new Promise<Response>(() => {}))));
   const transcript = (box: Element) => box.hasAttribute("data-orbit-transcript");
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? VIEW : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? wide : 0; });
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return transcript(this) ? tall : 0; });
   vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(function (this: HTMLElement, to?: ScrollToOptions | number) {
     this.scrollTop = Math.max(0, Math.min(Number(Object(to).top ?? 0), this.scrollHeight - this.clientHeight));
@@ -88,6 +90,7 @@ afterEach(async () => {
   await unmount();
   observers.clear();
   tall = 3_000;
+  wide = 560;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -326,6 +329,20 @@ describe.each(["chat", "group"] as const)("a %s at its newest message", (view) =
     chat.scrollTop = tall - VIEW;
     await wheel(chat, chat, -5, 0, 14_000);
     await grow(120);
+    expect(below(chat)).toBe(0);
+  });
+
+  it("stays at the end when widening the chat moves scrollTop during layout reflow", async () => {
+    const chat = await mount(view);
+    await act(async () => {
+      // Side pane replaced by narrower Group details: chat widens, a picture grows taller,
+      // and the browser shifts scrollTop up while firing scroll before ResizeObserver.
+      wide = 920;
+      tall = 3_115;
+      chat.scrollTop = 2_340;
+      chat.dispatchEvent(new Event("scroll"));
+    });
+    await grow(0);
     expect(below(chat)).toBe(0);
   });
 });

@@ -14,7 +14,7 @@ import { mapClashes } from "@/lib/map-tree";
 import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { chipEffortLabel } from "@/lib/model-chip";
-import { fileOpen, openFile } from "@/lib/open-file";
+import { openProjectFile } from "@/lib/open-file";
 import type { KeptTab } from "@/lib/show-pane";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
@@ -66,17 +66,6 @@ function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, shut: Read
   }
   for (const path of dir.files) if (!query || sameName(path).includes(query)) out.push({ path, depth });
   return out;
-}
-
-// A Dockerfile, .gitignore or page has no text ending: its first bytes say whether it shows as text.
-async function readsAsText(src: string) {
-  try {
-    const res = await fetch(src);
-    const reader = res.ok ? res.body?.getReader() : undefined;
-    const first = await reader?.read();
-    void reader?.cancel();
-    return !!first && (first.done || !first.value.includes(0));
-  } catch { return false; }
 }
 
 // The last snapshot per chat and project: a reopened Code shows it while its stream starts.
@@ -294,9 +283,7 @@ export const CodePane = keptPane(function CodePane({ botId, threadId, project, m
   };
   const tap = (path: string, at?: string | null) => {
     const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path, ...at && { sha: at } })}`;
-    const open = fileOpen(path);
-    if (open !== "download" && open !== "page") return openFile({ threadId, path, src });
-    void readsAsText(src).then(text => openFile({ threadId, path, src, text }));
+    openProjectFile({ threadId, path, src });
   };
   const marks = new Map<string, string[]>();
   for (const worker of workers) for (const file of worker.files) marks.set(file.path, [...marks.get(file.path) ?? [], worker.id]);

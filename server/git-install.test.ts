@@ -85,6 +85,13 @@ describe.runIf(process.platform === "win32")("Git beside a first install", () =>
     }
   }, 60_000);
 
+  it("goes beside a Git that another install put there meanwhile", () => {
+    const { root, go, git } = run("meanwhile", { unpack: "$null = New-Item -ItemType Directory (Join-Path $programs 'Git\\cmd'); Set-Content (Join-Path $programs 'Git\\cmd\\git.exe') 'theirs'" });
+    expect(go().status).toBe(0);
+    expect(readFileSync(git, "utf8").trim()).toBe("theirs");
+    expect(readdirSync(join(root, "Programs")).sort()).toEqual(["Git", "Git-wink-made-up-id"]);
+  }, 60_000);
+
   it("is found before a Git that does not answer, which stays", () => {
     const { root, go } = run("beside", { install: GIT_BESIDE });
     const broken = join(root, "broken", "git.exe");

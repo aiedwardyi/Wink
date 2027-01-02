@@ -23,6 +23,7 @@ import { trackButton, trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { lazyView } from "@/lib/stale-build";
 import { LazyView } from "./LazyView";
 import { GitLine, INSTALL_ROW, InstallRow, InstallRowText } from "./InstallRow";
+import { isPhone } from "@/lib/phone-swipe";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = new Map<string, MessageKey>([
@@ -58,12 +59,20 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
 }) {
   const { t } = useI18n();
   const canInstall = Boolean(window.ogb?.openEngineInstall);
+  const phone = !window.ogb && isPhone();
   const macInstall = canInstall && window.ogb?.platform === "darwin";
   const commandsId = useId();
   const pasteOwner = useInstallPasteOwner();
   const pasteId = (id: string) => `${commandsId}/${id}`;
   const commandList = useRef<HTMLDivElement>(null);
-  const [commands, setCommands] = useState(!canInstall);
+  const [commands, setCommands] = useState(!canInstall && !phone);
+  const [pickedCommand, setPickedCommand] = useState<{ id: string; press: number } | null>(null);
+  const pendingCommand = useRef<string | null>(null);
+  const revealCommand = (id?: string | null) => {
+    const list = commandList.current;
+    const target = id ? list?.querySelector<HTMLElement>(`[data-engine-command="${id}"]`) : list?.querySelector<HTMLElement>(":scope > *");
+    revealOnOpen(target ?? null);
+  };
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [pasteStatuses, setPasteStatuses] = useState<Record<string, "opened" | "copied" | undefined>>({});
   const [installSignIn, setInstallSignIn] = useState<Record<string, InstallSignIn | undefined>>({});
@@ -85,8 +94,8 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
   const primary = detected.length ? detected : supported.filter((instance) => instance.driverKind === fallback);
   const recommended = olderMac ? primary[0] : primary.find((instance) => instance.driverKind === "claudeAgent");
   const others = engines.filter((instance) => !primary.includes(instance));
-  // Sign-in lives on the rows above, so commands only cover installs.
-  const missing = supported.filter(needsCli);
+  // Sign-in lives on the rows above, so commands only cover installs on a computer.
+  const missing = phone ? [] : supported.filter(needsCli);
   const commandRows = missing.filter((instance) => runs[instance.driverKind]?.status !== "installing");
   const [asking, setAsking] = useState(false);
   const ask = async () => {
@@ -105,7 +114,16 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
     if (busy[id]) return;
     const resultOfPress = trackButton("engine-install", id);
     const command = installCommandFor(instance.install, instance.installHost);
-    if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
+    if (!canInstall || !command) {
+      trackOnboard("commands");
+      setPickedCommand((current) => ({ id, press: (current?.press ?? 0) + 1 }));
+      if (commands && !hiddenInstall) revealCommand(id);
+      else {
+        pendingCommand.current = id;
+        setCommands(true);
+      }
+      return;
+    }
     trackOnboard("installing", instance.driverKind);
     trackFeature("engine.connect", { kind: instance.driverKind });
     await start(instance, command, resultOfPress);
@@ -164,6 +182,12 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
       return <div key={instance.instanceId} data-engine-connect={instance.instanceId} className={rowClassName}>
         {mark}{instance.displayName}
         <span className={secondaryClassName}>{t("engineConnect.needsNewerMac")}</span>
+      </div>;
+    }
+    if (phone && needsCli(instance)) {
+      return <div key={instance.instanceId} data-engine-connect={instance.instanceId} className={rowClassName}>
+        {mark}{instance.displayName}
+        <span className={secondaryClassName}>{t("engines.signInFromComputer")}</span>
       </div>;
     }
     const installed = instance.snapshot.state === "available";
@@ -264,16 +288,22 @@ export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified,
       <div className="flex flex-col">{others.map((instance) => <Fold key={instance.instanceId} open={!folded.includes(instance)} soft>
         <div className={cn("transition-[padding]", instance !== shownOthers.at(-1) && "pb-2", hiddenInstall && !showOthers && instance === shownOthers[0] && shown.length > shownOthers.length && "pt-2")}>{row(instance)}</div>
       </Fold>)}</div>
-      {missing.length > 0 && <Fold open={commands && !hiddenInstall} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
+      {missing.length > 0 && <Fold open={commands && !hiddenInstall} onOpened={() => { const id = pendingCommand.current; pendingCommand.current = null; revealCommand(id); }}>
         <div ref={commandList} id={commandsId} data-engine-connect-commands className="mt-4 flex flex-col gap-2.5">
-          {commandRows.map((instance) => <EngineSetup key={instance.instanceId} instance={instance} copyOnly={Boolean(runs[instance.driverKind])}
-            onInstall={() => void start(instance, installCommandFor(instance.install, instance.installHost)!)} />)}
+          {commandRows.map((instance) => {
+            const marked = pickedCommand?.id === instance.instanceId ? pickedCommand.press : undefined;
+            return <div key={instance.instanceId} data-engine-command={instance.instanceId} data-engine-command-marked={marked} className={cn("relative rounded-xl transition-shadow", marked && "ring-2 ring-accent/70")}>
+              {marked && <span key={marked} aria-hidden="true" className="arrival-glow pointer-events-none absolute -inset-1 rounded-xl" />}
+              <EngineSetup instance={instance} copyOnly={Boolean(runs[instance.driverKind])}
+                onInstall={() => void start(instance, installCommandFor(instance.install, instance.installHost)!)} />
+            </div>;
+          })}
         </div>
       </Fold>}
     </div>
     {(missing.length > 0 || gitUnderRow || askBelow) && <div className="mt-4 flex shrink-0 flex-wrap md:mt-3 short:mt-2 items-center justify-center gap-1">
       {askBelow && askAgain("px-2 py-1 text-[12px] text-ink-secondary hover:text-ink")}
-      {(missing.length > 0 || gitUnderRow) && <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => setCommands((current) => !current)}
+      {(missing.length > 0 || gitUnderRow) && <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => { pendingCommand.current = null; if (commands) setPickedCommand(null); setCommands((current) => !current); }}
         className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t(commands ? "engineConnect.hideCommands" : "engineConnect.commands")}</button>}
       {(folded.length > 0 || (hiddenInstall && showOthers)) && <button type="button" aria-expanded={showOthers} onClick={() => setShowOthers((current) => !current)}
         className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("engineConnect.others")}</button>}

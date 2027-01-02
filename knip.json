@@ -53,6 +53,7 @@
     "relay/vitest.config.ts",
     "cloudflare/composio-broker/vitest.config.ts",
     "scripts/dead-code-probe.mjs",
+    "build/list-files.mjs",
     "scripts/after-pack.mjs",
     "scripts/bench-late-reports.mjs",
     "scripts/bench-observation.ts",

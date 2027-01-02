@@ -101,6 +101,46 @@ describe("with one AI installed and signed out", () => {
   });
 });
 
+describe("with a sign-in for another AI left open", () => {
+  const grok: InstanceInfo = { ...signedOut, instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", loginState: "pending" };
+  const connect = () => document.querySelector("main [data-engine-connect], main h1");
+
+  it.each(["PC", "phone"])("asks for the first bot's name once Claude is ready on a %s", async (device) => {
+    if (device === "phone") { vi.stubGlobal("ogb", undefined); asPhone(); }
+    await answer(signedOut, grok);
+    expect(nameBox()).toBeNull();
+    expect(connect()).not.toBeNull();
+    await answer(ready, grok);
+    await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+    expect(connect()).toBeNull();
+  });
+
+  it("asks for it after a reload too", async () => {
+    await act(async () => root.unmount());
+    localStorage.clear();
+    localStorage.setItem("omb-onboarding-done", "true");
+    root = createRoot(host);
+    await act(async () => root.render(createElement(App)));
+    await act(async () => {
+      store.dispatch!({ type: "instances", instances: [ready, grok] });
+      store.dispatch!({ type: "connected", value: true });
+      store.dispatch!({ type: "hydrate", bots: [], groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+    });
+    await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  });
+
+  it("keeps the code of one started after Claude was ready on screen", async () => {
+    await answer({ ...claude, snapshot: { state: "checking" } });
+    await click("[data-board-button]");
+    await answer(ready);
+    for (let time = 0; time < 2; time++) {
+      await answer(ready, grok);
+      expect(nameBox()).toBeNull();
+      expect(document.querySelector('main [data-engine-connect="grok"]')).not.toBeNull();
+    }
+  });
+});
+
 describe("while this PC is still finding its AIs", () => {
   const typeName = () => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(nameBox(), "Scout");

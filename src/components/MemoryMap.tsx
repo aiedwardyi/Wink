@@ -2,7 +2,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { Activity, Archive, BookOpen, Brain, ChevronDown, ChevronRight, FileText, Moon, Pencil, Repeat, Sparkle, X } from "lucide-react";
 import type { AppState, Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { attachedFilePreview, linkWords } from "@/lib/composer-attachments";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
+import { replySnippet } from "@/lib/replies";
 import type { MovedOut, RestRow, RestRun } from "@/lib/memory-clean";
 import { memoryMap, LEARNED_SHOWN, type MemoryFact } from "@/lib/memory-map";
 import { memoryLineText } from "@/lib/memory-recent";
@@ -54,6 +56,13 @@ const MOVED = { ...KINDS.resting, name: "bot.memoryMovedOut", hint: "bot.memoryM
 const answered = new WeakSet<object>();
 
 const REST_KINDS = { "go-ahead": "bot.restKindGoAhead", choice: "bot.restKindChoice", note: "bot.restKindNote" } as const;
+
+// firstLine() in task-state-fold can cut an opening tag off before its closer
+const RAW_TAG = /<\/?(?:attached-image|attached-file|pasted-text)\b[^>]*>?/g;
+function workingText(raw: string, fallback = true): string {
+  const plain = linkWords(attachedFilePreview(raw)).replace(RAW_TAG, "").trim();
+  return plain || (fallback ? replySnippet(raw).replace(RAW_TAG, "").trim() : "");
+}
 
 let seed = 7;
 const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
@@ -167,6 +176,8 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
   const map = useMemo(() => memoryMap(text, bot.messages), [text, bot.messages]);
   const day = new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" });
   const task = currentTask(bot);
+  const goal = task ? workingText(task.goal) : "";
+  const nextAction = task ? workingText(task.nextAction, false) : "";
   const done = task?.plan.filter((step) => step.status === "done").length ?? 0;
   const total = task?.plan.length ?? 0, bars = Math.min(total, 12);
   const lit = done === total ? bars : done && Math.min(bars - 1, Math.max(1, Math.round((done / total) * bars)));
@@ -476,14 +487,14 @@ export function MemoryMap({ bot, text, topics, target, active, loading = false, 
                 <div className="mm-sec-head"><Activity size={16} aria-hidden="true" /><span className="mm-sec-name">{t("bot.memoryWorking")}</span><span className="mm-sec-hint">{t("bot.memoryWorkingHint")}</span></div>
                 {task ? (
                   <div className="mm-task">
-                    <div className="mm-task-goal" title={task.goal}>{task.goal}</div>
+                    <div className="mm-task-goal" title={goal}>{goal}</div>
                     {task.plan.length > 0 && (
                       <>
                         <div className="mm-steps" aria-hidden="true">{Array.from({ length: bars }, (_, index) => <i key={index} data-done={index < lit || undefined} data-now={index === now || undefined} />)}</div>
                         <div className="mm-task-meta">{t("bot.memoryTaskSteps", { done, total: task.plan.length })}</div>
                       </>
                     )}
-                    {task.nextAction.trim() && <div className="mm-task-next">{t("bot.memoryTaskNext", { action: task.nextAction })}</div>}
+                    {nextAction && <div className="mm-task-next">{t("bot.memoryTaskNext", { action: nextAction })}</div>}
                   </div>
                 ) : <div className="mm-empty">{t("bot.memoryWorkingIdle")}</div>}
               </div>

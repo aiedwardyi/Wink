@@ -81,7 +81,7 @@ describe("peer user replies", () => {
     expect(texts().at(-1)?.comm).toBeUndefined();
     expect(work).not.toHaveBeenCalled();
     expect(answer).toHaveBeenCalledExactlyOnceWith(bot.id, expect.stringContaining(line.text!), expect.objectContaining({
-      threadId: bot.threadId, cardContinuation: true, webReader: true, rootStart: { kind: "inherit-thread" }, excludeMessageIds: [line.id],
+      threadId: bot.threadId, cardContinuation: true, asOwner: true, rootStart: { kind: "inherit-thread" }, excludeMessageIds: [line.id],
     }));
   });
 
@@ -205,14 +205,13 @@ describe("peer user replies", () => {
   });
 
   it.each([
-    ["Can you verify the fix visually?", false], ["Can you take a screenshot?", false],
-    ["Can you explain why?", true], ["어느 브랜치인가요?", true],
-  ] as const)("only joins a plain question to a running answer: %s", (line, joins) => {
+    ["Did the duet change?", true], ["???", true], ["Can you explain why?", false], ["Take a screenshot.", false],
+  ] as const)("counts only the same line or a nudge as answered by the running turn: %s", (line, same) => {
     end();
     joined();
     finish();
     drain();
-    expect(answering(bot.threadId, line)).toBe(joins);
+    expect(answering(bot.threadId, line)).toBe(same);
   });
 
   it("keeps the rest of a batch if an answer arrives during preparation", async () => {

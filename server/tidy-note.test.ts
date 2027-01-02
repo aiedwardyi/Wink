@@ -771,7 +771,7 @@ describe("which session gets it", () => {
     };
     const scope = {
       store, joinedRoomThreads: new Set<string>(), providerEvents: { origin: new Map() }, turnSeeds: new Map(), outgrewFirstPrompt, staleTurnEvent: () => false,
-      registry: { get: () => ({ adapter: { sessionSystem: () => "original" } }) }, systemSeeds: new Map(), restBack: { settled: vi.fn() }, ...patch,
+      registry: { get: () => ({ adapter: { sessionSystem: () => "original" } }) }, systemSeeds: new Map(), restBack: { settled: vi.fn() }, memoryLookup: { shortened: vi.fn() }, ...patch,
     };
     const run = new Function("scope", `with (scope) { ${code}; return { oweChat }; }`)(scope);
     const event = { type: "session.compacted", threadId: "chat", turnId: "turn", providerInstanceId: "claude", sessionId: "s1", point: 67_000, ...said };

@@ -24,10 +24,11 @@ import { ModelPickerControl } from "./ModelPicker";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import { saveModelPickerView } from "@/lib/model-picker-view";
 import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "../../server/testing/harness-auth.ts";
+import { freePort } from "../../server/testing/ports.ts";
 import { createFixtureHome, removeTestData } from "../../server/testing/test-home.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "../../server");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const FAULTS = ["policy", "hangs", "eacces", "silent"] as const;
 const DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"];

@@ -82,6 +82,8 @@ export interface LiveEventsHandlers {
   /** The server's clock off each hello and ping, and when a hello was asked for; undefined from a server that sends none. */
   onServerTime?: (now?: number, moved?: number, asked?: number) => void;
   screens?: boolean;
+  /** Reuse this tab's primary /api/events stream when one is already open, avoiding an extra HTTP/1.1 slot. */
+  share?: boolean;
   staleMs?: number;
   retryMinMs?: number;
   retryMaxMs?: number;
@@ -210,6 +212,14 @@ export function runOrReport(run: () => void) {
   try { run(); } catch (error) { queueMicrotask(() => { throw error; }); }
 }
 
+interface SharedLiveSub {
+  onFrame: (frame: LiveFrame) => void;
+  refresh: (onlyUnloaded?: boolean) => void;
+  loaded: boolean;
+}
+let primaryStreams = 0;
+const sharedSubs = new Set<SharedLiveSub>();
+
 /**
  * Open and supervise one live stream. The returned function owns all cleanup:
  * after it runs, no EventSource, reconnect timer, or browser listener remains.
@@ -220,12 +230,34 @@ export function openLiveEvents(
   handlers: LiveEventsHandlers,
   platformOverrides: Partial<LiveEventsPlatform> = {},
 ) {
+  if (handlers.share && primaryStreams > 0 && !platformOverrides.createEventSource) {
+    let stopped = false;
+    const sub: SharedLiveSub = {
+      onFrame: handlers.onFrame,
+      loaded: false,
+      refresh: (onlyUnloaded = false) => {
+        if (stopped || (onlyUnloaded && sub.loaded)) return;
+        void Promise.resolve(handlers.onSnapshotRequired()).then((ok) => {
+          if (ok) sub.loaded = true;
+        }, () => {});
+      },
+    };
+    sharedSubs.add(sub);
+    sub.refresh(false);
+    const stop = () => {
+      stopped = true;
+      sharedSubs.delete(sub);
+    };
+    return Object.assign(stop, { reconnect: () => sub.refresh(false), lost: () => {} });
+  }
   const platform = browserPlatform(platformOverrides);
   if (!platform) {
     handlers.onError?.();
     const stop = () => {};
     return Object.assign(stop, { reconnect: stop, lost: stop });
   }
+  const isPrimary = !handlers.share && handlers.screens !== false && !platformOverrides.createEventSource;
+  if (isPrimary) primaryStreams += 1;
 
   const local = globalThis.location !== undefined && onThisPc();
   const online = () => local || platform.isOnline();
@@ -283,10 +315,14 @@ export function openLiveEvents(
 
   const replay: LiveFrame[] = [];
   let replayCursor: string | undefined;
+  const deliver = (frame: LiveFrame) => {
+    runOrReport(() => handlers.onFrame(frame));
+    if (isPrimary) for (const sub of sharedSubs) runOrReport(() => sub.onFrame(frame));
+  };
   const showReplay = () => {
     if (replayCursor) cursor = replayCursor;
     replayCursor = undefined;
-    for (const frame of replay.splice(0)) runOrReport(() => handlers.onFrame(frame));
+    for (const frame of replay.splice(0)) deliver(frame);
   };
 
   const closeSource = () => {
@@ -360,6 +396,7 @@ export function openLiveEvents(
       noteSse("open");
       retryAvatars();
       handlers.onOpen?.(lost);
+      if (isPrimary) for (const sub of sharedSubs) sub.refresh(true);
       lost = false;
     };
     current.onerror = () => {
@@ -395,6 +432,7 @@ export function openLiveEvents(
         // this socket died mid-replay. A failed resume has no replay, but its
         // cursor is safe only after the consumer's replacement snapshot loads.
         if (frame.resumed === false) {
+          if (isPrimary) for (const sub of sharedSubs) sub.refresh(false);
           const generation = ++snapshotGeneration;
           pendingSnapshot = {
             generation,
@@ -464,7 +502,7 @@ export function openLiveEvents(
       // through onSnapshotRequired and receive only numbered application data.
       if (frame.kind === "hello") return;
       const shown = cursorSeq(event.lastEventId) <= replayedThrough ? { ...frame, replayed: true } : frame;
-      runOrReport(() => handlers.onFrame(shown));
+      deliver(shown);
       if (cursorSeq(event.lastEventId) >= replayedThrough) finishReplay();
     };
   };
@@ -552,6 +590,7 @@ export function openLiveEvents(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    if (isPrimary) primaryStreams = Math.max(0, primaryStreams - 1);
     clearInterval(staleTimer);
     clearRetry();
     clearWakeQuiet();

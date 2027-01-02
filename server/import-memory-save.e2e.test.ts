@@ -8,6 +8,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +38,7 @@ async function boot() {
   mkdirSync(holds);
   const environment = { FAKE_CLAUDE_PROMPT_LOG: prompts, FAKE_CLAUDE_HOLD_DIR: holds };
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { claude: { driver: "claudeAgent", environment, config: { cli: CLI, fullAuto: true } } } }));
-  const port = 30800 + Math.floor(Math.random() * 10_000);
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, OMB_PORT: String(port), SPAWN_LOG: log };
   if (process.env.PATH) env.PATH = process.env.PATH;

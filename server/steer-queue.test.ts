@@ -50,12 +50,13 @@ import { startQueuedTurn } from "./chat-error.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
 import { fragile } from "./testing/fragile.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 const FAKE_MSP_CLI = join(SERVER_DIR, "testing", "fake-msp-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 
 // ── unit: the queue module against a fake store ────────────────────────
@@ -174,7 +175,7 @@ describe("steer-queue module", () => {
     const list = readFileSync(bots, "utf8");
     const saved = [{ botId, threadId, items: [{ messageId: "waiting-1", seq: 1, text: "Book the room", prompt: "Book the room", waited: true }] }];
     writeFileSync(file, JSON.stringify(saved));
-    writeFileSync(bots, list.slice(0, -20));
+    writeFileSync(bots, list.slice(0, 20));
     const start = () => {
       _resetSteerQueue();
       initializeSteerQueue(new Store(selection));

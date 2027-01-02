@@ -171,6 +171,22 @@ describe("folders pane paths", () => {
     expect(read("At 12:30.md")).toBe("A");
   });
 
+  it("hands out a file to read, and nothing but the folder's own files", async () => {
+    put("notes.html", "<b>hi</b>");
+    put("garden.png", "png");
+    put(".git/config", "secret");
+    const raw = (path: string) => fetch(`${base}/raw?${new URLSearchParams({ path })}`);
+    const page = await raw("notes.html");
+    expect(await page.text()).toBe("<b>hi</b>");
+    expect(Object.fromEntries(["content-type", "x-content-type-options", "content-security-policy"].map((name) => [name, page.headers.get(name)])))
+      .toEqual({ "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "content-security-policy": "sandbox" });
+    expect((await raw("garden.png")).headers.get("content-type")).toBe("image/png");
+    symlinkSync(outside, join(root, "link"), "junction");
+    for (const [path, status] of [["", 404], ["3_증빙서류", 404], ["gone.txt", 404], ["../elsewhere/private/secret.txt", 400], [".git/config", 403], ["link/private/secret.txt", 403]] as const) {
+      expect((await raw(path)).status, path).toBe(status);
+    }
+  });
+
   it("refuses a link or junction that leads outside the bot folder", async () => {
     symlinkSync(outside, join(root, "link"), "junction");
     expect((await get("list")).body.entries.map((entry) => entry.name)).not.toContain("link");

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 
-import { callQuitAndInstall } from "../app-quit.mjs";
+import { callQuitAndInstall, isCheckedInstaller } from "../app-quit.mjs";
 import { translate } from "../i18n.mjs";
 import * as updateChannel from "../update-channel.mjs";
 import { createUpdaterCoordinator, isNewerVersion } from "../updater-coordinator.mjs";
@@ -174,6 +174,8 @@ export function launch(t, {
     createUpdaterCoordinator,
     ERROR_SITES,
     callQuitAndInstall,
+    isCheckedInstaller,
+    readFile: fs.promises.readFile,
     ...updateChannel,
     require: (id) => {
       assert.equal(id, "./vendor/electron-updater.cjs");

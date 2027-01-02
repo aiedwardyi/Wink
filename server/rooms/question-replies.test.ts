@@ -178,7 +178,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         ...ownLineDeps({ store }),
         post: undefined, turn: undefined, spoken: new Set(), asked: undefined, guest: false, restBack, workspace: "room",
         webhook: false, unshared: false, session: undefined, member, vote: member.snapshot, sharing: [], ownTurn: { from: { botId: member.bot.id }, ask: false }, group, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
-        cardContinuation: undefined, dispatchedInstructionId: line.id, answering: line.id, riders: [], roomNotes: [], onlyTyped, unreadLines, history: [],
+        cardContinuation: undefined, dispatchedInstructionId: line.id, answering: line.id, riders: [], roomNotes: [], roomRecall: { notes: [] }, onlyTyped, unreadLines, history: [],
         bus: { subscribe(fn: (event: object) => void) { listeners.add(fn); return () => listeners.delete(fn); } },
         instance, providerReload: {
           started(slot: string) { captured.set(slot, member.bot.id); return instance; }, settled: noop,
@@ -187,7 +187,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
           if (captured.get(slot) === id) busy.add(id);
           if (busy.size === 2) ready.resolve();
         },
-        cfg: {}, RoomTurnDeadline, roomTurnTimeoutMessage, roomTurnTimeoutMinutes: () => 1,
+        limitedStarts: new Set(), cfg: {}, RoomTurnDeadline, roomTurnTimeoutMessage, roomTurnTimeoutMinutes: () => 1,
         roomStallCompletions: new RoomTurnStallRegistry(), watchdog: { watch: noop, settle: noop },
         ownTurnReply, staleTurnEvent: () => false, stoppedTurnEnd: () => undefined, authority: undefined, chainAsk: undefined, requestId: undefined, workers: { delivered: noop }, deliverWake: false, lane: false, hop: 0,
         rootId: null, rootForStart: noop, verifyDoc: { fixTurn: noop }, text: line.text, typed: true,

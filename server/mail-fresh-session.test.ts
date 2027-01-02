@@ -3,6 +3,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { closedAskNotes } from "./ask-user.ts";
+import { recallTurn } from "./memory-lookup.ts";
 import { DATA_DIR } from "./config.ts";
 import * as context from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
@@ -120,7 +121,7 @@ it.each([[false, false], [true, false], [false, true]])("delivers a full reply o
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text, requeued: false,
       registration: undefined, continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), joinedRoomThreads: new Set(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: undefined, durableTaskRecordText: "",
-      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, opensHostFiles: () => false, LIMIT_TRACK_DRIVERS: [],
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, supportsWorkspaceFiles: () => false, recallTurn, memoryLookup: {}, opensHostFiles: () => false, LIMIT_TRACK_DRIVERS: [],
       accounts: { snapshot: [] }, workerTurns: { capture, settled() {} },
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       persona: "Verify the delegated work.", cwd: ".", projectFolderPrompt: () => "", projectNotesPrompt: () => "",

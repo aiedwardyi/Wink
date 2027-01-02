@@ -12,7 +12,7 @@ import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { augmentedPath, resolveCliSpawn, splitCliString } from "../../env-path.ts";
 import { isWslCommand, wslProbeAllowed } from "../../wsl-gate.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
-import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
+import { accountLabel, SIGN_IN_ANSWER_MS, storedAccount, storedSignIn } from "../auth-status.ts";
 
 export const STATIC_MUSE_MODELS: ModelCatalog = {
   default: "muse-ember-1.1",
@@ -143,15 +143,15 @@ function wslExePath(): string {
  * anything else (no WSL, cold-boot timeout, missing file) reads as logged
  * out. The spawn env carries the augmented PATH (System32 first) rather
  * than the inherited GUI one. */
-async function probeWslMuseAuth(env: NodeJS.ProcessEnv): Promise<boolean> {
+async function probeWslMuseAuth(env: NodeJS.ProcessEnv): Promise<boolean | undefined> {
   // A passive probe must not boot WSL just to read a file inside it.
   if (!await wslProbeAllowed()) return false;
   return new Promise((resolve) => {
     execFile(wslExePath(), ["sh", "-c", 'test -f "${XDG_CONFIG_HOME:-$HOME/.config}/muse/auth.json"'], {
-      timeout: 10_000,
+      timeout: SIGN_IN_ANSWER_MS,
       windowsHide: true,
       env,
-    }, (error) => resolve(!error));
+    }, (error) => resolve(!error ? true : error.killed || error.code === "ETIMEDOUT" ? undefined : false));
   });
 }
 
@@ -160,7 +160,7 @@ async function probeWslMuseAuth(env: NodeJS.ProcessEnv): Promise<boolean> {
 export function museIsAuthenticated(
   env: Record<string, string | undefined>,
   _config?: unknown,
-  overrides?: { nativeOnly?: boolean; platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean },
+  overrides?: { nativeOnly?: boolean; platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean | undefined | Promise<boolean | undefined> },
 ): boolean | undefined | Promise<boolean | undefined> {
   if (nonBlank(env.META_API_KEY)) return true;
   const signedIn = () => storedSignIn(museAuthPath(env), (text) => {
@@ -183,7 +183,8 @@ export function museIsAuthenticated(
     // An unreadable native file stays unknown unless WSL is signed in.
     try {
       const probe = (overrides?.probeWslAuth ?? probeWslMuseAuth)({ ...env, PATH: augmentedPath() });
-      return probe instanceof Promise ? probe.then((ready) => ready || native, () => native) : probe || native;
+      const merge = (ready: boolean | undefined) => (ready === true ? true : ready === undefined ? undefined : native);
+      return probe instanceof Promise ? probe.then(merge, () => native) : merge(probe);
     } catch {
       return native;
     }

@@ -120,7 +120,7 @@ import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
 import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage, useTranscriptHead } from "@/lib/message-pages";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, underFinger, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, FINGER_LEAVES_BOTTOM, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, underFinger, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { holdUnderStrip, rememberReadingPlace } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
@@ -1692,9 +1692,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   });
   const showLater = () => advanceLater(true, true);
 
-  const atEnd = () => {
+  const fingerSlack = phone ? FINGER_LEAVES_BOTTOM : BOTTOM_FOLLOW_THRESHOLD;
+  const atEnd = (within = BOTTOM_FOLLOW_THRESHOLD) => {
     const el = scrollRef.current;
-    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_FOLLOW_THRESHOLD;
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < within;
   };
   // every gesture back at the end resumes here, so a revealing box holds follow off until the reader scrolls the chat
   const resumeFollow = (back: boolean) => {
@@ -1821,7 +1822,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           else if (turn < -4) {
             reaching.current = false;
             advanceLater(true);
-            resumeFollow(atEnd());
+            resumeFollow(atEnd(fingerSlack));
           }
           // a slow finger's small steps add up before the mark moves along
           if (Math.abs(turn) > 4) touchY.current = y;
@@ -1837,13 +1838,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           const scrollTop = el.scrollTop;
           touchTop.current = Math.max(touchTop.current, scrollTop);
           const reachedTop = touchTop.current > 0 && scrollTop <= 0;
-          if (reaching.current && (reachedTop || touchTop.current - scrollTop >= BOTTOM_FOLLOW_THRESHOLD)) breakFollow();
+          if (reaching.current && (reachedTop || touchTop.current - scrollTop >= fingerSlack)) breakFollow();
           advanceLater(scrollTop > previousScrollTop.current);
           const resume = shouldResumeBottomFollow({
             following: followRef.current,
             previousScrollTop: previousScrollTop.current,
             scrollTop,
             distanceFromBottom: el.scrollHeight - scrollTop - el.clientHeight,
+            within: fingerSlack,
           });
           previousScrollTop.current = scrollTop;
           resumeFollow(resume && !reaching.current);

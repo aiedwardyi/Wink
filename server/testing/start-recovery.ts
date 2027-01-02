@@ -8,6 +8,7 @@ import { closeMessageDb } from "../message-db.ts";
 import { Store } from "../store.ts";
 import { waitForExit } from "./cleanup.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./harness-auth.ts";
+import { freePort } from "./ports.ts";
 import { testHome } from "./test-home.ts";
 
 export const root = resolve(import.meta.dirname, "../..");
@@ -36,7 +37,7 @@ export function seed<T>(make: (store: Store) => T, environment = {}): T {
 }
 
 export async function boot(exitAt?: string, waitFor: "health" | "exit" = "health", environment = {}) {
-  const base = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
+  const base = `http://127.0.0.1:${await freePort()}`;
   let stderr = "";
   const started = child = spawnHarness(process.execPath, [...exitAt ? ["--import", new URL("./exit-at-hook.ts", import.meta.url).href] : [], join(root, "server", "index.ts")], {
     cwd: root,

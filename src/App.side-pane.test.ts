@@ -20,7 +20,7 @@ const card = { v: 1, runId: "run", owner: "b1", site: "localhost:5173/pricing", 
 const chats = {
   bots: [
     { id: "b1", threadId: "t1", name: "Scout", messages: [{ id: "m1", role: "bot", kind: "note", text: "", at: 1, verify: card }], modelSelection: { instanceId: "inst", model: "m" } },
-    { id: "b2", threadId: "t2", name: "Juno", messages: [], modelSelection: { instanceId: "inst", model: "m" } },
+    { id: "b2", threadId: "t2", name: "Juno", messages: [{ id: "m2", role: "bot", kind: "text", text: "Seeds are in", at: 1 }], modelSelection: { instanceId: "inst", model: "m" } },
   ],
   groups: [{ id: "g1", threadId: "gt1", name: "Crew", memberIds: ["b1"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: [] }],
 };
@@ -133,6 +133,25 @@ describe("side pane", () => {
     expect(watchPanel()).toBeTruthy();
     await escape();
     expect(watchPanel()).toBeNull();
+  });
+
+  it.each([
+    ["a bot's menu", '[data-sidebar-row-id="b1"] [role=button]', "Mark as Unread"],
+    ["a message's menu", '[data-mid="m2"] p', "Reply"],
+  ])("stays open when Escape closes %s", async (_name, on, item) => {
+    await act(async () => root.render(createElement(App)));
+    await pick("b2");
+    await act(async () => pane.showMedia("t2"));
+    expect(await onTab("media")).toBeTruthy();
+    const menu = () => [...document.querySelectorAll("button")].some((each) => each.textContent === item && !each.closest("[data-closing]"));
+    await act(async () => document.querySelector(on)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    expect(await until(menu)).toBe(true);
+    const escape = () => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await escape();
+    expect(menu()).toBe(false);
+    expect(Boolean(watchPanel())).toBe(true);
+    await escape();
+    expect(Boolean(watchPanel())).toBe(false);
   });
 
   it("draws the pane again for its own chat only, not for a line in another one", async () => {

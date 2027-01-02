@@ -5,7 +5,6 @@ import { closedAskNotes } from "./ask-user.ts";
 import { adoptHumanRoot } from "./comms-root.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { groupResponders } from "./group-responders.ts";
-import { answering } from "./owed-reply.ts";
 import { beginPeerUserReply } from "./peer-user-reply.ts";
 import { linkedAnswerText, promptWithReply, rowsFor } from "./replies.ts";
 import { turnRegistry } from "./turn-registry.ts";
@@ -22,6 +21,7 @@ export type RoomSteerDeps = {
   human?: boolean;
   /** Bots answering beside the main speaker; one in a tagged question to several (a snapshot) takes no lines. */
   replies?: { active(threadId: string): readonly { bot: { id: string }; slot: string; snapshot?: unknown; end?: unknown }[] };
+  limitedStarts?: ReadonlySet<string>;
   taken?: (botId: string, slot: string) => void;
   drain?: () => void;
   /** Whose turn the line was for, when it did not take it. */
@@ -32,7 +32,7 @@ export type RoomSteerDeps = {
 
 /** The steered row, or null when the line should start the room's next turn as before. */
 export async function steerRoomSend(
-  { store, responder, instanceForBot, userName, human = true, replies, taken, drain, missed, unread }: RoomSteerDeps,
+  { store, responder, instanceForBot, userName, human = true, replies, limitedStarts, taken, drain, missed, unread }: RoomSteerDeps,
   group: GroupRecord,
   text: string,
   replyTo?: Message,
@@ -69,18 +69,18 @@ export async function steerRoomSend(
     ? (asker ? [asker] : [])
     : groupResponders(group, text, members, asker ? { kind: "member", botId: asker.id } : responder ?? { kind: "member", botId: busy.id }, replyTo, mentionIds, undefined, responderIds, mentionAt);
   const slot = only && !others.length ? slotOf(only.id, group.busyBotId) : undefined;
-  if (!only || !slot) return null;
-  if (answering(threadId, undefined, only.id) && !answering(threadId, text, only.id)) return null;
+  if (!only || !slot || limitedStarts?.has(slot)) return null;
   const adapter = instanceForBot?.(only, slot)?.adapter;
   if (!steersSend(adapter, true, false)) return null;
   const said = answersCard ? linkedAnswerText(path, path.length, answersCard, text) : text;
   const notes = closedAskNotes(path, said, undefined, only.id, [], adapter.capabilities.ownToolsOnly);
-  const prompt = [...notes, ...turnRegistry.steerNotes(slot, text, human), promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
+  const beside = turnRegistry.steerNotes(slot, text, human);
+  const prompt = [...notes, ...beside.notes, promptWithReply(said, replyTo && rowsFor(only.id, [replyTo], path)[0], userName(), true, adapter.capabilities.ownToolsOnly)].join("\n\n");
   let dropped = false;
   let took = adapter?.capabilities.steerConsumed !== true;
   const input = beginPeerUserReply(only.id, slot, prompt, took ? "taken" : "pending", {
     id: group.id, threadId, toPeer: text => groupResponders(group, text, members, { kind: "mentions" }).some(bot => bot.id !== only.id),
-  });
+  }, text);
   let row: Message | undefined;
   const run = turnRegistry.run(slot);
   // only the turn that read the line works on the owner's request, never the next one in its place
@@ -102,8 +102,9 @@ export async function steerRoomSend(
     adopt();
     return row;
   };
-  turnRegistry.joins(slot, { text, pasted, replyToId: replyTo?.id }, notes);
+  turnRegistry.joins(slot, { text, pasted, replyToId: replyTo?.id }, [...notes, ...beside.notes]);
   const steered = await adapter.steer(slot, prompt, (read) => {
+    if (read) beside.accepted?.();
     dropped = !read;
     took = read;
     if (read && row) store.patchRow?.(threadId, row.id, { steerRead: true });
@@ -118,6 +119,7 @@ export async function steerRoomSend(
     }
     if (input?.consumed(read)) drain?.();
   }, { fromUser: human || adapter.provider !== "codex", approval: only.autoApprove ? "auto" : "ask" }).catch(() => false);
+  if (steered && took) beside.accepted?.();
   if (row) return row;
   if (!steered || dropped) {
     input?.cancel();

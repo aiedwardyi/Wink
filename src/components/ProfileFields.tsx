@@ -1,4 +1,5 @@
 import { useSavedField } from "@/lib/saved-field";
+import { composerEnterIntent } from "@/lib/composer-enter";
 import { fallbackError } from "@/lib/error-text";
 import { useEffect, useRef, useState } from "react";
 import { api, shownProfile, useStore, type ConfigStatus } from "@/state/store";
@@ -15,6 +16,8 @@ export function ProfileFields() {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const fileRef = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+  const compositionEndedAt = useRef(0);
   const shown = shownProfile(state);
   const savedName = shown?.profile?.name ?? "";
   const email = shown?.profile?.email ?? "";
@@ -129,6 +132,13 @@ export function ProfileFields() {
               id="settings-profile-name"
               value={name}
               onChange={(e) => { setName(e.target.value); if (submitted.draft !== null) submitted.change(e.target.value || null); }}
+              onCompositionStart={() => { composing.current = true; compositionEndedAt.current = 0; }}
+              onCompositionEnd={() => { composing.current = false; compositionEndedAt.current = Date.now(); }}
+              onKeyDown={(e) => {
+                if (composerEnterIntent(e, { composing: composing.current, justEnded: Date.now() - compositionEndedAt.current < 50 }) !== "send") return;
+                e.preventDefault();
+                void save();
+              }}
               placeholder={loaded ? t("settings.profile.namePlaceholder") : undefined}
               disabled={saving || !loaded}
               className={`min-w-0 flex-1 ${inputClass} ${loaded ? "" : "animate-pulse motion-reduce:animate-none"}`}

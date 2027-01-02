@@ -128,6 +128,21 @@ describe("a sign-in window follows its own try", () => {
     expect(button()).toBe("Sign In");
   });
 
+  it("says one thing at a time when a press without an answer started it after all", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "No answer" }, 500)));
+    await show();
+    await press("Sign In");
+    expect(host.textContent).toContain(FAILED);
+    await show({ loginState: "pending", loginGeneration: 1 });
+    expect(button()).toBe("Cancel");
+    expect(host.textContent).toContain("Sign in with your browser");
+    expect(host.textContent).not.toContain(FAILED);
+    await show({ loginState: "failed", loginGeneration: 1 });
+    expect(button()).toBe("Sign In");
+    expect(host.textContent).toContain(FAILED);
+    expect(host.textContent).not.toContain("Sign in with your browser");
+  });
+
   it("gives Sign In back when Wink restarted and knows of no try", async () => {
     server(5);
     await show();

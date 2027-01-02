@@ -132,6 +132,18 @@ function checkFrames(before: Snapshot, result: Snapshot, expected: string[]) {
   expect(last).toEqual(expected);
 }
 
+it.each(["its rows", "a whole page"])("fills an empty chat on screen with what the other PC wrote: %s", (how) => {
+  const rows = ["first", "second"].map((id, i): Message => ({ id, parentId: i ? "first" : null, role: "bot", kind: "text", text: id, at: i + 1 }));
+  const bot: Bot = {
+    id: "b", threadId: "thread", name: "Bot", title: "", description: "", notifications: false, color: "green",
+    unread: false, modelSelection: { instanceId: "test", model: "test" }, messages: [], activeLeafId: null,
+  };
+  let state = { ...initialState, bots: [bot] };
+  if (how === "its rows") for (const row of rows) state = reducer(state, { type: "messageAdded", threadId: "thread", message: clientRow(row), imported: true });
+  else state = reducer(state, { type: "botPatched", history: true, bot: { ...bot, messages: rows.map(clientRow), hasMore: false, activeLeafId: "second" } });
+  expect(visibleMessages(state.bots[0]!).map((row) => row.id)).toEqual(["first", "second"]);
+});
+
 it.each(["none", "current", "earlier"])("brings back a hidden turn on the first look without changing the open end or reusing the old session (repeated ends: %s)", async (repeated) => {
   const home = twoPc("home", LOW);
   await home.call("still");

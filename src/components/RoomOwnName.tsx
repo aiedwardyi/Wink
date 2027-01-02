@@ -3,7 +3,7 @@ import { Pencil } from "lucide-react";
 
 import { useSavedField } from "@/lib/saved-field";
 import { cn } from "@/lib/cn";
-import { composerEnterIntent } from "@/lib/composer-enter";
+import { composerEnterIntent, isImeKey } from "@/lib/composer-enter";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { OWN_NAME_MAX, ownNameProblem, typedRoomName } from "@/lib/team-rooms";
 import { api, useStore } from "@/state/store";
@@ -44,6 +44,11 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, onlin
       setSaving(false);
     }
   };
+  const cancel = () => {
+    submitted.change(null);
+    setEditing(false);
+    setError(null);
+  };
   const message = error ? t(error, { max: OWN_NAME_MAX }) : editing && submitted.error;
   const face = <PersonFace name={name} imageUrl={imageUrl} online={online} size={compact ? 22 : 24} />;
   const body = (
@@ -61,13 +66,17 @@ export function RoomOwnName({ name, fallback = "", below, compact = false, onlin
               onCompositionStart={() => { composing.current = true; ended.current = 0; }}
               onCompositionEnd={() => { composing.current = false; ended.current = Date.now(); }}
               onKeyDown={(event) => {
+                if (event.key === "Escape" && !isImeKey(event.nativeEvent)) {
+                  event.preventDefault();
+                  return cancel();
+                }
                 if (composerEnterIntent(event, { composing: composing.current, justEnded: Date.now() - ended.current < 50 }) !== "send") return;
                 event.preventDefault();
                 void save();
               }}
               className="min-w-0 flex-1 rounded-md border border-hairline/40 bg-inset px-2 py-1 text-[14px] text-ink outline-none focus:border-accent"
             />
-            <RenameActions disabled={saving} onSave={() => void save()} onCancel={() => { submitted.change(null); setEditing(false); setError(null); }} />
+            <RenameActions disabled={saving} onSave={() => void save()} onCancel={cancel} />
           </>
         ) : (
           <>

@@ -1,4 +1,4 @@
-// Which of a bot's choices stop loading tonight and which load again. Code decides from what the days used; it writes only its own memory.
+// Live nights read the current front. Older replays still need the chat days they saw.
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -7,11 +7,12 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { sha8 } from "./memory-clean.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
-import { mayRest, parseResting, readPicks, RESTING_FILE } from "./note-rest.ts";
+import { mayRest, parseResting, RESTING_FILE } from "./note-rest.ts";
 import { dayOf, dayParts, dayText, itemKey, labelVersion, loadedItems, parseUse, usePrompt, type ChatRow, type DayUse, type Label, type UseItem } from "./note-use.ts";
-import { restSaves } from "./picks.ts";
+import { readPicks, restSaves } from "./picks.ts";
 import { withoutParticle, words } from "./recall-row.ts";
 
+export type Reach = "guard" | "always";
 /** One line of the rest list. Only versions up to 1.0.355 rested notes. */
 export type RestItem = {
   kind: "pick" | "note";
@@ -20,6 +21,13 @@ export type RestItem = {
   /** the pick's title and choice, or the note's line word for word */
   text: string;
   why: "go-ahead" | "small-unused";
+  about?: string;
+  /** what the person may say when it comes up, in other words than its own: at most 10, of 40 characters each */
+  keys?: string[];
+  /** guard: what the bot may never do, or only so; always: any other rule. Neither: it settled one subject */
+  reach?: Reach;
+  /** the earlier answers this one took the place of, as `2026-11-02 12:00 #<cardMark>`: two PCs may number them anew */
+  ends?: string[];
   /** YYYY-MM-DD; missing when no day used it */
   lastUsed?: string;
   /** the time of a return the person undid: only something said later brings the line back */
@@ -28,6 +36,7 @@ export type RestItem = {
 export type RestPlan = {
   rest: RestItem[];
   back: RestItem[];
+  targets?: Map<string, string[]>;
   /** False once a day it read holds other chat: a sync can bring in a use while the models read. */
   stands?(): boolean;
 };
@@ -63,8 +72,6 @@ const FULL_DAY = 20;
 // how far back the model looks at a new day, and again at one that changed
 const LOOK_DAYS = 14;
 const REREAD_DAYS = 21;
-// what the looks of all bots may take in one night
-const NIGHT_TOKENS = 350_000;
 // a long day reads for minutes, so no clock: the longest a timer takes, as Infinity would fire at once
 const NO_CLOCK_MS = 2 ** 31 - 1;
 const tokensOf = (chars: number) => Math.ceil(chars / 3);
@@ -110,32 +117,6 @@ function readMemory(path: string): UseMemory | null {
   }
 }
 
-export function restartWaits(dataDir: string, botId: string, now = Date.now()) {
-  const path = memoryFile(dataDir, botId);
-  const state = readMemory(path) ?? { days: {}, items: {} };
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileAtomic(path, JSON.stringify({ ...state, restarted: dayOf(now) }), { mode: 0o600 });
-}
-
-const nightSchema = z.object({ day, tokens: z.number().int().nonnegative() });
-
-/** The night's token cap, kept on disk so a restart does not start it over. */
-export function nightTokens(dataDir: string, now = Date.now): Required<Pick<RestDeps, "fits" | "spent">> {
-  const path = join(dataDir, "note-use-night.json");
-  const used = () => {
-    try {
-      const night = nightSchema.parse(JSON.parse(textOf(path)));
-      return night.day === dayOf(now()) ? night.tokens : 0;
-    } catch {
-      return 0;
-    }
-  };
-  return {
-    fits: (promptChars) => used() + tokensOf(promptChars) <= NIGHT_TOKENS,
-    spent: (tokens) => writeFileAtomic(path, JSON.stringify({ day: dayOf(now()), tokens: used() + tokens }), { mode: 0o600 }),
-  };
-}
-
 const waitOf = (yes: boolean, harm = 0): keyof typeof WAIT => (harm > 1 ? "serious" : yes ? "yes" : "choice");
 
 const stems = (text: string) => new Set(words(text).map(withoutParticle).filter((word) => word.length >= (/^\p{ASCII}*$/u.test(word) ? 4 : 2)).map((word) => word.slice(0, 5)));
@@ -167,7 +148,7 @@ export function restWhy(item: Pick<UseItem, "stays">, known: Known, starts: Retu
   return yes ? "go-ahead" : "small-unused";
 }
 
-/** Finished days set the waits. Today's chat can only keep a candidate awake. */
+/** Only replays of the old nights supply chat days. */
 export async function restPlan(botId: string, deps: RestDeps): Promise<RestPlan | null> {
   const today = dayOf(deps.now?.() ?? Date.now());
   const path = memoryFile(deps.dataDir, botId);

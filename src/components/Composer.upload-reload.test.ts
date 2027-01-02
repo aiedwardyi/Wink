@@ -29,6 +29,7 @@ afterEach(async () => {
   await unmount?.();
   unmount = null;
   for (const id of uploadJobs().keys()) dropUpload(id);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
@@ -359,6 +360,31 @@ describe("big file recovery", () => {
     await vi.waitFor(() => expect(host.textContent).toContain("Can't reach the PC for clip.mp4"));
     await act(async () => host.querySelector<HTMLElement>('[aria-label="Cancel upload"]')!.click());
     await vi.waitFor(() => expect(host.textContent).not.toContain("Can't reach the PC"));
+  });
+
+  it("keeps trying a file the PC can't save, then names the file and the reason, and never says Can't reach the PC", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const html = new File(["<html>hi</html>"], "report.html", { type: "text/html", lastModified: 7 });
+    const { host } = await mount(async (url, init) => {
+      if (url === "/api/uploads") return Response.json({ id, offset: 0, chunkBytes: 8388608 }, { status: 201 });
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (url === `/api/uploads/${id}`) return Response.json({ offset: 0, size: html.size, done: false });
+      return Response.json({ code: "save_failed", error: "disk write error" }, { status: 500 });
+    });
+    const box = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "check this");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await pick(host.querySelector<HTMLInputElement>('input[type="file"]')!, html);
+    await vi.waitFor(() => expect(host.textContent).toContain("Resuming"));
+    expect(host.textContent).not.toContain("Can't reach the PC");
+    await act(async () => { await vi.advanceTimersByTimeAsync(170_000); });
+    await vi.waitFor(() => expect(host.textContent).toContain("report.html couldn't be saved on this PC"));
+    expect(host.textContent).not.toContain("Can't reach the PC");
+    expect(host.textContent).not.toContain("Resuming");
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Cancel upload"]')!.click());
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')?.disabled).toBe(false));
   });
 
   it("removing a finished file chip leaves the file on the PC", async () => {

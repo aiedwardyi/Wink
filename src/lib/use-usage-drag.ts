@@ -185,7 +185,10 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
       unbind.current();
       if (!node) return;
       drop();
-      // the drop lands on the press's own button, whose click would still fire
+      skipClick();
+    };
+    // the drop lands on the press's own button, whose click would still fire
+    const skipClick = () => {
       const stop = (click: Event) => { click.stopPropagation(); click.preventDefault(); };
       const release = () => document.removeEventListener("click", stop, true);
       document.addEventListener("click", stop, { capture: true, once: true });
@@ -194,6 +197,13 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
     };
     const abort = () => { unbind.current(); if (node) cancel(); };
     const hide = () => { if (document.hidden) end(); };
+    const escape = (key: globalThis.KeyboardEvent) => {
+      if (key.key !== "Escape" || !node) return;
+      key.preventDefault();
+      abort();
+      document.addEventListener("pointerup", skipClick, { once: true });
+      unbind.current = () => document.removeEventListener("pointerup", skipClick);
+    };
     const noSelect = (start: Event) => start.preventDefault();
     // a double click keeps its word selection
     const second = (down: MouseEvent) => { if (down.detail > 1) unbind.current(); };
@@ -201,6 +211,7 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
     document.addEventListener("pointerup", end, { once: true });
     document.addEventListener("pointercancel", abort, { once: true });
     window.addEventListener("blur", end);
+    window.addEventListener("keydown", escape, true);
     document.addEventListener("visibilitychange", hide);
     document.addEventListener("selectstart", noSelect);
     document.addEventListener("mousedown", second, { once: true });
@@ -209,6 +220,7 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
       document.removeEventListener("pointerup", end);
       document.removeEventListener("pointercancel", abort);
       window.removeEventListener("blur", end);
+      window.removeEventListener("keydown", escape, true);
       document.removeEventListener("visibilitychange", hide);
       document.removeEventListener("selectstart", noSelect);
       document.removeEventListener("mousedown", second);

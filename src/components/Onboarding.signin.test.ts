@@ -386,6 +386,33 @@ describe("Onboarding engine check", () => {
     expect(host.textContent).not.toContain("Sign in to this PC");
   });
 
+  it.each(["app", "browser"])("goes on by itself once the PC answers again, and the line stands still until then (%s)", async (where) => {
+    vi.useFakeTimers();
+    try {
+      if (where === "app") vi.stubGlobal("ogb", { platform: "win32" });
+      const host = await renderWith(500);
+      const line = host.querySelector('[role="alert"]');
+      expect(line?.textContent).toContain("Wink is still getting ready.");
+      const seen = vi.fn();
+      const watch = new MutationObserver(seen);
+      watch.observe(host, { childList: true, subtree: true, attributes: true, characterData: true });
+      for (let ask = 0; ask < 3; ask++) await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(fetch.mock.calls.length).toBeGreaterThan(2);
+      expect(host.querySelector('[role="alert"]')).toBe(line);
+      expect(seen).not.toHaveBeenCalled();
+      watch.disconnect();
+      serve(async () => Response.json({ instances: [], bots: [] }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(host.textContent).toContain("Welcome to Wink");
+      const asked = fetch.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+      expect(fetch).toHaveBeenCalledTimes(asked);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads the last check on open and asks for a fresh probe on retry and on focus", async () => {
     const host = await renderWith(500);
     const fetchMock = vi.mocked(fetch);

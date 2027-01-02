@@ -6,13 +6,15 @@ import { turnStartedByUser } from "./turn-context.ts";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { isSentByPerson, takenBack } from "../shared/open-question.ts";
 import { addToAboutYou, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { orderPrompt } from "./main-order.ts";
 import { localDay } from "./memory-desk.ts";
-import { botAsks, buildRecallIndex, createMemoryLookup, RECALL_HEADER, searchable, type MemoryLookup, type MemoryLookupDeps } from "./memory-lookup.ts";
+import { botAsks, buildRecallIndex, createMemoryLookup, recallTurn, RECALL_HEADER, searchable, type MemoryLookup, type MemoryLookupDeps } from "./memory-lookup.ts";
 import { toldMark } from "./note-rest.ts";
 import { applyPicks, currentPicks, picksBlock, PICKS_FILE } from "./picks.ts";
+import { attachmentLabels } from "./replies.ts";
 import { parseJson } from "./schema.ts";
 import type { TaskAsk } from "./task-asks.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -896,7 +898,7 @@ describe("corpus", () => {
         heading,
         memoryShare(2_000),
       );
-      expect(asks("birch harbor banners?")).toMatch(/: ticket booth: latest change: amber paper \| birch harbor banners in indigo linen/);
+      expect(asks("birch harbor banners?")).toMatch(/: ticket booth: earlier: birch harbor banners in indigo linen$/);
     });
   });
 
@@ -1170,14 +1172,15 @@ describe("placement", () => {
     const { lookup } = await lookupFor(FILLER, { botId });
     const told = picksBlock(timeline, form === "full" ? Infinity : 40);
     const line = told.split("\n").find((each) => each.startsWith("- banner cloth"))!;
-    expect(line.includes("ivory ribbons")).toBe(form === "full");
+    expect(line).toContain("ivory ribbons");
+    expect(line.includes("summer/peach-silk.png")).toBe(form === "full");
     const found = ["banner peach silk?", "summer peach silk png?", "banner mint cotton?", "banner ivory ribbons?"].map((text) => ask(lookup, botId, text, "s1", "t1", told).join());
     for (const text of found) expect(text).not.toMatch(/(?:picked: |\| |cloth: )peach silk/);
     if (form === "full") expect(found).toEqual(["", "", "", ""]);
     else {
       expect(found[1]).toContain("summer/peach-silk.png");
       expect(found[2]).toContain("mint cotton");
-      expect(found[3]).toContain("ivory ribbons");
+      expect(found[3]).toBe("");
     }
   });
 
@@ -1476,7 +1479,7 @@ describe("send path wiring", () => {
   };
   const body = [
     section("  const webhook = opts?.automationSource", "\n"),
-    "const privateHelper = false, taskOnly = webhook;",
+    "const privateHelper = false, taskOnly = webhook, folded = [];",
     section("  const reportTurn =", "\n"),
     section("  const resumeCursor =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
@@ -1494,23 +1497,23 @@ describe("send path wiring", () => {
   const turn = (opts: object | undefined, driverKind = "claudeAgent", notOwner: string[] = [], extra: { store?: object; [name: string]: unknown } = {}) => {
     const take = vi.fn((): string[] => ["[recall]"]);
     const scope = {
-      opts, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
+      opts, recallTurn, memoryShareOf: () => undefined, model: "", memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
       threadSyncV2: null, mailForTurn: () => [], paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
-      guestRoster: undefined, ownTools: false, accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra, store: { otherChatCards: () => [], ...extra.store },
+      guestRoster: undefined, forGuests: false, ownTools: false, accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], isSentByPerson, takenBack, attachmentLabels, ...extra, store: { toldSession: () => undefined, otherChatCards: () => [], ...extra.store },
     };
     return { prompt: run(scope), take, scope };
   };
 
   it.each(["claudeAgent", "codex", "acp", "antigravity"])("runs on a typed turn on %s", (kind) => {
     const { prompt, take } = turn(undefined, kind);
-    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words", undefined, []);
+    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words", undefined, [], expect.objectContaining({ recent: [] }));
     expect(prompt).toBe("[recall]\n\nCurrent message:\n\nhello");
   });
 
   it("tells the search what the running session holds", () => {
     const { take } = turn(undefined, "codex", [], { ownChat: true, commsDepth: 0, memoryPass: { mainOrder: () => "" }, restBack: { opens: () => ({ text: "back", marks: ["pick:p1 #1"] }) }, store: { toldSession: () => ({ system: "# Memory", told: ["pick:p2 #0"] }), otherChatCards: () => [] } });
-    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words", "# Memory", ["pick:p2 #0", "pick:p1 #1"]);
+    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "typed words", "# Memory", ["pick:p2 #0", "pick:p1 #1"], expect.objectContaining({ recent: [] }));
   });
 
   it.each([
@@ -1518,12 +1521,33 @@ describe("send path wiring", () => {
     ["keep going wake", { cardContinuation: true, keepGoingWake: true }],
     ["teammate's report", { cardContinuation: true, paneNoteWake: true, webReader: true }],
     ["peer", { commsDepth: 1 }],
-    ["webhook", { automationSource: "webhook" }],
     ["schedule", { automationSource: "schedule" }],
-  ])("skips a %s turn", (_name, opts) => {
-    const { prompt, take } = turn(opts);
-    expect(take).not.toHaveBeenCalled();
-    expect(prompt).toBe("hello");
+  ])("searches the text of a %s turn", (_name, opts) => {
+    const { prompt, take } = turn(opts, "codex", [], { text: "foyer glare", store: { toldSession: () => ({ system: "shown", told: ["mark"] }) } });
+    expect(take).toHaveBeenCalledWith("b1", "t1", "c1", "foyer glare", "shown", ["mark"], expect.objectContaining({ recent: [] }));
+    expect(prompt).toContain("[recall]");
+  });
+
+  it("searches the report that woke the bot", () => {
+    const { take } = turn({ cardContinuation: true, paneNoteWake: true, webReader: true }, "codex", [], { paneNotes: ["foyer glare"] });
+    expect(take.mock.calls[0]).toContainEqual(expect.stringContaining("foyer glare"));
+  });
+
+  it("uses just the last two personal messages and the file name", () => {
+    const row = { role: "user", kind: "text" };
+    const activeMessages = ["oldest", "first", "second"].map((text) => ({ ...row, text, id: text }));
+    const { take } = turn(undefined, "codex", [], {
+      text: '<attached-file path="dir/id" name="foyer-glare.md" />',
+      activeMessages: [...activeMessages, { ...row, text: "bot", from: {} }, { ...row, text: "gone", takenBack: true }, { ...row, id: "now", text: "current" }],
+      userMessage: { id: "now" },
+    });
+    expect(take.mock.calls[0]).toContainEqual(expect.objectContaining({ recent: ["first", "second"], file: "foyer-glare.md" }));
+  });
+
+  it("keeps private recall out of webhooks and guest turns", () => {
+    expect(turn({ automationSource: "webhook" }).take).not.toHaveBeenCalled();
+    expect(turn({ guest: true }).take).not.toHaveBeenCalled();
+    expect(turn(undefined, "codex", [], { forGuests: true }).take).not.toHaveBeenCalled();
   });
 
   it("skips an engine with no workspace", () => {
@@ -1541,18 +1565,18 @@ describe("send path wiring", () => {
     });
     expect(scope).toMatchObject({ system: "current notes" });
     expect(prompt).toBe("[recall]\n\nforum\n\nCurrent message:\n\nhello");
-    expect(take).toHaveBeenLastCalledWith("b1", "t1", undefined, "typed words", undefined, []);
+    expect(take).toHaveBeenLastCalledWith("b1", "t1", undefined, "typed words", undefined, [], expect.objectContaining({ recent: [] }));
     expect(forum).toHaveBeenLastCalledWith("b1", "t1", "typed words", "");
   });
 
-  it("gives a joined room's or a routine's thread 0 lookups, even when it names a private row", async () => {
+  it("keeps a private row out of joined rooms and routines even when named", async () => {
     const { botId, lookup } = await lookupFor("- Dentist: Maple Dental in Daejeon. (noted 2026-11-20)");
     const take = vi.spyOn(lookup, "take");
     const at = (threadId: string) => turn(undefined, "claudeAgent", ["room-1", "routine-1"], { bot: { id: botId }, threadId, memoryLookup: lookup, text: "dentist Maple Dental" }).prompt;
     expect(at("own-chat")).toContain("Maple Dental in Daejeon");
     expect(at("room-1")).toBe("hello");
     expect(at("routine-1")).toBe("hello");
-    expect(take).toHaveBeenCalledTimes(1);
+    expect(take).toHaveBeenCalledTimes(3);
   });
 
   it("waits out a build a Dreaming move owes before the turn's recall, and nothing else", () => {
@@ -1565,7 +1589,7 @@ describe("send path wiring", () => {
   });
 
   it("holds the next turn for the build after Auto Notes save, a synced copy lands or a hand save", () => {
-    expect(section("const memoryPass = createMemoryPass({", "\n});")).toContain("onSaved: (botId) => void memoryLookup.refresh(botId, true),");
+    expect(section("const memoryPass = createMemoryPass({", "\n});")).toMatch(/onSaved: \(botId\) => \{\s*void memoryLookup\.refresh\(botId, true\);/);
     expect(section("async function syncMemoryPass(", "async function syncMemoryOnce(")).toContain("void memoryLookup.refresh(botId, true);");
     expect(source).toContain("  refreshLookup: (botId) => memoryLookup.refresh(botId, true),");
   });
@@ -1583,12 +1607,12 @@ describe("send path wiring", () => {
     expect(scope.prompt).not.toBe("hello");
     const take = vi.fn((): string[] => []);
     expect(run({
-      opts: undefined, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
+      opts: undefined, recallTurn, memoryLookup: { take }, ownChat: false, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: {} }, instanceId: "i1", rewound: false, fresh: true, recycled: false, text: "typed words",
-      threadSyncV2: null, mailForTurn: () => [], store: { otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
+      threadSyncV2: null, mailForTurn: () => [], store: { toldSession: () => undefined, otherChatCards: () => [] }, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, refused: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {}, forGuests: false, attachmentLabels,
       guestRoster: undefined, ownTools: false, accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
     })).toBe("hello");
-    expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words", undefined, []);
+    expect(take).toHaveBeenCalledWith("b1", "t1", undefined, "typed words", undefined, [], expect.objectContaining({ recent: [] }));
   });
 
   it("never reaches the system prompt", () => {

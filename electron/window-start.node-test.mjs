@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 
 import { hideWindowsForQuit } from "./app-quit.mjs";
 import * as boot from "./boot-page.mjs";
+import { translate } from "./i18n.mjs";
 import * as single from "./single-instance.mjs";
 
 const require = createRequire(import.meta.url);
@@ -271,4 +273,176 @@ test("another PC is asked before its window's first frame, and choosing it again
   assert.equal(win.visible, true);
   await win.draw();
   assert.deepEqual(shows(win), ["show"]);
+});
+
+function mainFirstPageRun({ packaged = true, serverReady = true } = {}) {
+  const win = fakeWindow();
+  let pageResolved = false;
+  let adoptCalls = 0;
+  let delivered = 0;
+  const errorUrl = `data:text/html;charset=utf-8,${encodeURIComponent(boot.markFailedBootPage("<html><body>Boot failed</body></html>"))}`;
+  const context = vm.createContext({
+    ...boot,
+    app: { isPackaged: packaged, getPath: () => "C:\\fake" },
+    process: { env: {} },
+    verifyProbe: null,
+    serverReady,
+    packagedBootPhase: serverReady ? boot.BOOT_READY : boot.BOOT_FAILED,
+    SERVER_PORT: 49153,
+    quitting: false,
+    terminalBridgeAccess: null,
+    paneRuns: { restarted: () => new Map(), detached: () => [], fence() {} },
+    paneMailbox: async () => null,
+    paneBotNames: async () => ({}),
+    terminalHost: { shareOpen: async () => {} },
+    workerHost: { onDisconnect() {} },
+    adoptWorkers: async () => { adoptCalls++; },
+    publishTerminalDiscovery: async () => {},
+    deliverMailboxOutbox: async () => undefined,
+    recoverWorkers: async () => {},
+    postPaneNote: async () => {},
+    slog() {},
+    setInterval: () => ({ unref() {} }),
+    win,
+    deliverPackageInstall: () => { delivered++; },
+    deliverNotificationTarget() {},
+    markPageResolved: () => { pageResolved = true; },
+  });
+  const firstPageDecl = section("let firstPageLoaded;", "// The runtime lives outside");
+  const loadHandlers = section('  win.webContents.on("did-finish-load", () => {', '  win.webContents.on("before-input-event"');
+  const afterDevWatch = main.indexOf("watchDevServer({");
+  const workerStart = main.indexOf("  if (!verifyProbe", afterDevWatch);
+  const workerEnd = main.indexOf("  // The companion the user left on", workerStart);
+  assert.ok(afterDevWatch > 0 && workerStart > afterDevWatch && workerEnd > workerStart);
+  const workerBlock = main.slice(workerStart, workerEnd);
+  vm.runInContext(`
+    ${firstPageDecl}
+    firstPage.then(() => markPageResolved());
+    ${loadHandlers}
+    async function runWorkerBoot() {
+      ${workerBlock}
+    }
+    void runWorkerBoot();
+  `, context);
+  return {
+    win,
+    errorUrl,
+    context,
+    isFirstPageDone: () => pageResolved,
+    adoptCalls: () => adoptCalls,
+    delivered: () => delivered,
+    revive: async () => {
+      context.serverReady = true;
+      context.packagedBootPhase = boot.BOOT_READY;
+      vm.runInContext("void runWorkerBoot()", context);
+      await win.loadURL(appUrl);
+      win.webContents.emit("did-finish-load");
+      await settled();
+    },
+  };
+}
+
+test("did-fail-load and render-process-gone unblock firstPage waiters, and reload works afterwards", async () => {
+  const failed = mainFirstPageRun({ packaged: true, serverReady: true });
+  await failed.win.loadURL(appUrl);
+  // Aborted navigation (-3) and subframe failures must not unblock firstPage early.
+  failed.win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", connecting, true);
+  failed.win.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", `${appUrl}/frame`, false);
+  await settled();
+  assert.equal(failed.isFirstPageDone(), false);
+
+  failed.win.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", appUrl, true);
+  await settled();
+  assert.equal(failed.isFirstPageDone(), true);
+
+  // Reloading afterwards still runs normal did-finish-load delivery.
+  await failed.win.loadURL(appUrl);
+  failed.win.webContents.emit("did-finish-load");
+  await settled();
+  assert.equal(failed.delivered(), 1);
+
+  const crashed = mainFirstPageRun({ packaged: true, serverReady: true });
+  await crashed.win.loadURL(appUrl);
+  crashed.win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  await settled();
+  assert.equal(crashed.isFirstPageDone(), true);
+});
+
+test("BOOT_FAILED error page neither unblocks firstPage nor starts the worker host, and revival starts normally", async () => {
+  const failedBoot = mainFirstPageRun({ packaged: true, serverReady: false });
+  await failedBoot.win.loadURL(failedBoot.errorUrl);
+  failedBoot.win.webContents.emit("did-finish-load");
+  await settled();
+  assert.equal(failedBoot.isFirstPageDone(), false);
+  assert.equal(failedBoot.adoptCalls(), 0);
+
+  await failedBoot.revive();
+  assert.equal(failedBoot.isFirstPageDone(), true);
+  assert.equal(failedBoot.adoptCalls(), 1);
+});
+
+for (const locale of ["en", "ko"]) for (const fault of ["refused", "dies", "stalls"]) {
+  test(`a first page that ${fault} shows the failed start with Retry, and Retry opens Wink (${locale})`, async () => {
+    const win = fakeWindow();
+    const contents = win.webContents;
+    const timers = new Map();
+    const pass = async (ms) => {
+      for (const [id, timer] of [...timers]) if (timer.ms <= ms && timers.delete(id)) timer.run();
+      await settled();
+    };
+    let healthy = false;
+    const { loadURL } = win;
+    win.loadURL = contents.loadURL = async (url) => {
+      await loadURL(url);
+      if (url.startsWith("data:") || healthy) {
+        contents.emit("dom-ready");
+        contents.emit("did-finish-load");
+      } else if (fault === "refused") contents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", url, true);
+      else if (fault === "dies") contents.emit("render-process-gone", {}, { reason: "crashed" });
+    };
+    const context = vm.createContext({
+      ...boot, win, mainWindow: win, app: { isPackaged: true }, process: { platform: "win32" }, path, LOG_DIR: "C:\\logs", FONTS_DIR: "",
+      serverReady: true, packagedBootPhase: boot.BOOT_READY, SERVER_PORT: 49153, serverStartConflictOnly: false, serverKeptStopping: false,
+      SERVER_BOOT_TIMEOUT_MS: 60_000, WINDOWS_CAPTION_HEIGHT: 32, chrome: {}, persistedSkin: "", serveNativeFonts() {}, slog() {},
+      nativeText: (key) => translate(locale, key), uiLocale: () => locale, nativeLook: () => ({ color: "#fff", symbolColor: "#111", style: "" }),
+      setTimeout: (run, ms) => { const id = {}; timers.set(id, { run, ms }); return id; }, clearTimeout: (id) => timers.delete(id),
+    });
+    contents.session = {};
+    vm.runInContext(`${section("function escapeHtml(", "function uiLocale()")}
+      ${section("function buildErrorPage(", "// How long one packaged-server child")}
+      ${section("function packagedWindowHref(", "function livePackagedWindow(")}
+      ${section("  if (app.isPackaged) {\n    serveNativeFonts(", "  return win;")}`, context);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await pass(60_000);
+      assert.ok(boot.isFailedBootPageUrl(contents.url));
+      const page = decodeURIComponent(contents.url);
+      assert.ok(page.includes(translate(locale, "packaged.bootTitle").replace("'", "&#39;")));
+      const [, script, label] = page.match(/<button [^>]*onclick="([^"]*)"[^>]*>([^<]*)<\/button>/);
+      assert.equal(label, translate(locale, "packaged.deviceRetry"));
+      healthy = attempt === 1;
+      vm.runInNewContext(script, { location: { assign: (url) => void win.loadURL(url) } });
+      await settled();
+    }
+    assert.equal(contents.url, appUrl);
+    await pass(Infinity);
+    // Once Wink was there, what happens to a later page is not a failed start.
+    contents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", appUrl, true);
+    await pass(Infinity);
+    assert.equal(contents.url, appUrl);
+  });
+}
+
+test("a first page that is only slow is left alone", async () => {
+  const win = fakeWindow();
+  const timers = [];
+  let failures = 0;
+  boot.watchFirstPage(win.webContents, { limitMs: 60_000, showFailure: () => failures++, setTimeout: (run) => timers.push(run), clearTimeout: (id) => delete timers[id - 1] });
+  await win.loadURL(connecting);
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  await win.loadURL(appUrl);
+  win.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", connecting, true);
+  win.webContents.emit("did-fail-load", {}, -102, "ERR_CONNECTION_REFUSED", `${appUrl}/frame`, false);
+  win.webContents.emit("dom-ready");
+  timers.forEach((run) => run());
+  assert.equal(failures, 0);
 });

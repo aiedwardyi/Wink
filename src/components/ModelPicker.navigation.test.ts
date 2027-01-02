@@ -1,4 +1,6 @@
-import "./ProfileFields.test-dom.ts";
+import { setTestViewport } from "./ProfileFields.test-dom.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -419,6 +421,30 @@ describe("ModelPicker cross navigation", () => {
     await act(async () => document.querySelector('[role="dialog"]')!.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM", altKey: true, bubbles: true })));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(mock.dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("shows no PC keys and no arrow over a card on a phone, with the other styles on offer: %s", async (dial) => {
+    vi.stubGlobal("localStorage", window.localStorage);
+    localStorage.setItem("omb-model-picker-view", "list");
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = readFileSync(join(import.meta.dirname, "ModelPicker.css"), "utf8");
+    const touchscreen = vi.spyOn(window.navigator, "maxTouchPoints", "get").mockReturnValue(5);
+    setTestViewport(390, 844);
+    try {
+      mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2", "claude-opus-5-6"], ["low", "medium", "high"])];
+      await mount({ instanceId: "claude", model: "claude-fable-5-2", mode: "pinned", effort: "medium" }, true, false, "bot-1", undefined, dial);
+      const hidden = (el: Element | null): boolean => !!el && (getComputedStyle(el).display === "none" || hidden(el.parentElement));
+      const shown = (selector: string) => [...document.querySelectorAll(selector)].filter((el) => !hidden(el)).map((el) => el.textContent || el.className);
+      expect(shown(".model-cross-cell").length).toBeGreaterThan(0);
+      expect(shown(".model-cross-footer kbd")).toEqual([]);
+      expect(shown(".model-cross-left, .model-cross-right")).toEqual([]);
+    } finally {
+      touchscreen.mockRestore();
+      setTestViewport(1024, 768);
+      style.remove();
+      localStorage.clear();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reopens on Alt+M pressed while focus is still in the fading dialog", async () => {

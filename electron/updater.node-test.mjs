@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import Module, { createRequire } from "node:module";
@@ -227,6 +228,76 @@ for (const [name, code, gone, opensAgain] of [
   });
 }
 
+for (const [how, damage] of [
+  ["changed", (file) => fs.writeFileSync(file, "instALLer")],
+  ["cut short", (file) => fs.truncateSync(file, 3)],
+  ["emptied", (file) => fs.truncateSync(file, 0)],
+]) {
+  test(`Restart never runs an installer that was ${how} after its download`, async (t) => {
+    const started = [];
+    const { updater, file } = vendoredWindowsUpdater(t, async (program) => {
+      started.push(fs.readFileSync(program, "utf8"));
+      return true;
+    });
+    const info = { url: "Wink-1.0.193-x64.exe", sha512: createHash("sha512").update("installer").digest("base64") };
+    const offer = { version: "1.0.193", files: [info], sha512: info.sha512 };
+    let downloads = 0;
+    let fetched = "installer";
+    updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: offer });
+    updater.downloadUpdate = async () => {
+      const helper = await updater.getOrCreateDownloadHelper();
+      // As the real one: a file it knows is handed out again without a look inside (vendor:11923-11930).
+      if (!(await helper.validateDownloadedPath(file, offer, { info }, { info() {}, warn() {} }))) {
+        downloads += 1;
+        fs.writeFileSync(file, fetched);
+        await helper.setDownloadedFile(file, null, offer, { info }, path.basename(file), false);
+      }
+      updater.emit("update-downloaded", { ...offer, downloadedFile: file });
+      return [file];
+    };
+    updater.downloadedUpdateHelper = null;
+    updater.configOnDisk = { value: Promise.resolve({ updaterCacheDirName: "wink-updater-test" }) };
+    const h = launch(t, { windowsUpdater: updater });
+    await h.api.updaterBridge.check();
+    await h.api.updaterBridge.download();
+    assert.equal(h.status(), "downloaded");
+    const quit = () => completeQuitAfterCleanup({
+      pendingUpdateInstall: h.api.consumePendingUpdateInstall(),
+      quitAndInstall: () => h.api.applyPendingUpdateInstall(),
+      relaunch: () => h.relaunches.push("relaunch"),
+      quit() {},
+    });
+
+    damage(file);
+    await h.api.updaterBridge.install();
+    assert.equal(downloads, 2);
+    assert.deepEqual(h.quits, ["quit"]);
+
+    // Changed again while Wink is closing: the old Wink opens again.
+    damage(file);
+    quit();
+    await flush();
+    assert.deepEqual(started, []);
+    assert.deepEqual(h.relaunches, ["relaunch"]);
+
+    // What keeps changing it is met with an error, not with endless downloads.
+    fetched = "other";
+    h.quits.length = 0;
+    h.api.keepDownloadedUpdate();
+    await h.api.updaterBridge.install();
+    assert.deepEqual(h.quits, []);
+    assert.equal(h.status(), "error");
+    assert.equal(downloads, 3);
+
+    fetched = "installer";
+    await h.api.updaterBridge.download();
+    await h.api.updaterBridge.install();
+    quit();
+    await flush();
+    assert.deepEqual(started, ["installer"]);
+  });
+}
+
 test("a Mac running from a read-only place never looks for an update there and says so when asked", async (t) => {
   const h = launch(t, { platform: "darwin", readOnly: true, versions: { "orbit-releases": "1.0.193" } });
   assert.deepEqual(h.timerList(), []);
@@ -374,4 +445,41 @@ test("joining dev during a stable check checks the dev feed once that check sett
   assert.deepEqual(h.probes, ["orbit-releases", "Wink", "orbit-releases", "Wink"]);
   assert.equal(h.status(), "downloaded");
   assert.equal(h.api.updaterBridge.state().version, "1.0.193-dev.46");
+});
+
+test("a Windows staged installer removed by antivirus is never offered as ready and re-fetches instead of quitting dead", async (t) => {
+  const h = launch(t, { versions: { "orbit-releases": "1.0.193" } });
+  h.api.registerUpdaterIpc();
+  const staged = path.join(h.userData, "Wink-1.0.193-setup.exe");
+  let writeStaged = true;
+  h.updater.downloadUpdate = () => {
+    h.updater.downloads.push("1.0.193");
+    if (writeStaged) fs.writeFileSync(staged, "setup");
+    h.updater.installerPath = staged;
+    h.updater.emit("update-downloaded", { version: "1.0.193", downloadedFile: staged });
+    return Promise.resolve([staged]);
+  };
+
+  await h.api.updaterBridge.check();
+  await flush();
+  assert.equal(h.status(), "downloaded");
+  assert.deepEqual(h.updater.downloads, ["1.0.193"]);
+
+  // Antivirus removes the file on disk: neither bridge state nor IPC offers "downloaded", and Wink re-fetches it.
+  fs.rmSync(staged);
+  assert.notEqual(h.api.updaterBridge.state().status, "downloaded");
+  await flush();
+  assert.equal(h.status(), "downloaded");
+  assert.deepEqual(h.updater.downloads, ["1.0.193", "1.0.193"]);
+  assert.equal(fs.existsSync(staged), true);
+
+  // If the file vanishes again and cannot be re-downloaded, pressing Restart never quits Wink.
+  fs.rmSync(staged);
+  writeStaged = false;
+  assert.notEqual(h.ipc.get("update:get-state")().status, "downloaded");
+  await flush();
+  assert.notEqual(h.status(), "downloaded");
+  await h.api.updaterBridge.install();
+  assert.deepEqual(h.quits, []);
+  assert.equal(h.status(), "error");
 });

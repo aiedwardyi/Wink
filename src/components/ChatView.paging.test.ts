@@ -905,13 +905,13 @@ describe("paged transcripts", () => {
       scroller.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: type === "touchend" ? [] : [{ clientX: 0, clientY }] }));
     });
     await finger("touchstart", 300);
-    scroller.scrollTop = end() - 10;
+    scroller.scrollTop = end() - 2;
     await finger("touchmove", 250);
     expect(mounted()).toBe(opened);
     expect(scroller.hasAttribute("data-compact-transcript")).toBe(false);
     await finger("touchend", 250);
     expect(mounted()).toBe(opened);
-    expect(scroller.scrollTop).toBe(end() - 10);
+    expect(scroller.scrollTop).toBe(end() - 2);
 
     await arrive(threadId, chained(200));
     expect(mounted()).toBeLessThan(opened);

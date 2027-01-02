@@ -86,7 +86,7 @@ describe("steerRoomSend", () => {
     expect(reply).toHaveBeenCalledExactlyOnceWith("scout", expect.any(String), expect.objectContaining({ excludeMessageIds: [row!.id] }));
   });
 
-  it.each([true, false])("takes a follow-up inside a group answer only once, side speaker %s", async side => {
+  it.each([true, false])("answers a line once in a group and takes new orders into that answer, side speaker %s", async side => {
     const { deps, group, rows } = setup({ tells: true });
     const slot = side ? "room-reply-scout" : group.threadId;
     const replies = { active: () => side ? [{ slot, bot: { id: "scout" } }] : [] };
@@ -97,12 +97,13 @@ describe("steerRoomSend", () => {
     settlePeerUserReplies(slot);
     drainPeerUserReplies(store, vi.fn(), () => false, null, reply);
     expect(await send("???")).toMatchObject({ text: "???" });
-    expect(await send("Was the bass louder too?")).toMatchObject({ steered: true });
-    expect(await send("@Scout Can you verify the fix visually?")).toBeNull();
-    expect(await send("Update the settings page.")).toBeNull();
+    const orders = ["Was the bass louder too?", "@Scout Can you verify the fix visually?", "Update the settings page."];
+    for (const text of orders) expect(await send(text)).toMatchObject({ text, steered: true });
     settlePeerUserReplies(slot);
     drainPeerUserReplies(store, vi.fn(), () => false, null, reply);
-    expect(reply).toHaveBeenCalledOnce();
+    expect(reply).toHaveBeenCalledTimes(2);
+    expect(reply).toHaveBeenLastCalledWith("scout", expect.not.stringContaining("Which take?"), expect.anything());
+    for (const text of orders) expect(reply).toHaveBeenLastCalledWith("scout", expect.stringContaining(text), expect.anything());
   });
 
   it("steers a plain line into the busy member's turn and records it as sent mid-turn", async () => {

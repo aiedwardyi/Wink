@@ -495,8 +495,12 @@ export class PhoneAccess {
     const host = this.servedHost(req, own);
     const verdict = relayVerdict(req, host);
     // A browser signing in for the Wink app goes on to Google even when it has its own session.
-    const scanned = verdict.kind === "pair-page" && !req.url?.includes("?") && this.phones.opensChat();
-    if ((verdict.kind === "pair-page" || verdict.kind === "google-start") && !scanned && !this.forApp(req) && this.session(req, res)) {
+    // Bare /pair may carry #k=<token> in the fragment, which never reaches the server; pair.html handles signed-in visits.
+    if ((verdict.kind === "pair-page" || verdict.kind === "google-start") && !this.forApp(req) && this.session(req, res)) {
+      if (verdict.kind === "pair-page" && !req.url?.includes("?")) {
+        this.openPage(res, "pair.html", {}, (page) => page.replace("<body>", '<body data-signed-in="1">'));
+        return HANDLED;
+      }
       res.writeHead(302, { location: "/", "cache-control": "no-store" });
       res.end();
       return HANDLED;
