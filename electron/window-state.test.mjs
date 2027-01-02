@@ -40,7 +40,7 @@ describe("a window's first frame", () => {
       normalizeUnreadCount, unreadCount: 0, unreadOverlayIcon: null, APP_ICON: "fake",
       process: { platform: "win32", env: {} }, nativeImage: { createFromPath: () => ({ resize: () => ({ isEmpty: () => false }) }) },
       app: { isPackaged: true }, win, restored: { maximized: false }, showWhenDrawn() {}, chrome: {}, persistedSkin: "light",
-      serveNativeFonts() {}, FONTS_DIR: "fake", packagedWindowHref: () => "fixture",
+      serveNativeFonts() {}, watchFirstPage() {}, SERVER_BOOT_TIMEOUT_MS: 60_000, setTimeout, clearTimeout, FONTS_DIR: "fake", packagedWindowHref: () => "fixture",
     });
     const error = await Promise.resolve().then(run).then(() => null, error => error.message);
     expect(setOverlayIcon).toHaveBeenCalledWith(null, "No unread conversations");

@@ -8,6 +8,7 @@ import * as context from "./context-compaction.ts";
 import * as mail from "./mail.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
 import { orderPrompt } from "./main-order.ts";
+import { recallTurn } from "./memory-lookup.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { roomEchoesSinceLastUserTurn } from "./one-mind.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
@@ -78,7 +79,7 @@ function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket,
     expect(ready.compaction).toBeUndefined();
     const prepared = landed ? { ...ready, compaction: store.activePath(threadId).find((row) => row.id === summary.id)!.compaction } : ready;
     const turn = prepare({
-      orderPrompt,
+      orderPrompt, recallTurn, memoryLookup: {},
       ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, untaken, priorTaskPacket: null, routineTurn: false, doneForTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
       supportsWorkspaceFiles: () => false, supportsPrivateForumRecall: () => false,
       store, chat: wholeChat(store, threadId), bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,

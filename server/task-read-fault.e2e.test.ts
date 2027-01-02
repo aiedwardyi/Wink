@@ -8,11 +8,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { harnessFetch as fetch, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 let child: ChildProcess | undefined;
 let home: string;

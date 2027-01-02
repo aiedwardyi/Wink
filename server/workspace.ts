@@ -15,7 +15,7 @@ import { basename, join } from "node:path";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
-import { applyPicks, PICKS_FILE, picksBlock, pinnedGoals, timelineHolds, type PinnedGoal } from "./picks.ts";
+import { applyPicks, parseTimeline, PICKS_FILE, picksBlock, pinnedGoals, promptTokens, restLine, shownChoice, timelineHolds, type PinnedGoal } from "./picks.ts";
 import { deskOf, notedRows, noteKey, RECENT_MAX_BYTES, windowOf, type BudgetWindow } from "./memory-desk.ts";
 import { parkWiped, settleNoted } from "./memory-noted.ts";
 import { isMemoryTopicName, memoryPathSafe, memoryTopicNames } from "./memory-topics.ts";
@@ -487,7 +487,7 @@ export function readMemoryTopic(botId: string, name: string): string | null {
   }
 }
 
-function readOptionalMemoryTopic(botId: string, name: string): string | null {
+export function readOptionalMemoryTopic(botId: string, name: string): string | null {
   try {
     return readMemoryTopic(botId, name);
   } catch {
@@ -542,10 +542,18 @@ export function returnedSince(botId: string, delivered: string, notesEnabled = t
   return nights.length ? returnedItems(readOptionalMemoryTopic(botId, PICKS_FILE), nights, delivered, notesEnabled) : [];
 }
 
-/** The current picks block without the resting ones, the one copy chats, groups and calls read; with Auto Notes off nothing rests. */
-export function picksPrompt(botId: string, { max, delivered, nights = restNights(botId), notesEnabled = true }: { max?: number; delivered?: string; nights?: RestNight[]; notesEnabled?: boolean } = {}): string {
+export function picksPrompt(botId: string, { max, delivered, nights = restNights(botId), notesEnabled = true, shared }: { max?: number; delivered?: string; nights?: RestNight[]; notesEnabled?: boolean; shared?: boolean } = {}): string {
   const timeline = readOptionalMemoryTopic(botId, PICKS_FILE);
-  return picksBlock(timeline, max, undefined, nights.length && (notesEnabled || delivered !== undefined) ? restingPicks(timeline, nights, delivered) : undefined, notesEnabled);
+  const away = nights.length && (notesEnabled || delivered !== undefined) ? restingPicks(timeline, nights, delivered) : undefined;
+  if (!shared || !away?.size || !timeline) return picksBlock(timeline, max, undefined, away, notesEnabled);
+  // Removing a room's rows must never fill their space with previously private answers.
+  const now = Date.now();
+  const hidden = new Set(parseTimeline(timeline).entries.filter((entry) => away.has(entry.id)).map((entry) => shownChoice(entry, now)));
+  const lines = picksBlock(timeline, max, now, undefined, notesEnabled).split("\n");
+  const seen = lines.filter((line) => !hidden.has(line));
+  const text = seen.join("\n");
+  const told = text + restLine(lines.length - seen.length);
+  return seen.length < lines.length && promptTokens(told) <= (max ?? Infinity) ? told : text;
 }
 
 /** Above the notes of a turn that is not the owner's own, once MEMORY.md is near its load budget. */
@@ -563,7 +571,7 @@ function trimNotice(memory: LoadedMemory): string {
 /** The bot's notes and picks as words, for an answer that cannot open the files. */
 export function memoryWords(botId: string, { owner, notesEnabled }: { owner: boolean; notesEnabled: boolean }): string {
   const memory = loadMemory(botId, { owner: owner && notesEnabled });
-  return [memory && `Your memory (MEMORY.md):\n${shownMemory(memory)}`, picksPrompt(botId, { notesEnabled })].filter(Boolean).join("\n\n");
+  return [memory && `Your memory (MEMORY.md):\n${shownMemory(memory)}`, picksPrompt(botId, { notesEnabled, nights: [] })].filter(Boolean).join("\n\n");
 }
 
 /** The memory block appended to a bot's system prompt. A short starter block
@@ -574,9 +582,8 @@ export function memoryWords(botId: string, { owner, notesEnabled }: { owner: boo
  * `ownerTurn`: only the owner reads the answer; every other turn gets the window alone.
  * `delivered` is the system text a running session holds: what a night moved
  * since stays as that text has it, so the night costs the session nothing. */
-export function memorySystemPrompt(botId: string, readOnly = false, notesEnabled = true, ownerTurn = !readOnly, delivered?: string, share?: MemoryShare): string {
+export function memorySystemPrompt(botId: string, readOnly = false, notesEnabled = true, ownerTurn = !readOnly, delivered?: string, share?: MemoryShare, nights = restNights(botId), shared = false): string {
   parkWiped(workspaceDir(botId));
-  const nights = restNights(botId);
   const memory = loadMemory(botId, { ...share, owner: ownerTurn && notesEnabled, delivered });
   // sync keeps one copy as the file; the set-aside one can hold the newest notes, and only the bot can merge them
   const parked = listMemoryTopics(botId)
@@ -587,7 +594,7 @@ export function memorySystemPrompt(botId: string, readOnly = false, notesEnabled
       ? `${name} (the other PC had deleted it)` : name);
   const memoryFile = join(workspaceDir(botId), "MEMORY.md");
   const topicDir = join(workspaceDir(botId), "memory");
-  const current = picksPrompt(botId, { max: share?.picks, delivered, nights, notesEnabled });
+  const current = picksPrompt(botId, { max: share?.picks, delivered, nights, notesEnabled, shared });
   const picks = current ? `\n\n${current}` : "";
   if (!notesEnabled) {
     const rules = " Memory notes are off. Never save passwords, keys, tokens or account numbers in memory." +

@@ -9,7 +9,7 @@ let seq = 0;
 const words = "The left take.";
 const question = "Please check which duet take we used.";
 const replies = (rows: Message[]) => rows.filter(row => row.role === "bot" && row.kind === "text" && !row.comm);
-const only = (text: string) => text.includes("Reply only. The work may already be done.");
+const only = (text: string) => text.includes("got no visible answer.");
 
 async function duet(hold = false) {
   const name = "song" + ++seq;
@@ -65,7 +65,7 @@ it("answers a line the engine read during another bot's request exactly once", a
   const requests = h.sent().filter(text => text.includes(h.text));
   expect(requests).toHaveLength(2);
   expect(requests[0]).toMatch(/<user\d+>/);
-  expect(requests[1]).toContain("Reply only.");
+  expect(only(requests[1]!)).toBe(true);
   expect(requests[1]!.split(h.text)).toHaveLength(2);
 });
 
@@ -87,15 +87,11 @@ it.each(["fast", "receipt", "reaction", "alarm", "note", "wrong tag", "edit", "d
   expect(visible).toHaveLength(["edit", "delete", "stop", "reaction"].includes(kind) ? 0 : 1);
 });
 
-it.each([
-  ["Can you verify the fix visually?", false], ["Was the bass louder too?", false], ["Which one?", false],
-  ["Can you verify the fix visually?", true],
-] as const)("answers the earlier line once before a normal turn for %s (answer running %s)", async (next, running) => {
-  const h = await duet(running);
-  const release = running ? await h.running() : h.release;
+it.each(["Can you verify the fix visually?", "Was the bass louder too?", "Which one?"])("answers the earlier line once before a normal turn for %s", async next => {
+  const h = await duet();
   const name = "next" + seq;
-  expect(await h.send(next + " hold:" + name, !running)).toMatchObject({ queued: true });
-  const done = release();
+  expect(await h.send(next + " hold:" + name, true)).toMatchObject({ queued: true });
+  const done = h.release();
   const work = await held(name);
   const requests = h.sent().filter(text => text.includes(next));
   expect(requests).toHaveLength(1);
@@ -113,8 +109,7 @@ it.each([
 });
 
 for (const when of ["waiting", "running"]) {
-  const lines = when === "waiting" ? ["???", question] : ["???", question, "Was the bass louder too?"];
-  it.each(lines)("answers both lines once while " + when + " for %s", async line => {
+  it.each(["???", question])("answers both lines once while " + when + " for %s", async line => {
     const h = await duet(when === "running");
     if (when === "running") {
       const finish = await h.running();

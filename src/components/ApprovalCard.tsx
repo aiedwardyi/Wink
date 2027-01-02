@@ -117,7 +117,7 @@ export function ApprovalCard({ chat, bot, message }: {
         <div className="text-[15px] font-semibold text-ink">
           {outcome && isRoutineRequest ? t(outcome.said) : wantsLine(bot?.name, displayTool)}
         </div>
-        {displayTool && !(outcome && isRoutineRequest) && <span className="shrink-0 font-mono text-[11px] text-ink-secondary">{displayTool}</span>}
+        {displayTool && !isRoutineRequest && displayTool !== "schedule_routine" && displayTool !== "manage_routine" && <span className="shrink-0 font-mono text-[11px] text-ink-secondary">{displayTool}</span>}
       </div>
 
       {/* what, exactly */}

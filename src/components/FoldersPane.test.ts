@@ -10,6 +10,7 @@ import { folderRowDrop } from "@/lib/folder-row-drop";
 import * as i18n from "@/lib/i18n";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import * as folders from "@/lib/folders-pane";
+import * as files from "@/lib/open-file";
 import * as pane from "@/lib/verify-watch";
 import { EditDialog } from "./FoldersDialogs";
 import { FoldersPane } from "./FoldersPane";
@@ -78,7 +79,7 @@ async function show(chat = vi.fn()) {
   function Chat() {
     return createElement("p", { className: "chat" }, useFileDrop(chat) ? "dragging" : "idle");
   }
-  const pane = createElement(FoldersPane, { botId: "b1", botName: "도담", active: true, binSlot: slot });
+  const pane = createElement(FoldersPane, { botId: "b1", botName: "도담", threadId: "t1", active: true, binSlot: slot });
   await act(async () => root.render(createElement(Fragment, null, createElement(Chat), createElement("aside", { "data-own-drop": "", className: "show-pane" }, pane))));
   await flush();
   return chat;
@@ -459,6 +460,31 @@ describe("Folders tab", () => {
     await press("a.txt", 199, 1500, 2);
   });
 
+  it.each(["mouse", "touch"])("opens a file on a double %s press and on Enter, not on one press or Space", async (pointerType) => {
+    const open = vi.spyOn(files, "openProjectFile").mockImplementation(() => {});
+    onTestFinished(() => open.mockRestore());
+    await show();
+    const name = () => part(row("요약.xlsx"), ".folders-name");
+    const press = (at: number, detail: number) => act(async () => {
+      const event = new PointerEvent("click", { bubbles: true, pointerType, detail, clientX: 90, clientY: 190 });
+      Object.defineProperty(event, "timeStamp", { value: at });
+      name().dispatchEvent(event);
+    });
+    await press(1000, 1);
+    await press(1600, 1);
+    await press(1700, 0);
+    expect(open).not.toHaveBeenCalled();
+    await press(3000, 1);
+    await press(3200, pointerType === "touch" ? 1 : 2);
+    await press(3300, 3);
+    expect(open.mock.calls).toEqual([[{ threadId: "t1", path: "요약.xlsx", src: `/api/bots/b1/folders/raw?path=${encodeURIComponent("요약.xlsx")}` }]]);
+    await key(name(), "Enter");
+    expect(open).toHaveBeenCalledTimes(2);
+    await key(part(row("2_제출서류"), ".folders-name"), "Enter");
+    await key(part(row("요약.xlsx"), ".folders-more"), "Enter");
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it("takes a second quick press close to the first as its double click, and one elsewhere as a step", async () => {
     INSIDE["1_원본 자료"] = [entry("old", true), entry("other", true)];
     INSIDE["1_원본 자료/old"] = [entry("deep", true)];
@@ -514,7 +540,7 @@ describe("Folders tab", () => {
       await show();
       await act(async () => root.unmount());
       root = createRoot(host);
-      const first = await answered(() => flushSync(() => root.render(createElement(FoldersPane, { botId: "b1", botName: "도담", active: true, binSlot: slot }))), paths);
+      const first = await answered(() => flushSync(() => root.render(createElement(FoldersPane, { botId: "b1", botName: "도담", threadId: "t1", active: true, binSlot: slot }))), paths);
       expect([first.length, first[0]]).toEqual([60, "f000.txt"]);
       expect(paths()).toHaveLength(200);
     });
@@ -594,6 +620,22 @@ describe("Folders tab", () => {
     folders.sorted(TOP, { key: "name", dir: 1 });
     expect(compared).not.toHaveBeenCalled();
     compared.mockRestore();
+  });
+
+  it("empties the search on Escape and leaves the next one to the pane", async () => {
+    await show();
+    const input = part<HTMLInputElement>(host, 'input[type="search"], input');
+    const taken = vi.fn();
+    const listen = (event: KeyboardEvent) => taken(event.key, event.defaultPrevented);
+    window.addEventListener("keydown", listen);
+    onTestFinished(() => window.removeEventListener("keydown", listen));
+    await type(input, "brief");
+    await key(input, "Escape", true);
+    expect(input.value).toBe("brief");
+    await key(input, "Escape");
+    expect(input.value).toBe("");
+    await key(input, "Escape");
+    expect(taken.mock.calls).toEqual([["Escape", false], ["Escape", true], ["Escape", false]]);
   });
 
   it("searches on each letter and drops an answer that comes late", async () => {

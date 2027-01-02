@@ -54,7 +54,22 @@ export function reloadOnceWhenSettled(
 
 export const LazyFallback = createContext<ReactNode>(null);
 
-/** A lazy view whose failed chunk reloads the page once; a second failure reaches the view's boundary. */
+let pcOnline = true;
+const onlineListeners = new Set<() => void>();
+
+async function probeBuild(): Promise<"offline" | "same" | "stale" | "dev"> {
+  const own = typeof document === "undefined" ? null : uiEntry(document.head.innerHTML);
+  if (!own) return "dev";
+  try {
+    const res = await fetch("/", { cache: "no-store" });
+    const fresh = res.ok ? uiEntry(await res.text()) : null;
+    return !fresh ? "offline" : fresh === own ? "same" : "stale";
+  } catch {
+    return "offline";
+  }
+}
+
+/** A lazy view whose failed chunk waits while the PC sleeps and reloads once on a newer build; a second failure reaches the view's boundary. */
 export function lazyView<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
   let ready: T | null = null;
   const keep = () => load().then((module) => {
@@ -69,22 +84,49 @@ export function lazyView<T extends ComponentType<any>>(load: () => Promise<{ def
     useEffect(() => {
       if (Shown) return;
       let live = true;
+      let retried = false;
       let stopWaiting = () => {};
-      keep().then(
-        (module) => live && setShown(() => module.default),
-        (error: Error) => {
-          if (live) stopWaiting = reloadOnceWhenSettled(() => live && setFailed(error));
-        },
-      );
-      return () => {
-        live = false;
+      const waitForBack = () => {
         stopWaiting();
+        const retry = () => {
+          if (!live || !pcOnline) return;
+          stopWaiting();
+          attempt();
+        };
+        const onVisible = () => { if (document.visibilityState === "visible") retry(); };
+        onlineListeners.add(retry);
+        window.addEventListener("online", retry);
+        document.addEventListener("visibilitychange", onVisible);
+        stopWaiting = () => {
+          onlineListeners.delete(retry);
+          window.removeEventListener("online", retry);
+          document.removeEventListener("visibilitychange", onVisible);
+          stopWaiting = () => {};
+        };
       };
+      const attempt = () => {
+        // Never import while the PC sleeps: browsers cache a failed module URL for the page's life.
+        if (!pcOnline) return waitForBack();
+        keep().then(
+          (module) => live && setShown(() => module.default),
+          (error: Error) => {
+            if (!live) return;
+            void probeBuild().then((build) => {
+              if (!live) return;
+              if (build === "offline" || !pcOnline) return waitForBack();
+              if (build === "same" && !retried) { retried = true; return attempt(); }
+              stopWaiting = reloadOnceWhenSettled(() => live && setFailed(error));
+            });
+          },
+        );
+      };
+      attempt();
+      return () => { live = false; stopWaiting(); };
     }, []);
     if (failed) throw failed;
     return Shown ? createElement(Shown, props) : fallback;
   }
-  return Object.assign(View, { preload: () => keep().then(() => undefined) });
+  return Object.assign(View, { preload: () => (pcOnline ? keep().then(() => undefined) : Promise.resolve()) });
 }
 
 const ENTRY = /<script\b[^>]*\bsrc="(\/assets\/index-[\w-]+\.js)"/;
@@ -178,6 +220,8 @@ function browserPage(): UiBuildPage {
 export function useStaleBuildReload(connected: boolean, viewOpen: boolean) {
   const watch = useRef<ReturnType<typeof watchUiBuild> | null>(null);
   const wasConnected = useRef(false);
+  // Set during render so child lazy views mounted on a sleeping PC wait before importing. A page still on its first connection may load.
+  if (!window.ogb) pcOnline = connected || !wasConnected.current;
   useEffect(() => {
     if (window.ogb) return;
     const current = watchUiBuild(browserPage());
@@ -190,10 +234,12 @@ export function useStaleBuildReload(connected: boolean, viewOpen: boolean) {
       document.removeEventListener("visibilitychange", onVisible);
       current.stop();
       watch.current = null;
+      pcOnline = true;
     };
   }, []);
   useEffect(() => {
     if (!connected) return;
+    if (!window.ogb) [...onlineListeners].forEach((listener) => listener());
     if (wasConnected.current) void watch.current?.check();
     wasConnected.current = true;
   }, [connected]);

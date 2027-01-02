@@ -459,6 +459,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       own.current = row.loginGeneration ?? 0;
       if (!waits) {
         signInResult.current = null;
+        setFailed(false);
         setWaiting(true);
         loadCapture();
       }
@@ -636,6 +637,25 @@ function InstallingSetup(props: SetupProps) {
   </>;
 }
 
+function UnavailableStatus({ instance, className }: { instance: InstanceInfo; className?: string }) {
+  const { t } = useI18n();
+  const { refreshInstances } = useStore();
+  const [asking, setAsking] = useState(false);
+  const retry = async () => {
+    if (asking) return;
+    setAsking(true);
+    try { await refreshInstances("passive"); } finally { setAsking(false); }
+  };
+  return (
+    <span className={cn("inline-flex items-center gap-2", className)} role="status">
+      {!asking && engineBadgeText(instance.snapshot, "unavailable", t)}
+      <button type="button" aria-disabled={asking || undefined} onClick={() => void retry()} className="font-semibold text-accent underline-offset-2 hover:underline">
+        {t(asking ? "engines.checking" : "engineConnect.tryAgain")}
+      </button>
+    </span>
+  );
+}
+
 function SetupCard({ instance, className, intent = "cloud", signIn = false, onInstall, copyOnly, opener }: SetupProps) {
   const { t } = useI18n();
   const install = instance.install;
@@ -643,7 +663,7 @@ function SetupCard({ instance, className, intent = "cloud", signIn = false, onIn
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !engineOffline(instance)));
   if (engineBadge(instance) === "unavailable" && instance.snapshot.cliMissing === false) {
-    return <span className={className} role="status">{engineBadgeText(instance.snapshot, "unavailable", t)}</span>;
+    return <UnavailableStatus instance={instance} className={className} />;
   }
   if (!signInOnly && !needsCli(instance)) return null;
   const command = signInOnly ? signInCommand : installCommand;

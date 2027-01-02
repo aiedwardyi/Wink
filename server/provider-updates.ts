@@ -430,7 +430,6 @@ const inConsole = (command: string) => "$said = [IO.Path]::GetTempFileName(); tr
 export const GIT_INSTALL = [
   "$ProgressPreference = 'SilentlyContinue'",
   "$programs = Join-Path $env:LOCALAPPDATA 'Programs'; $new = Join-Path $programs \"Git-new-$env:WINK_INSTALL\"",
-  "$dir = Join-Path $programs $(if ($beside -or (Test-Path (Join-Path $programs 'Git'))) { \"Git-wink-$env:WINK_INSTALL\" } else { 'Git' })",
   "$arch = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { '64-bit' })",
   `$latest = '${GIT_RELEASE}'`,
   "Write-Host \"> Invoke-RestMethod $latest\"",
@@ -446,6 +445,7 @@ export const GIT_INSTALL = [
   "if ($unpack.ExitCode) { throw \"Unpacking stopped with $($unpack.ExitCode)\" }",
   // As the usual installer sets it: the portable one opens a window to choose at the first push.
   "& \"$new\\cmd\\git.exe\" config --system credential.helper manager",
+  "$dir = Join-Path $programs $(if ($beside -or (Test-Path (Join-Path $programs 'Git'))) { \"Git-wink-$env:WINK_INSTALL\" } else { 'Git' })",
   "[IO.Directory]::Move($new, $dir)",
 ].join("; ");
 /** For a PC whose own Git does not answer: that one stays as it is. */

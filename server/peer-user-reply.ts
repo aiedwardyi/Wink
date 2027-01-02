@@ -65,9 +65,9 @@ function collect(turn: SplitTurn): void {
   if (!turn.inputs.size) settled.delete(turn);
 }
 
-export function beginPeerUserReply(botId: string, slot: string, prompt: string, delivery?: UserInput["delivery"], room?: { threadId: string; id: string; toPeer: (text: string) => boolean }) {
+export function beginPeerUserReply(botId: string, slot: string, prompt: string, delivery?: UserInput["delivery"], room?: { threadId: string; id: string; toPeer: (text: string) => boolean }, said = prompt) {
   const split = !room && hasPeerWatch(slot);
-  if (!split && (!delivery || answering(room?.threadId ?? slot, undefined, botId))) return undefined;
+  if (!split && (!delivery || answering(room?.threadId ?? slot, said, botId))) return undefined;
   const turn: SplitTurn = turns.get(slot) ?? {
     turnId: liveTurns.get(slot), threadId: room?.threadId ?? slot, groupId: room?.id, toPeer: room?.toPeer, split, ready: false, inputs: new Map(),
   };
@@ -110,7 +110,7 @@ export function foldPeerQueuedSends(store: Store, botId: string, threadId: strin
       messages ??= store.activePath(threadId);
       prompt = linkedAnswerText(messages, messages.length, row.answersCard, prompt, (id) => store.row(threadId, id));
     }
-    const input = beginPeerUserReply(botId, threadId, prompt, "folded");
+    const input = beginPeerUserReply(botId, threadId, prompt, "folded", undefined, row.text);
     if (input) input.accept(row);
     taken?.push({ row, prompt, cancel: input?.cancel });
     return input?.prompt ?? prompt;

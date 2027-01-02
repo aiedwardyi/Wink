@@ -6,7 +6,7 @@ import { z } from "zod";
 import { holdReload } from "./reload-hold.js";
 import { shrunkPicture } from "./shrink-image.js";
 import { screenLock } from "./screen-lock.js";
-import { noAnswer, uploadLink, uploadsWaiting, whenBack } from "./upload-link.js";
+import { noAnswer, relayError, uploadLink, uploadsWaiting, whenBack } from "./upload-link.js";
 
 const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
 // a digest needs its bytes whole in memory, and four run at once
@@ -20,6 +20,8 @@ export type UploadErrorKey =
   | "composer.uploadDiskFull"
   | "composer.uploadBusy"
   | "composer.uploadFailed"
+  | "composer.uploadSaveFailed"
+  | "composer.uploadSaveDenied"
   | "composer.uploadTooBig"
   | "composer.uploadKind"
   | "composer.uploadNoAnswer"
@@ -37,6 +39,8 @@ export function uploadErrorKey(code: string | undefined, status?: number): Uploa
   if (status === 415 || code === "unsupported_type") return "composer.uploadKind";
   if (code === "disk_full" || status === 507) return "composer.uploadDiskFull";
   if (code === "busy") return "composer.uploadBusy";
+  if (code === "save_denied") return "composer.uploadSaveDenied";
+  if (code === "save_failed" || status === 500) return "composer.uploadSaveFailed";
   return "composer.uploadFailed";
 }
 
@@ -44,14 +48,19 @@ type UploadFile = Pick<File, "name" | "size" | "type" | "lastModified" | "slice"
 
 export type UploadOptions = {
   onProgress?: (sent: number) => void;
-  onPhase?: (phase: UploadPhase) => void;
+  /** `refused`: the PC answered the last try but could not take the bytes. */
+  onPhase?: (phase: UploadPhase, refused?: boolean) => void;
   onId?: (id: string) => void;
   signal?: AbortSignal;
   /** An earlier session for this file: continue it instead of creating one. */
   uploadId?: string;
 };
 
-class Retry extends Error {}
+class Retry extends Error {
+  constructor(status: number, readonly refused?: UploadErrorKey) {
+    super(String(status));
+  }
+}
 
 const FATAL_STATUS = new Set([400, 401, 403, 404, 413, 415, 429, 507]);
 
@@ -81,8 +90,9 @@ async function unreadable(file: UploadFile, offset: number): Promise<boolean> {
 
 async function fail(response: Response): Promise<never> {
   const body = Failure.parse(await response.json().catch(() => ({})));
-  if (FATAL_STATUS.has(response.status)) throw new UploadError(uploadErrorKey(body.code, response.status));
-  throw new Retry(String(response.status));
+  const key = uploadErrorKey(body.code, response.status);
+  if (FATAL_STATUS.has(response.status)) throw new UploadError(key);
+  throw new Retry(response.status, relayError(response.status) ? undefined : key);
 }
 
 function done(body: Progress, file: UploadFile): UploadDone {
@@ -217,7 +227,7 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
         if (response.status === 409) {
           own = false;
           const busy = Progress.parse(await response.json());
-          if (!busy.shared || signal?.aborted) throw new Retry("409");
+          if (!busy.shared || signal?.aborted) throw new Retry(409);
           others.push(id);
           id = "";
           continue;
@@ -236,8 +246,9 @@ async function run(file: UploadFile, options: UploadOptions): Promise<UploadDone
         resync = Boolean(id);
         if (nudged || link.aborted || uploadsWaiting()) continue;
         failures += 1;
-        if (failures >= MAX_FAILURES) throw new UploadError("composer.uploadNoAnswer");
-        onPhase?.("resuming");
+        const refused = err instanceof Retry ? err.refused : undefined;
+        if (failures >= MAX_FAILURES) throw new UploadError(refused ?? "composer.uploadNoAnswer");
+        onPhase?.("resuming", Boolean(refused));
         await pause(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!, link);
       } finally {
         release();
@@ -260,6 +271,7 @@ export type UploadJob = {
   error?: UploadErrorKey;
   /** It failed because the PC did not answer, not because the PC refused it. */
   unreachable?: boolean;
+  refused?: boolean;
   result?: UploadDone;
   controller: AbortController;
   /** Stores the finished chip in its draft before the reload hold lets go. */
@@ -316,7 +328,7 @@ function start(id: string, job: UploadJob) {
         setJob(id, { uploadId });
       },
       onProgress: (sent) => setJob(id, { sent }),
-      onPhase: (phase) => setJob(id, { phase }),
+      onPhase: (phase, refused) => setJob(id, { phase, refused }),
     }),
     job.shrink && job.file instanceof Blob ? shrunkPicture(job.file, job.controller.signal, id) : undefined,
   ]).then(([done, preview]) => (preview ? { ...done, preview } : done));

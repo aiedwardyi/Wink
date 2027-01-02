@@ -8,13 +8,14 @@ import { DATA_DIR } from "./config.ts";
 import { createSyncOperation, loadProfileSyncSettings, markSynced, saveProfileSyncSettings, syncedModelFields, writeSyncOperation } from "./profile-sync.ts";
 import { Store } from "./store.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { testHome } from "./testing/test-home.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const home = testHome();
 const listed = join(home, "models-listed");
 const LIVE_ONLY = "gpt-page-two";
-const base = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
+const base = `http://127.0.0.1:${await freePort()}`;
 let child: ChildProcess;
 let stderr = "";
 let synced = "";

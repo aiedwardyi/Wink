@@ -286,7 +286,7 @@ describe("queued send through the message POST", () => {
   });
 
   it("gives a line typed during a report's read-only turn its own turn", async () => {
-    const h = harness(undefined, true, { deps: { dispatchedAt: () => 1, reportTurnThreads: new Set(["thread"]) } });
+    const h = harness(undefined, true, { deps: { dispatchedAt: () => 1, limitedStarts: new Set(["thread"]) } });
     expect((await h.post({ text: "Fix it now" })).body).toMatchObject({ queued: true });
     expect(h.steer).not.toHaveBeenCalled();
     h.bot.busy = false;

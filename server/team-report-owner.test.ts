@@ -267,7 +267,7 @@ describe("a report's own turn", () => {
 
   it("takes no typed line, other note or running turn's rights", () => {
     const live = (reading: string[]) => run(`return ({ ${cut("liveTurn: (botId, threadId) => {", "  busy: (botId, threadId) => botWorking")} }).liveTurn("bot", "chat");`, {
-      switchHeld, store: { bot: () => ({ busy: true, threadId: "chat", activeThreadId: "chat" }) }, turnStartClaims: new Map(), liveTurnIdByThread: new Map([["chat", "turn"]]), reportTurnThreads: new Set(reading) });
+      switchHeld, store: { bot: () => ({ busy: true, threadId: "chat", activeThreadId: "chat" }) }, turnStartClaims: new Map(), liveTurnIdByThread: new Map([["chat", "turn"]]), limitedStarts: new Set(reading) });
     expect(live([])).toBe("turn");
     expect(live(["chat"])).toBeUndefined();
     expect(source).toContain("const folded = !taskOnly && ownsSend() && !reportTurn");

@@ -119,50 +119,69 @@ export async function onceFree<T>(job: Pick<WindowsJob, "signal" | "hold" | "uns
   }
 }
 
-export const place = (job: Pick<WindowsJob, "signal" | "hold" | "unseen">, from: string, to: string) => onceFree(job, [from, to], () => rename(from, to).catch(async (error) => {
+export const place = (job: Pick<WindowsJob, "signal" | "hold" | "unseen">, from: string, to: string | (() => Promise<string>)) => onceFree(job, typeof to === "string" ? [from, to] : from, async () => rename(from, typeof to === "string" ? to : await to()).catch(async (error) => {
   throw codeOf(error) === "ENOENT" && !await there(from) ? Object.assign(new Error(from + " was taken away"), { reason: "blocked" satisfies UpdateFailure }) : error;
 }));
+
+const activeParts = new Set<string>();
 
 /** Under its final name only once its checksum is right. */
 async function download(job: WindowsJob, { url, to, digest, version, size, algorithm = "sha256" }: {
   url: string; to: string; digest: string; version: string; size?: number; algorithm?: string;
 }) {
-  const dir = dirname(to), part = to + ".wink-" + job.id + ".part";
+  const dir = dirname(to), part = to + ".wink-" + job.id + ".part", partLock = part + ".lock";
   await mkdir(dir, { recursive: true });
-  for (const name of await readdir(dir)) if (/\.wink-[\w-]+\.part$/.test(name) && !await held(job.signal, join(dir, name))) await rm(join(dir, name), { force: true }).catch(() => {});
-  job.say("> " + url);
-  job.show({ stage: "download" });
-  const hash = createHash(algorithm), still = new AbortController();
-  const stop = () => still.abort(new Stalled("The download stopped"));
-  let done = 0, total = 0, timer = setTimeout(stop, job.stall);
+  // Hold a sibling lock across the gap between stream close and rename so another install never sweeps this .part file.
+  const holdLock = await open(partLock, constants.O_CREAT | constants.O_RDWR | EXCLUSIVE);
+  activeParts.add(part);
   try {
-    const signal = AbortSignal.any([job.signal, still.signal]);
-    const response = await reach(url, { signal, headers: { "accept-encoding": "identity" } });
-    total = size ?? (response.headers.has("content-encoding") ? 0 : Number(response.headers.get("content-length")));
-    job.halves.add(part);
-    await pipeline(response.body ?? [], async function* (body: AsyncIterable<Uint8Array>) {
-      for await (const bytes of body) {
-        clearTimeout(timer);
-        timer = setTimeout(stop, job.stall);
-        hash.update(bytes);
-        done += bytes.length;
-        if (total) job.show({ stage: "download", percent: Math.min(99, Math.floor(done / total * 100)) },
-          { version, done: Math.floor(done / MB), total: Math.round(total / MB) }, Math.max(0, total - done));
-        yield bytes;
+    for (const name of await readdir(dir)) {
+      const full = join(dir, name);
+      if (/\.wink-[\w-]+\.part$/.test(name) && !activeParts.has(full) && !await held(job.signal, full, full + ".lock")) {
+        await rm(full, { force: true }).catch(() => {});
+        await rm(full + ".lock", { force: true }).catch(() => {});
+      } else if (/\.wink-[\w-]+\.part\.lock$/.test(name) && !activeParts.has(full.slice(0, -5)) && !await held(job.signal, full)) {
+        await rm(full, { force: true }).catch(() => {});
       }
-    }, createWriteStream(part), { signal });
-  } catch (error) {
-    still.signal.throwIfAborted();
-    throw error;
+    }
+    job.say("> " + url);
+    job.show({ stage: "download" });
+    const hash = createHash(algorithm), still = new AbortController();
+    const stop = () => still.abort(new Stalled("The download stopped"));
+    let done = 0, total = 0, timer = setTimeout(stop, job.stall);
+    try {
+      const signal = AbortSignal.any([job.signal, still.signal]);
+      const response = await reach(url, { signal, headers: { "accept-encoding": "identity" } });
+      total = size ?? (response.headers.has("content-encoding") ? 0 : Number(response.headers.get("content-length")));
+      job.halves.add(part);
+      await pipeline(response.body ?? [], async function* (body: AsyncIterable<Uint8Array>) {
+        for await (const bytes of body) {
+          clearTimeout(timer);
+          timer = setTimeout(stop, job.stall);
+          hash.update(bytes);
+          done += bytes.length;
+          if (total) job.show({ stage: "download", percent: Math.min(99, Math.floor(done / total * 100)) },
+            { version, done: Math.floor(done / MB), total: Math.round(total / MB) }, Math.max(0, total - done));
+          yield bytes;
+        }
+      }, createWriteStream(part), { signal });
+    } catch (error) {
+      still.signal.throwIfAborted();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (total && done < total) throw new Error("The download ended early");
+    job.show({ stage: "install" });
+    if (hash.digest("hex") !== digest.toLowerCase()) throw new WrongChecksum("The download is damaged: its checksum is wrong");
+    job.signal.throwIfAborted();
+    job.halves.add(to);
+    await place(job, part, to);
   } finally {
-    clearTimeout(timer);
+    activeParts.delete(part);
+    await holdLock.close().catch(() => {});
+    await rm(partLock, { force: true }).catch(() => {});
   }
-  if (total && done < total) throw new Error("The download ended early");
-  job.show({ stage: "install" });
-  if (hash.digest("hex") !== digest.toLowerCase()) throw new WrongChecksum("The download is damaged: its checksum is wrong");
-  job.signal.throwIfAborted();
-  job.halves.add(to);
-  await place(job, part, to);
 }
 
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/i);
@@ -172,12 +191,15 @@ async function claude(job: WindowsJob, first: boolean) {
   const version = await ask(job, CLAUDE + "/latest", (body) => z.string().regex(/^\d+\.\d+\.\d+(-[\w.]+)?$/).parse(body.trim()));
   const platform = job.arm ? "win32-arm64" : "win32-x64";
   const { checksum, size } = await ask(job, CLAUDE + "/" + version + "/manifest.json", (body) => claudeFile.parse(claudeList.parse(JSON.parse(body)).platforms[platform]));
-  const program = join(job.home, ".claude", "downloads", "claude-" + version + "-" + platform + ".exe");
-  await download(job, { url: CLAUDE + "/" + version + "/" + platform + "/claude.exe", to: program, digest: checksum, size, version });
-  job.say("Setting up Claude Code...");
-  // An update cut off near its end leaves the new version there, and the installer then calls it done without putting it in place.
-  const cutOff = !first && await there(join(job.home, ".local", "share", "claude", "versions", version));
-  await job.run(program, ["install", "latest", ...(cutOff ? ["--force"] : [])]);
+  const downloads = join(job.home, ".claude", "downloads");
+  const program = join(downloads, "claude-" + version + "-" + platform + ".exe");
+  await locked(job, join(downloads, "install.lock"), async () => {
+    await download(job, { url: CLAUDE + "/" + version + "/" + platform + "/claude.exe", to: program, digest: checksum, size, version });
+    job.say("Setting up Claude Code...");
+    // An update cut off near its end leaves the new version there, and the installer then calls it done without putting it in place.
+    const cutOff = !first && await there(join(job.home, ".local", "share", "claude", "versions", version));
+    await job.run(program, ["install", "latest", ...(cutOff ? ["--force"] : [])]);
+  });
 }
 
 const codexList = z.object({ tag_name: z.string(), assets: z.array(z.object({ name: z.string(), digest: z.string().nullish() })) });
@@ -195,8 +217,8 @@ async function locked(job: WindowsJob, path: string, work: () => Promise<void>) 
   await mkdir(dirname(path), { recursive: true });
   const until = Date.now() + job.stall;
   const take = () => open(path, constants.O_CREAT | constants.O_RDWR | EXCLUSIVE).catch((error) => {
-    if (error.code !== "EBUSY") throw error;
-    if (Date.now() > until) throw new Stalled("Another setup of Codex does not end");
+    if (!HELD.includes(codeOf(error))) throw error;
+    if (Date.now() > until) throw new Stalled("Another install does not end");
   });
   let lock = await take();
   for (; !lock; lock = await take()) await delay(250, undefined, { signal: job.signal });
@@ -263,16 +285,22 @@ async function agy(job: WindowsJob) {
   // It updates itself, and its script leaves one that is there.
   if (await there(program)) return job.say("'agy.exe' is already installed at " + program);
   const list = await ask(job, AGY + "/windows_" + (job.arm ? "arm64" : "amd64") + ".json", (body) => agyList.parse(JSON.parse(body)));
-  const staged = join(job.local, "antigravity", "staging", "agy.exe");
+  const staged = join(job.local, "antigravity", "staging", "agy-" + job.id + ".exe");
   await download(job, { url: list.url, to: staged, digest: list.sha512, version: list.version, algorithm: "sha512" });
-  await mkdir(dirname(program), { recursive: true });
-  // Another run was faster: its program stays.
-  if (await there(program)) return;
-  await place(job, staged, program);
-  // Stopped before it is set up, it would count as installed.
-  job.halves.add(program);
-  await job.run(program, ["install"]).catch(() => job.signal.throwIfAborted());
-  job.halves.delete(program);
+  await locked(job, join(job.local, "antigravity", "install.lock"), async () => {
+    await mkdir(dirname(program), { recursive: true });
+    // Another run was faster: its program stays.
+    if (await there(program)) return;
+    await place(job, staged, program);
+    // Stopped before it is set up, it would count as installed.
+    job.halves.add(program);
+    await job.run(program, ["install"]).catch((error) => {
+      job.signal.throwIfAborted();
+      throw error;
+    });
+    if (!await there(program)) throw Object.assign(new Error(program + " was taken away"), { reason: "blocked" satisfies UpdateFailure });
+    job.halves.delete(program);
+  });
 }
 
 const gitList = z.object({ assets: z.array(z.looseObject({ name: z.string() })) });
@@ -281,22 +309,23 @@ const gitFile = z.object({ name: z.string(), browser_download_url: z.url({ proto
 /** Git's usual installer asks for an administrator, the portable one of the same release does not.
  * It counts only once the unpacked folder has its final name. A folder "Git" without Git is somebody else's and stays. */
 async function git(job: WindowsJob, beside: boolean) {
-  const programs = join(job.local, "Programs"), fresh = join(programs, "Git-new-" + job.id);
-  const dir = join(programs, beside || await there(join(programs, "Git")) ? "Git-wink-" + job.id : "Git");
+  const programs = join(job.local, "Programs"), freshName = "Git-new-" + job.id, fresh = join(programs, freshName);
   const wanted = job.arm ? /^PortableGit-.*-arm64\.7z\.exe$/ : /^PortableGit-.*-64-bit\.7z\.exe$/;
   const file = await ask(job, GIT_RELEASE, (body) => gitFile.parse(gitList.parse(JSON.parse(body)).assets.find(({ name }) => wanted.test(name))));
   const program = join(job.temp, "Git-new-" + job.id + ".exe");
   await download(job, { url: file.browser_download_url, to: program, digest: file.digest.slice(7), size: file.size, version: /\d+\.\d+\.\d+/.exec(file.name)?.[0] ?? "" });
   job.halves.add(fresh);
-  job.say("> " + file.name + " -y -o" + fresh);
+  job.say("> " + file.name + " -y -o" + freshName);
   await mkdir(programs, { recursive: true });
-  await job.run(program, ["-y", "-o" + fresh]);
+  // By relative name: PortableGit never has to parse spaces, Korean letters or apostrophes in -o.
+  await job.run(program, ["-y", "-o" + freshName], { cwd: programs });
   // As the usual installer sets it: the portable one opens a window to choose at the first push.
   const helper = () => job.run(join(fresh, "cmd", "git.exe"), ["config", "--system", "credential.helper", "manager"]);
   // It starts a second git.exe, and says only by its exit code 1 that a scanner holds that one.
   await onceFree(job, fresh, helper, ["1"]);
   job.signal.throwIfAborted();
-  await place(job, fresh, dir);
+  // Another install can have taken the name while this one unpacked.
+  await place(job, fresh, async () => join(programs, beside || await there(join(programs, "Git")) ? "Git-wink-" + job.id : "Git"));
 }
 
 /** What installs this AI without a script; none for an AI that only its maker's script can install. */

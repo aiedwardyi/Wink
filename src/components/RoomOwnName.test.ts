@@ -44,6 +44,34 @@ it("saves the Wink name only after IME confirmation finishes", async () => {
   }
 });
 
+it("ends the editing on Escape and keeps the name, but not while the IME composes", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(RoomOwnName, { name: "Mina Park" })));
+    await act(async () => host.querySelector("button")!.click());
+    const input = host.querySelector("input")!;
+    const escape = async (init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
+      await act(async () => input.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Mina P");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await escape({ isComposing: true, keyCode: 229 });
+    expect(host.querySelector("input")).toBe(input);
+    expect(await escape()).toBe(true);
+    expect(host.querySelector("input")).toBeNull();
+    expect(host.textContent).toContain("Mina Park");
+    expect(mock.api).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 it.each([
   ["민@수", "accounts.name.invalidCharacter"],
   ["@@", "accounts.name.invalidCharacter"],

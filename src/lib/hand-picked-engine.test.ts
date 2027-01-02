@@ -129,6 +129,7 @@ it("knows every place that looks through all AIs", () => {
   expect(places, "New code looks through all AIs. If Wink itself chooses one there, ask isHandPickedEngineKind (shared/model-selection.ts) and add the choice to the test above; if not, count it here").toEqual({
     "server/index.ts": 1,
     "server/rooms/translate.ts": 2,
+    "src/App.tsx": 1,
     "src/components/ChatNotice.tsx": 1,
     "src/components/CreateBotSheet.tsx": 1,
     "src/components/StartSignIn.tsx": 1,

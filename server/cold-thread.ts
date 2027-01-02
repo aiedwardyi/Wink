@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 
 import { chained, type OffscreenChat, type Tail } from "./chat-tail.ts";
 import type { MediaPage, PickRead, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { committedRead, indexEmptyMedia, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { committedRead, idsOnPathOn, indexEmptyMedia, keyUnread, linesUpOn, messageDatabase, messageDbFile, messageTransactionEnd, noQuickAsks, noteKeys, onMessageChange, onStoredPath, pageVersion, readMessage, rowCursor, scanThreadRows, searchMessages, sentByKey, stampSearchBlock, storedHead, storedHeadOn, threadPageBeforeOn, threadVersion, unfilledRows, type FindPlace, type ListStep, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { inPieces } from "./context-steps.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import { keepParents, pathRows, placed, rowKind, sortRows } from "../shared/path-rows.ts";
@@ -380,6 +380,22 @@ async function shownHits(store: PathStore, hits: SearchHit[], read: Read, { head
   }
   for (const [threadId, ids] of asked) add(threadId, store.onActivePath(threadId, ids, head));
   return shown;
+}
+
+/** Store.earlierRequests as a chat opens: in a chat of 720k rows the walk up to one waiting card held the server thread 150 to 240 ms. */
+export async function coldEarlierRequests<T>(store: Pick<Store, "earlierRequests" | "pathHead">, threadId: string, page: readonly Message[], project: (row: Message) => T): Promise<T[] | undefined> {
+  await committed();
+  return store.earlierRequests(threadId, page, project, async (ids) => {
+    const head = store.pathHead(threadId) ?? "";
+    try {
+      const [walked] = await (reader ??= startReader())({ paths: [{ threadId, head, ids, few: true }] });
+      if (walked) return new Set(walked);
+    } catch (error) {
+      console.error("approval path read failed; the server thread reads it", threadId, error);
+    }
+    // the branch the page shows: a switch during the walk reaches the window as its own frame
+    return new Set(idsOnPathOn(messageDatabase(), threadId, head, ids));
+  });
 }
 
 /** A page of searchMessages for one chat, read on the scan worker: a gigabyte chat's find held the thread that serves the app ~4 s, its jump to the first hit included. With `store`, `shown` holds the hitKeys on the visible branch, up from `head`. */

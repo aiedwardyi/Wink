@@ -9,9 +9,10 @@ import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { openStream, watchTree } from "./file-watch.ts";
 import { json, readBody } from "./http-helpers.ts";
+import { sendProjectFile } from "./linked-files.ts";
 
 /** Every route the Folders tab calls under /api/bots/:id/folders/. */
-export const FOLDERS_ROUTES = ["list", "search", "tree", "bin", "copy", "move", "rename", "delete", "restore", "live"] as const;
+export const FOLDERS_ROUTES = ["list", "search", "tree", "bin", "copy", "move", "rename", "delete", "restore", "live", "raw"] as const;
 
 const STAGE = ".~wink-copy-";
 const LIST_CAP = 3000;
@@ -533,6 +534,7 @@ export function createFoldersPane(folderOf: (botId: string) => string | null | u
           if (route === "search") return json(res, 200, { platform: process.platform, ...(await search(folder, query("q"), () => res.destroyed)) });
           if (route === "tree") return json(res, 200, await tree(folder));
           if (route === "live") return live(res, folder);
+          if (route === "raw") return await sendProjectFile(req, res, (await place(folder, query("path"))).real, folder.root);
         } else if (req.method === "POST") {
           if (route === "copy") return json(res, 201, await queued(botId, () => copy(folder, req, url)));
           const body = z.record(z.string(), z.unknown()).catch({}).parse(await readBody(req, 64_000));

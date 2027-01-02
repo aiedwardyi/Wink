@@ -61,6 +61,17 @@ describe("update failures read plain", () => {
     expect(text).not.toContain("sha512");
   });
 
+  it.each([
+    ["download", "The download stopped before it finished."],
+    ["install", "The update didn't finish."],
+  ] as const)("a failed %s says so in Settings and on the card, not that the check failed", async (failed, words) => {
+    for (const where of [UpdatesRow, UpdateBanner]) {
+      const text = await render(where, { status: "error", message: "sha512 checksum mismatch", failed });
+      expect(text).toContain(words);
+      expect(text).not.toContain("Couldn't check for updates");
+    }
+  });
+
   it("Settings keeps the unavailable line for a missing update config", async () => {
     const text = await render(UpdatesRow, { status: "error", message: "ENOENT app-update.yml" });
     expect(text).toContain("Updates aren't available in this copy of Wink.");

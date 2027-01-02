@@ -1,8 +1,10 @@
+import { existsSync } from "node:fs";
 import { isTransientUpdateError } from "../shared/update-error.mjs";
 
 // Quiet retries after a transient background failure, then the normal schedule resumes.
 const RETRY_MS = [1, 5, 15].map((minutes) => minutes * 60_000);
 const SURFACE_AFTER_MS = 24 * 60 * 60_000;
+const RECHECK_MS = 3_000;
 
 function versionParts(version) {
   const [core, pre = ""] = String(version ?? "").split(/-(.*)/s);
@@ -28,34 +30,74 @@ export function createUpdaterCoordinator(updater, report, {
   onFailure = () => {},
   schedule = (run, ms) => setTimeout(run, ms).unref?.(),
   now = Date.now,
+  hasDownloadedFile = (file) => !file || existsSync(file),
+  isDownloadedFileIntact = () => true,
   // A found release downloads by itself; its states say background until it is ready.
   background = false,
 } = {}) {
-  const setState = background ? (patch) => report({ ...patch, background: Boolean(patch.background) }) : report;
+  const setState = background ? (patch) => report({ ...patch, background: Boolean(patch.background), failed: patch.failed }) : report;
   const quiet = (on) => (background && on ? { background: true } : {});
   let checkOperation = null;
   let downloadOperation = null;
   let installOperation = null;
   let downloadedVersion = null;
+  let downloadedFile = null;
   let downloadedQuietly = false;
   // The release the last check offered, for when a background download fails.
   let offered = null;
   // The feed withdrew the staged build: it stays unusable until a new download lands.
   let withdrawn = false;
+  // A staged installer was removed from disk (e.g. antivirus quarantine): never quit until a fresh file lands.
+  let vanished = false;
   let rechecks = 0;
+  let recheckInFlight = 0;
   let transientFailures = 0;
   let failingSince = null;
+  // The feed can answer while every download breaks off: then only a landed one ends that wait.
+  let breakingOff = false;
   const routedErrors = new WeakSet();
+  const recheckErrors = new WeakSet();
   const manualOnly = new Set();
+  const lostOnce = new Set();
 
   const downloadedState = () => ({ status: "downloaded", version: downloadedVersion, ...quiet(downloadedQuietly) });
+  const fileReady = (file = downloadedFile) => hasDownloadedFile(file || null);
+
+  function noteLoss(version) {
+    if (!version) return;
+    if (lostOnce.has(version)) manualOnly.add(version);
+    else lostOnce.add(version);
+  }
+
+  function forgive() {
+    transientFailures = 0;
+    failingSince = null;
+    breakingOff = false;
+  }
+
+  function dropMissing(refetch = false) {
+    if (!downloadedVersion || fileReady()) return false;
+    const lost = downloadedVersion;
+    const version = offered ?? lost;
+    downloadedVersion = null;
+    downloadedFile = null;
+    vanished = true;
+    noteLoss(lost);
+    if (!downloadOperation && !installOperation) {
+      setState(version ? { status: "available", version, ...quiet(!manualOnly.has(version)) } : { status: "idle" });
+      if (refetch && background && !checkOperation && !manualOnly.has(version)) void check();
+    }
+    return true;
+  }
 
   const routeError = (manual, error) => {
     if (manual) onFailure();
+    const failed = installOperation ? "install" : downloadOperation ? "download" : undefined;
     let surface = manual;
     const transient = isTransientUpdateError(String(error?.message ?? error));
     if (!manual && transient) {
       failingSince ??= now();
+      breakingOff = Boolean(downloadOperation);
       if (transientFailures < RETRY_MS.length) schedule(() => void check(), RETRY_MS[transientFailures]);
       transientFailures += 1;
       surface = now() - failingSince >= SURFACE_AFTER_MS;
@@ -77,7 +119,7 @@ export function createUpdaterCoordinator(updater, report, {
       setState(downloadedVersion ? downloadedState() : fallback);
       return;
     }
-    setState({ status: "error", message: String(error?.message ?? error) });
+    setState({ status: "error", message: String(error?.message ?? error), ...(failed && { failed }) });
   };
 
   function handleRejectedOperation(manual, error) {
@@ -109,8 +151,13 @@ export function createUpdaterCoordinator(updater, report, {
   // this listener a Squirrel.Mac failure leaves the renderer on "Restarting"
   // forever because quitAndInstall itself returns void.
   updater.on("error", (error) => {
-    // A failed re-check falls back to the known release instead of failing the click.
-    if (rechecks) return;
+    // A failed or timed-out re-check falls back to the known release instead of failing the click.
+    if (recheckInFlight) {
+      const operation = installOperation;
+      // Once the install began an error is its own, unless the re-check rejects with it in the same turn.
+      if (operation?.quitting) setImmediate(() => { if (installOperation === operation && !recheckErrors.has(error)) routeError(true, error); });
+      return;
+    }
     const manual = Boolean(installOperation || (downloadOperation && !downloadOperation.quiet) || checkOperation?.manual);
     routeError(manual, error);
   });
@@ -119,9 +166,24 @@ export function createUpdaterCoordinator(updater, report, {
     setState({ status: "downloading", percent: Math.round(progress?.percent ?? 0), ...quiet(downloadOperation?.quiet) });
   });
   updater.on("update-downloaded", (info) => {
+    const file = info?.downloadedFile ?? null;
+    if (!fileReady(file)) {
+      downloadedVersion = null;
+      downloadedFile = null;
+      vanished = true;
+      if (downloadOperation) {
+        downloadOperation.missingFile = true;
+        downloadOperation.missingVersion = info?.version;
+      } else {
+        noteLoss(info?.version);
+      }
+      return;
+    }
     downloadedVersion = info?.version;
+    downloadedFile = file;
     downloadedQuietly = Boolean(downloadOperation?.quiet);
     withdrawn = false;
+    vanished = false;
     // On macOS electron-updater emits this before Squirrel.Mac has finished
     // staging the ZIP. Keep the UI in downloading until downloadUpdate's
     // promise resolves, which updater.mjs holds until the native updater is ready.
@@ -133,6 +195,7 @@ export function createUpdaterCoordinator(updater, report, {
   });
 
   function check(manual = false, fresh = false) {
+    dropMissing(false);
     // A running check read the feed before the caller changed it.
     if (checkOperation && fresh) return checkOperation.promise.then(() => check(manual));
     if (checkOperation) {
@@ -146,12 +209,10 @@ export function createUpdaterCoordinator(updater, report, {
     try {
       operation.promise = Promise.resolve(updater.checkForUpdates())
         .then((result) => {
-          if (!operation.failed) {
-            transientFailures = 0;
-            failingSince = null;
-          }
           // checkOwnsState muted every event, so an earlier error card would never clear.
           const latest = result?.isUpdateAvailable ? result.updateInfo?.version : undefined;
+          const wanted = background && latest && !manualOnly.has(latest) && (!downloadedVersion || isNewerVersion(latest, downloadedVersion));
+          if (!operation.failed && !(wanted && breakingOff)) forgive();
           if (
             operation.manual && !operation.failed && !operation.supersededByDownload
             && !downloadOperation && !installOperation && downloadedVersion
@@ -159,12 +220,7 @@ export function createUpdaterCoordinator(updater, report, {
             if (!latest || !isNewerVersion(latest, downloadedVersion)) setState(downloadedState());
             else if (background && manualOnly.has(latest)) setState({ status: "available", version: latest, message: undefined });
           }
-          if (
-            background && latest && !manualOnly.has(latest) && !operation.failed && !downloadOperation && !installOperation
-            && (!downloadedVersion || isNewerVersion(latest, downloadedVersion))
-          ) {
-            void download(true);
-          }
+          if (wanted && !operation.failed && !downloadOperation && !installOperation) void download(true);
         })
         .catch((error) => {
           if (!operation.supersededByDownload) handleRejectedOperation(operation.manual, error);
@@ -183,7 +239,9 @@ export function createUpdaterCoordinator(updater, report, {
   // `checked`: the feed answered that nothing is available, which is a completed check.
   function withdraw(checked = false) {
     downloadedVersion = null;
+    downloadedFile = null;
     withdrawn = true;
+    vanished = false;
     setState(checked ? { status: "idle", checked: true } : { status: "idle" });
   }
 
@@ -195,24 +253,43 @@ export function createUpdaterCoordinator(updater, report, {
   }
 
   // downloadUpdate acts on the last check's result, which can be an hour stale.
-  // Resolves null when the re-check failed, so callers fall back to the known release.
-  function recheck() {
+  // Resolves null when the re-check fails or stalls, so callers fall back to the known release.
+  function recheck(timeoutMs = RECHECK_MS) {
     if (checkOperation) checkOperation.supersededByDownload = true;
     rechecks += 1;
+    recheckInFlight += 1;
     let promise;
     try {
       promise = Promise.resolve(updater.checkForUpdates());
     } catch {
       promise = Promise.resolve(null);
     }
-    return promise
-      .catch(() => null)
+    const settled = promise
+      .catch((error) => {
+        if (error instanceof Error) recheckErrors.add(error);
+        return null;
+      })
       .finally(() => {
-        rechecks -= 1;
+        recheckInFlight -= 1;
       });
+    let timer;
+    const bounded = timeoutMs
+      ? Promise.race([
+          settled,
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), timeoutMs);
+            timer.unref?.();
+          }),
+        ])
+      : settled;
+    return bounded.finally(() => {
+      clearTimeout(timer);
+      rechecks -= 1;
+    });
   }
 
   function download(quietly = false) {
+    dropMissing(false);
     if (checkOperation) checkOperation.supersededByDownload = true;
     if (downloadOperation) {
       // A click joins a background download and shows its progress.
@@ -246,7 +323,18 @@ export function createUpdaterCoordinator(updater, report, {
         return updater.downloadUpdate();
       })
       .then((result) => {
+        if (!operation.failed && (operation.missingFile || (operation.downloadedInfo && !fileReady(operation.downloadedInfo.downloadedFile)))) {
+          const version = operation.downloadedInfo?.version ?? operation.missingVersion ?? offered;
+          downloadedVersion = null;
+          downloadedFile = null;
+          vanished = true;
+          noteLoss(version);
+          if (!operation.quiet) routeError(true, new Error("The downloaded update is missing from disk. Try again."));
+          else setState(version ? { status: "available", version, ...quiet(!manualOnly.has(version)) } : { status: "idle" });
+          return result;
+        }
         if (!operation.failed && operation.downloadedInfo) {
+          forgive();
           downloadedQuietly = operation.quiet;
           setState(downloadedState());
         }
@@ -259,12 +347,13 @@ export function createUpdaterCoordinator(updater, report, {
     return operation.promise;
   }
 
-  function install() {
+  function install(refetched = false) {
     if (installOperation) return installOperation.promise;
     const operation = { failed: false, timer: null, promise: null };
     installOperation = operation;
     setState({ status: "installing" });
-    operation.promise = recheck().then((result) => {
+    operation.promise = recheck().then(async (result) => {
+      const intact = await isDownloadedFileIntact();
       if (installOperation !== operation) return;
       if (result ? !result.isUpdateAvailable : withdrawn) {
         installOperation = null;
@@ -272,11 +361,20 @@ export function createUpdaterCoordinator(updater, report, {
         return;
       }
       const latest = result?.isUpdateAvailable ? result.updateInfo?.version : undefined;
-      if (!latest || !isNewerVersion(latest, downloadedVersion)) return quit(operation);
-      // A newer release went live after this one downloaded: fetch it, then install that.
+      const missing = vanished || !intact || !fileReady();
+      if (missing) {
+        if (downloadedVersion && !fileReady()) noteLoss(downloadedVersion);
+        downloadedVersion = null;
+        downloadedFile = null;
+        vanished = true;
+      }
+      // A newer release can fetch after the restart; never block Restart on a fresh download.
+      if (!missing && (downloadedVersion || !latest)) return quit(operation);
+      if (!intact && refetched) return routeError(true, new Error("The downloaded update is missing from disk. Try again."));
+      // Nothing is staged (reset, or the installer vanished or changed): fetch it, then install that.
       installOperation = null;
       return download().then(() => {
-        if (downloadedVersion === latest) return install();
+        if (downloadedVersion && fileReady() && (!latest || downloadedVersion === latest)) return install(true);
       });
     });
     return operation.promise;
@@ -287,10 +385,11 @@ export function createUpdaterCoordinator(updater, report, {
     if (!held && !installOperation) return;
     clearTimeout(installOperation?.timer);
     installOperation = null;
-    setState(downloadedState());
+    if (!dropMissing(true)) setState(downloadedState());
   }
 
   function quit(operation) {
+    operation.quitting = true;
     try {
       // Windows NSIS (and any before-quit preventDefault cleanup) must run
       // *before* quitAndInstall spawns the installer. The app quit path
@@ -306,12 +405,11 @@ export function createUpdaterCoordinator(updater, report, {
     if (installOperation === operation) {
       operation.timer = setTimeout(() => {
         if (installOperation !== operation) return;
-        installOperation = null;
         routeError(true, new Error("The update could not be staged. Quit the app and try again."));
       }, 2 * 60 * 1000);
       operation.timer.unref?.();
     }
   }
 
-  return { check, download, install, keep, reset, underway: () => installOperation?.promise };
+  return { check, download, install, keep, reset, verify: () => dropMissing(true), underway: () => installOperation?.promise };
 }

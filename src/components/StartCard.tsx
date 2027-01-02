@@ -388,6 +388,7 @@ export default function StartCard({ bot, day, fresh, hidden, covered: dialog, on
   const write = (typed: Typed) => {
     if (engine === "ready") {
       setStep(undefined);
+      patchStartFlow(bot.threadId, { sign: undefined });
       return void window.dispatchEvent(new CustomEvent("orbit:send-typed", { detail: { ...typed, threadId: bot.threadId } }));
     }
     finish();

@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { existsSync, watch, type FSWatcher } from "node:fs";
+import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
-import { pipeline } from "node:stream";
 import type { MapFile, MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
@@ -13,14 +12,13 @@ import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-
 import { paneLines, type PaneLine } from "../shared/pane-note.ts";
 import { isNoteRow, pathPlaces, rowKind } from "../shared/path-rows.ts";
 import { z } from "zod";
-import { asksStream, fileMark, streamFile } from "./file-watch.ts";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
 import { createMapPrs } from "./map-prs.ts";
 import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
 import { paneKey, storedHead, threadEdits } from "./message-db.ts";
-import { mediaType } from "./linked-files.ts";
+import { mediaType, sendProjectFile } from "./linked-files.ts";
 
 /** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
 export const MAP_ROUTES = ["live", "file", "repo", "flow", "prs", "commit", "raw"] as const;
@@ -389,17 +387,7 @@ export function createMapPane(deps: MapPaneDeps) {
         const real = await realpath(resolve(root, path));
         const inside = relative(root, real);
         if (!path || inside.startsWith("..") || isAbsolute(inside) || inside.split(/[\\/]/)[0]!.toLowerCase() === ".git") throw new Error("not served");
-        const info = await stat(real);
-        if (!info.isFile()) throw new Error("not served");
-        if (res.destroyed) return;
-        if (asksStream(req.headers.accept)) return streamFile(res, real, root);
-        const media = mediaType(real);
-        res.writeHead(200, {
-          "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
-          "content-length": info.size, "x-file-mark": fileMark(info), "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
-        });
-        // A bare pipe keeps the file open once the viewer leaves.
-        return void pipeline(createReadStream(real), res, (error) => { if (error) res.destroy(); });
+        return await sendProjectFile(req, res, real, root);
       } catch (error) {
         if (owner && error instanceof Error && "code" in error && error.code === "ENOENT") res.setHeader("x-file-gone", "1");
         return json(res, 404, { error: "No such file" });

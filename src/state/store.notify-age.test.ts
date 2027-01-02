@@ -182,6 +182,16 @@ describe("notify toast age gate", () => {
     expect(showNotification).toHaveBeenCalledOnce();
   });
 
+  it.each(["old", "already read"])("stays quiet for an %s alert after sleep before the next clock sample", async (which) => {
+    await mount();
+    const at = Date.now();
+    await act(async () => frame({ kind: "hello", resumed: true, cursor: "s:2", now: at }, 2));
+    vi.spyOn(Date, "now").mockReturnValue(at + 600_000);
+    if (which === "already read") await act(async () => frame({ kind: "bot", bot: { ...botOf("b1", []), readAt: Date.now() - 1 } }, 3));
+    await notify(which === "old" ? at : Date.now() - 2, which === "old" ? "s:3" : "s:4");
+    expect(showNotification).not.toHaveBeenCalled();
+  });
+
   it("stays quiet for a frame older than two minutes", async () => {
     await mount();
     await notify(Date.now() - 3 * 60_000, "s:3");

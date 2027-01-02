@@ -9,12 +9,13 @@ import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
 import type { Message } from "./store.ts";
 import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const states = ["cold", "loading", "loaded"];
 let child: ChildProcess;

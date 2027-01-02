@@ -1448,7 +1448,7 @@ describe("room echo", () => {
       for (const owed of takenEchoes()) answerTaken(next, new Set(), owed.sendId, owed.echo);
       return { owed: takenEchoes().length, noted: next.messagesFor(rando.threadId).filter((row) => row.roomEcho).length };
     };
-    expect(start(list.slice(0, -20))).toEqual({ owed: 1, noted: 0 });
+    expect(start(list.slice(0, 20))).toEqual({ owed: 1, noted: 0 });
     expect(start(list)).toEqual({ owed: 0, noted: 1 });
     expect(start(list)).toEqual({ owed: 0, noted: 1 });
   });

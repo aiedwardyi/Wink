@@ -141,7 +141,7 @@ beforeAll(async () => {
       return { messages: rows.slice(Math.max(0, rows.length - limit)), hasMore: rows.length > limit };
     },
     computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
-    createdSections: [], liveTurnSteps: new Map(),
+    createdSections: [], liveTurnSteps: new Map(), updatePassOk: false,
     groupRoutes: createGroupRoutes({ store, publicGroupState: (group: GroupRecord) => group } as unknown as Parameters<typeof createGroupRoutes>[0]),
     threadRoutes: createThreadRoutes({ store, dataDir: DATA_DIR, threadSyncGate: { enabled: false }, pullSyncedThread: () => {}, DEFAULT_PAGE: 200,
       pageSize: () => undefined, messagePage: (id: string) => ({ messages: store.messagesFor(id) }),

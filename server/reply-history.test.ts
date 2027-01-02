@@ -10,6 +10,7 @@ import { DATA_DIR } from "./config.ts";
 import { insertMessage, messageDatabase } from "./message-db.ts";
 import { replyActivity } from "./reply-activity.ts";
 import { harnessFetch, harnessToken, spawnHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -54,7 +55,7 @@ it("captures the pre-store install signal only once, even after bots are cleared
 async function historyServer() {
   const home = createFixtureHome("history-");
   const data = join(home, ".orbit");
-  const port = String(28000 + Math.floor(Math.random() * 10000));
+  const port = String(await freePort());
   // Keep the registered harness home even when TEMP uses a Windows short name.
   const claudeHome = join(realpathSync.native(home), ".claude");
   const folder = join(claudeHome, "projects", "private-project");

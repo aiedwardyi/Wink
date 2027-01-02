@@ -22,9 +22,9 @@ function nodes<T extends ts.Node>(guard: (node: ts.Node) => node is T): T[] {
 
 describe("turn setup", () => {
   it.each([
-    ["direct", 0, 0, true, false], ["peer", 0, 1, true, false], ["room", 1, 0, true, false], ["peer room", 1, 1, true, false],
-    ["unsupported", 0, 0, false, false], ["unsupported room", 1, 1, false, false], ["reply-only room", 1, 0, true, true],
-  ] as const)("mounts agents by capability for %s turns", (_, index, depth, capable, replyOnly) => {
+    ["direct", 0, 0, true], ["peer", 0, 1, true], ["room", 1, 0, true], ["peer room", 1, 1, true],
+    ["unsupported", 0, 0, false], ["unsupported room", 1, 1, false],
+  ] as const)("mounts agents by capability for %s turns", (_, index, depth, capable) => {
     const mounts = nodes(ts.isIfStatement).filter((node) => node.thenStatement.getText(source).includes("integrations.agents = agentsIntegration("));
     expect(mounts).toHaveLength(2);
     const integration = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "agentsIntegration")!;
@@ -36,9 +36,9 @@ describe("turn setup", () => {
       { token: () => "fixture-token" }, { prompt: () => "" }, 4,
     );
     const integrations: Record<string, { env: Record<string, string> }> = {};
-    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", "replyOnly", "token", "roomToken", "role", "mayUseTool", mounts[index]!.getText(source));
-    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 4, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set(), replyOnly, undefined, undefined, "owner", mayUseTool);
-    if (capable && !replyOnly) expect(integrations.agents?.env).toMatchObject({
+    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", "token", "roomToken", "role", "mayUseTool", mounts[index]!.getText(source));
+    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 4, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set(), undefined, undefined, "owner", mayUseTool);
+    if (capable) expect(integrations.agents?.env).toMatchObject({
       OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth), OMB_MAX_COMMS_DEPTH: "4",
     });
     else expect(integrations.agents).toBeUndefined();
@@ -54,9 +54,9 @@ describe("turn setup", () => {
     const guest = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "guestReadOnly")!;
     const integrations: Record<string, { env: Record<string, string> }> = {};
     const agentsIntegration = (...args: unknown[]) => ({ env: args[4] ? { OMB_READ_ONLY_TURN: "1" } : {} });
-    new Function("integrations", "instance", "bot", "threadId", "hop", "agentsIntegration", "searchable", "works", "handoff", "guestAsked", "replyOnly", "roomToken", "role",
+    new Function("integrations", "instance", "bot", "threadId", "hop", "agentsIntegration", "searchable", "works", "handoff", "guestAsked", "roomToken", "role",
       `const guestReadOnly = ${guest.initializer!.getText(source)}; ${room.getText(source)}`)(
-      integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "b", autoApprove }, "t", 0, agentsIntegration, false, works, null, guestAsked, false, "room", guestAsked ? "shared" : "owner");
+      integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "b", autoApprove }, "t", 0, agentsIntegration, false, works, null, guestAsked, "room", guestAsked ? "shared" : "owner");
     expect(integrations.agents?.env.OMB_READ_ONLY_TURN === "1").toBe(readOnly);
   });
 

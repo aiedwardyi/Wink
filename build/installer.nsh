@@ -142,6 +142,177 @@
 !macroend
 
 !ifndef BUILD_UNINSTALLER
+# Deletes the old version in DIR. ~wink-done stands there first and goes last, so the next setup clears what a scanner still holds.
+# A file of its own: a scanner can also hold ~wink-old, and then it can be neither read nor changed.
+!macro winkClearOld DIR
+  Push $R3
+  Push $R4
+  Push $R5
+  ClearErrors
+  FileOpen $R4 "${DIR}\~wink-done" w
+  ${ifNot} ${Errors}
+    FileClose $R4
+    StrCpy $R3 0
+    FindFirst $R4 $R5 "${DIR}\*"
+    ${doWhile} $R5 != ""
+      ${if} $R5 != "."
+      ${andIf} $R5 != ".."
+      ${andIf} $R5 != "~wink-done"
+        RMDir /r "${DIR}\$R5"
+        Delete "${DIR}\$R5"
+        ${if} ${FileExists} "${DIR}\$R5"
+          StrCpy $R3 1
+        ${endIf}
+      ${endIf}
+      FindNext $R4 $R5
+    ${loop}
+    FindClose $R4
+    ${if} $R3 == 0
+      RMDir /r "${DIR}"
+    ${endIf}
+  ${endIf}
+  ClearErrors
+  Pop $R5
+  Pop $R4
+  Pop $R3
+!macroend
+
+# Puts into $R8 the folder an update keeps the old version in: the one with our mark, else the first free name.
+# Anything else with such a name belongs to the person.
+!macro winkFindBackup
+  StrCpy $R8 ""
+  ${forEach} $R7 9 1 - 1
+    StrCpy $R6 "$INSTDIR.wink-old"
+    ${if} $R7 > 1
+      StrCpy $R6 "$R6-$R7"
+    ${endIf}
+    ${if} ${FileExists} "$R6\~wink-done"
+      !insertmacro winkClearOld "$R6"
+    ${elseIf} ${FileExists} "$R6\~wink-old"
+      StrCpy $R8 $R6
+      ${exitFor}
+    ${endIf}
+    ${ifNot} ${FileExists} $R6
+      StrCpy $R8 $R6
+    ${endIf}
+  ${next}
+!macroend
+
+# Puts into $0 the first of Wink's files that is missing or not as long as it was packed, else "".
+!macro winkFindDamage
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  StrCpy $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ClearErrors
+  FileOpen $1 "$PLUGINSDIR\wink-files.txt" r
+  ${ifNot} ${Errors}
+    ${do}
+      FileReadUTF16LE $1 $2
+      ${if} $2 == ""
+        StrCpy $0 ""
+        ${exitDo}
+      ${endIf}
+      IntOp $3 $2 + 0
+      StrCpy $0 $2 -1 10
+      StrCpy $0 "$INSTDIR\$0"
+      # A scanner can hold a good file for a moment.
+      ${for} $5 1 5
+        StrCpy $2 -1
+        ClearErrors
+        FileOpen $4 $0 r
+        ${ifNot} ${Errors}
+          FileSeek $4 0 END $2
+          FileClose $4
+        ${endIf}
+        ${if} $2 == $3
+          ${exitFor}
+        ${endIf}
+        Sleep 1000
+      ${next}
+      ${if} $2 != $3
+        ${exitDo}
+      ${endIf}
+    ${loop}
+    FileClose $1
+  ${endIf}
+  ClearErrors
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+!macroend
+
+# The exe goes last: a backup that has it is still needed, also after this was cut off.
+!macro winkRestoreOldInstall
+  !insertmacro winkFindBackup
+  ${if} ${FileExists} "$R8\~wink-old"
+  ${andIf} ${FileExists} "$R8\${APP_EXECUTABLE_FILENAME}"
+    SetOutPath $TEMP
+    CreateDirectory "$INSTDIR"
+    ${for} $R5 1 5
+      StrCpy $R4 0
+      FindFirst $R2 $R3 "$R8\*"
+      ${doWhile} $R3 != ""
+        ${if} $R3 != "."
+        ${andIf} $R3 != ".."
+        ${andIf} $R3 != "~wink-old"
+        ${andIf} $R3 != "${APP_EXECUTABLE_FILENAME}"
+          RMDir /r "$INSTDIR\$R3"
+          Delete "$INSTDIR\$R3"
+          ClearErrors
+          Rename "$R8\$R3" "$INSTDIR\$R3"
+          ${if} ${Errors}
+            StrCpy $R4 1
+          ${endIf}
+        ${endIf}
+        FindNext $R2 $R3
+      ${loop}
+      FindClose $R2
+      ${if} $R4 == 0
+        Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        ClearErrors
+        Rename "$R8\${APP_EXECUTABLE_FILENAME}" "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        ${ifNot} ${Errors}
+          RMDir /r "$R8"
+          StrCpy $R0 "old"
+          ${exitFor}
+        ${endIf}
+      ${endIf}
+      Sleep 1000
+    ${next}
+  ${endIf}
+!macroend
+
+# THERE is "old" when the old version never left. After Restart to update it opens again.
+!macro winkGiveUp THERE
+  StrCpy $R0 "${THERE}"
+  !insertmacro winkRestoreOldInstall
+  ${if} $R0 == "old"
+  ${andIf} ${isUpdated}
+    DeleteRegValue HKCU "${UPDATE_RUN_ONCE_KEY}" "${UPDATE_RUN_ONCE_NAME}"
+    ${if} ${isForceRun}
+      SetOutPath "$INSTDIR"
+      Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    ${endIf}
+  ${endIf}
+  SetErrorLevel 2
+  Quit
+!macroend
+
+!macro customUnInstallCheck
+  ${if} ${Errors}
+    Return
+  ${endIf}
+  ${if} $R0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
+    !insertmacro winkGiveUp ""
+  ${endIf}
+!macroend
+
 # The default finish hides setup before Windows has started the app, which can take a minute on a slow PC.
 # A person's own install starts it here instead: setup goes when the app's window is there or its process has ended.
 !macro winkStartThenClose
@@ -156,10 +327,15 @@
       System::Call 'shell32::ShellExecuteEx(t)(p r0) i .r1'
       System::Call '*$0(i, i, p, p, p, p, p, i, p, p, p, p, i, p, p .r2)'
       System::Free $0
-      ${if} $1 != 0
-      ${andIf} $2 != 0
+      ${if} $1 == 0
+        HideWindow
+        SetErrorLevel 2
+        Quit
+      ${endIf}
+      ${if} $2 != 0
         System::Call 'kernel32::GetProcessId(p r2) i .r3'
         System::Call 'user32::AllowSetForegroundWindow(i r3)'
+        System::Call 'kernel32::GetTickCount() i .r6'
         ${do}
           StrCpy $4 0
           ${do}
@@ -188,6 +364,12 @@
           ${if} $5 != 258
             ${exitDo}
           ${endIf}
+          # Stop waiting after 90 s so setup ends even if the app never shows a window.
+          System::Call 'kernel32::GetTickCount() i .r7'
+          IntOp $7 $7 - $6
+          ${if} $7 >= 90000
+            ${exitDo}
+          ${endIf}
           System::Call 'user32::IsWindow(p $hwndparent) i .r5'
         ${loopWhile} $5 != 0
         System::Call 'kernel32::CloseHandle(p r2)'
@@ -199,9 +381,26 @@
 !macroend
 !endif
 !macro customInstall
+!ifndef BUILD_UNINSTALLER
+  ${do}
+    !insertmacro winkFindDamage
+    ${if} $0 == ""
+      ${exitDo}
+    ${endIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(^FileError_NoIgnore)" /SD IDCANCEL IDRETRY winkExeRetry
+    HideWindow
+    !insertmacro winkCleanNewInstall
+    !insertmacro winkGiveUp ""
+    winkExeRetry:
+  ${loop}
+!endif
   DeleteRegValue HKCU "${UPDATE_RUN_ONCE_KEY}" "${UPDATE_RUN_ONCE_NAME}"
   !insertmacro winkUpdateTrace "ready" "unknown" 0
 !ifndef BUILD_UNINSTALLER
+  !insertmacro winkFindBackup
+  ${if} ${FileExists} "$R8\~wink-old"
+    !insertmacro winkClearOld "$R8"
+  ${endIf}
   !insertmacro winkStartThenClose
 !endif
 !macroend
@@ -315,6 +514,7 @@
   Pop $6
   Pop $5
 !ifndef BUILD_UNINSTALLER
+  !insertmacro winkSaveOldInstall
   !insertmacro winkUpdateTrace "check-end" "$R2" "$R3"
   Pop $R3
   Pop $R2

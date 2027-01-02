@@ -16,7 +16,7 @@ import { useCopyText } from "@/lib/clipboard";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { selectedText } from "@/lib/selected-text";
 import { useBackLayer } from "@/lib/use-back-layer";
-import { useListMenuDismiss } from "@/lib/use-hold-menu";
+import { ownEscape, useListMenuDismiss } from "@/lib/use-hold-menu";
 import { ReactionIcon } from "./ReactionIcon";
 import { showSelectHandles } from "./select-handles";
 
@@ -339,11 +339,10 @@ function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTM
       if (e.type === "touchstart") pressNothing(e.target);
       onClose();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+    const freeEscape = ownEscape(() => {
       onClose();
       opener.focus();
-    };
+    });
     const onBlur = () => onClose();
     // a scroll moves the message without moving the pointer, so the menu
     // would point at the wrong row
@@ -353,13 +352,12 @@ function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTM
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("touchstart", onDown);
-    window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onBlur);
     transcript?.addEventListener("scroll", onScroll);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("touchstart", onDown);
-      window.removeEventListener("keydown", onKey);
+      freeEscape();
       window.removeEventListener("blur", onBlur);
       transcript?.removeEventListener("scroll", onScroll);
     };

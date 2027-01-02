@@ -2155,7 +2155,7 @@ export const Sidebar = memo(function Sidebar({
       </div></TodayProvider>
 
       {/* Footer */}
-      <div className={cn("min-w-0 overflow-x-hidden pb-3 pt-2", density === "icons" ? "px-2" : "px-3")} data-sidebar-footer>
+      <div className={cn("min-w-0 overflow-x-hidden pb-3 pt-2", density === "icons" ? "px-2" : "px-3")} data-sidebar-footer={sidebarOnRight ? "right" : open ? "open" : ""}>
         {density === "icons" && (
           <div className="flex min-h-10 items-center justify-center" data-sidebar-update>
             <UpdateButton iconOnly />
@@ -2169,7 +2169,7 @@ export const Sidebar = memo(function Sidebar({
           />
         )}
         <CallWidgetSlot narrow={density === "icons"} className="mb-2 max-md:hidden" />
-        <div className={cn("flex min-w-0 items-center", density === "icons" && "justify-center")} data-sidebar-profile-row>
+        <div className={cn("flex min-w-0 items-center", density === "icons" && "justify-center")} data-sidebar-profile-row data-one-press="brief">
           <button
             onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "account" })}
             className={cn("flex min-w-0 items-center rounded-xl py-2 text-left hover:bg-raised/50", density === "icons" ? "justify-center px-2" : "flex-1 gap-3 px-3")}

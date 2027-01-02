@@ -452,12 +452,21 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // Nothing on this machine can run a bot. A missing cloud login does not
   // count: that CLI can still host a local model. An empty list means the
   // first /api/instances response has not arrived yet. A first bot also waits
-  // for the install's sign-in, so naming it never covers that sign-in.
-  const installSigningIn = useInstallSignIns(state.instances).length > 0 || state.instances.some((row) => row.loginState === "pending");
+  // for the install's sign-in, so naming it never covers that sign-in, unless
+  // an AI became ready after that sign-in began or was there at page load.
+  const installSignIns = useInstallSignIns(state.instances);
+  const aiReady = Boolean(defaultModelSelection(state.instances, { connectedOnly: true }));
+  const begunReady = useRef<Map<string, boolean>>(undefined);
+  if (state.instances.length) {
+    const before = begunReady.current;
+    begunReady.current = new Map(state.instances.filter((row) => row.loginState === "pending" || installSignIns.includes(row.instanceId))
+      .map(({ instanceId }) => [instanceId, before ? before.get(instanceId) ?? aiReady : false]));
+  }
+  const installSigningIn = [...begunReady.current?.values() ?? []].some((ready) => ready || !aiReady);
   const firstBot = state.hydrated && sidebarChats.bots.length === 0 && !state.botsUnreadable;
   const firstSignIn = firstBot &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
-    !defaultModelSelection(state.instances, { connectedOnly: true });
+    !aiReady;
   const emptyLaunch = isEmptyEngineLaunch(state.instances);
   const skipped = noAiYet(state.instances);
   const answers = Boolean(defaultModelSelection(state.instances));

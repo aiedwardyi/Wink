@@ -5,8 +5,8 @@ import { takenBack } from "../shared/open-question.ts";
 import { maskSecretValues, withoutBlocks, type NoteGenerator } from "./memory-pass.ts";
 import { pickText, toldMark } from "./note-rest.ts";
 import type { RestItem } from "./note-rest-plan.ts";
-import { askedLine, itemKey } from "./note-use.ts";
-import { currentPicks, KEY_MAX } from "./picks.ts";
+import { askedLine, dayOf, itemKey } from "./note-use.ts";
+import { currentPicks, KEY_MAX, touchedAt } from "./picks.ts";
 import type { Message } from "./store.ts";
 
 export interface RestBackDeps {
@@ -145,14 +145,14 @@ export function createRestBack(deps: RestBackDeps): RestBack {
     const picks = new Map(currentPicks(deps.timeline(botId)).map((entry) => [entry.id, entry]));
     return items.flatMap((item) => {
       const entry = picks.get(item.id);
-      return entry ? [{ item, text: pickText(entry), mark: toldMark(entry) }] : [];
+      return entry ? [{ item, text: pickText(entry), mark: toldMark(entry), at: touchedAt(entry) }] : [];
     });
   }, []) : [];
 
   const noteOf = ({ found, given, told, turn }: ReturnType<typeof chatOf>, notes: ReturnType<typeof worded>): RestNote | undefined => {
-    const shown = notes.filter(({ mark }) => !told.has(mark) && !turn.has(mark));
+    const shown = notes.filter(({ mark }) => !told.has(mark) && !turn.has(mark)).sort((a, b) => b.at - a.at);
     return shown.length ? {
-      text: [REST_HEADER, ...shown.map(({ text }) => `- ${text.replace(/^[-*+]\s+/, "").replace(/[\r\n]+/g, " ")}`)].join("\n"),
+      text: [REST_HEADER, ...shown.map(({ text, at }) => `- ${dayOf(at)}: ${text.replace(/^[-*+]\s+/, "").replace(/[\r\n]+/g, " ")}`)].join("\n"),
       marks: shown.map(({ mark }) => mark),
       given() {
         const marks = shown.map((note) => {
@@ -180,9 +180,10 @@ export function createRestBack(deps: RestBackDeps): RestBack {
     if (items && attempt(() => deps.back(botId, [...items.values()]), false)) off.delete(botId);
   };
 
+  const older = (botId: string) => deps.resting(botId).filter((item) => !item.about);
   const restore = (botId: string) => {
     owed.delete(botId);
-    const items = attempt(() => deps.resting(botId), []);
+    const items = attempt(() => older(botId), []);
     if (!items.length) return;
     off.set(botId, new Map(items.map((item) => [itemKey(item), item])));
     takeOff(botId);
@@ -191,7 +192,7 @@ export function createRestBack(deps: RestBackDeps): RestBack {
   const ask = async (botId: string, threadId: string, before: readonly string[], typed: string, signal: AbortSignal) => {
     if (!deps.enabled(botId)) return;
     const { found, given, told, searched } = chatOf(botId, threadId);
-    const items = deps.resting(botId).filter((item) => !found.has(itemKey(item)) && !given.has(itemKey(item)));
+    const items = older(botId).filter((item) => !found.has(itemKey(item)) && !given.has(itemKey(item)));
     const generate = items.length ? deps.generate(botId) : null;
     if (!generate) return;
     const shown = worded(botId, items).filter(({ mark }) => !told.has(mark) || searched.has(mark));
@@ -200,7 +201,7 @@ export function createRestBack(deps: RestBackDeps): RestBack {
     if (!answer || signal.aborted || chats.get(`${botId} ${threadId}`)?.found !== found) return;
     for (const { item } of [...answer.sure, ...answer.maybe]) if (!given.has(itemKey(item))) found.set(itemKey(item), item);
     // another look can have brought one back while this one ran
-    const rests = new Set(deps.resting(botId).map(itemKey));
+    const rests = new Set(older(botId).map(itemKey));
     const sure = answer.sure.map(({ item }) => [itemKey(item), item] as const).filter(([key]) => rests.has(key));
     if (!sure.length) return;
     off.set(botId, new Map([...(off.get(botId) ?? []), ...sure]));

@@ -201,7 +201,7 @@ describe("turnAudience", () => {
           return { status: "ready", transcript: [] };
         },
         cardContinuation: "a wake", groupTaskResumes: new Map(), spoken: new Set(), askedLines: [], follows: [], riders: [], instance: { adapter: { capabilities: {} } }, selection: {}, closes: { notes: () => [] },
-        rowsFor: (_bot: string, rows: unknown) => rows, roomTurnMessages: (_room: string, rows: unknown) => rows, roomWorkerDelivery: () => ({ text: [] }), isOwedReply: () => false, currentTurnEpoch: () => 0, epoch: 0,
+        rowsFor: (_bot: string, rows: unknown) => rows, roomTurnMessages: (_room: string, rows: unknown) => rows, roomWorkerDelivery: () => ({ text: [] }), currentTurnEpoch: () => 0, epoch: 0,
         ...Object.fromEntries(["vote", "turnRootId", "shownTaskRecord", "hostShutdownStarted", "isCancelled", "turnKey", "modelContextWindow", "recovering", "userName", "taskRecordToFlush", "member", "excludeIds", "onDispatchError", "PANE_WAKE_PROMPT", "typed", "requestId", "lead", "authority", "chainAnswer", "guest"].map((name) => [name, undefined])),
         ...nothing("asksHeardBy taskRecordBlock isStatusTurn lastUserInstruction oneLineName logSummaryCall appendDispatchError mailForTurn asksNudge replayMessageText inertMentions memberClosedAskNotes asksWork hopStarts askAnswer askFromHost persistTaskPacket stampTaskResumePacket taskPacketForWrite"),
       }, js(`return async () => { ${sliceBetween(index, "  const history = vote?.messages ?? store.activePath(threadId);\n", "  if (guestChain) guestStartedTurns.add(", "index.ts").replace("const history =", "history =")}\nreturn { role: scope.role, forGuests }; };`), "the group turn's stubs");
@@ -212,7 +212,7 @@ describe("turnAudience", () => {
     expect(await hosted(() => endVisitorLink(roomId))).toEqual({ role: "owner", forGuests: false, hidden: [] });
 
     const joined = (...open: boolean[]) => evalSlice({
-      ...shared, botId, opts: {}, privateHelper: false, joinedRoomThreads: new Set([threadId]), reportTurnThreads: new Set(), store: { groupByThread: () => undefined },
+      ...shared, botId, opts: {}, privateHelper: false, joinedRoomThreads: new Set([threadId]), limitedStarts: new Set(), reportTurnThreads: new Set(), store: { groupByThread: () => undefined },
       myRoomBotTurns: { guestLinkOpen: () => open.shift(), memberTyped: () => false, memberBegan: () => false, answersGuest: () => false },
       ...Object.fromEntries(["turnKey", "initialText", "lane", "userMessage", "priorTaskPacket"].map((name) => [name, undefined])),
       cancelPreparation: () => {}, takeStartingHold: () => () => {}, startClaimedTurn: () => "prepared once more",

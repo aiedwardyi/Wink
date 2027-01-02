@@ -129,6 +129,47 @@ describe("ProfileFields Save", () => {
     });
   });
 
+  it("saves the name on Enter and ignores Enter during IME composition", async () => {
+    const saved = { profile: { name: "Ada Lovelace" } };
+    const request = vi.fn<(input: string, init?: RequestInit) => Promise<FetchResult>>(async () => ({
+      ok: true,
+      json: async () => saved,
+    }));
+    vi.stubGlobal("fetch", request);
+
+    const { root, name } = await renderProfile();
+    await act(async () => {
+      fillInput(name, "Ada Lovelace");
+    });
+
+    await act(async () => {
+      name.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+    });
+    expect(request).not.toHaveBeenCalled();
+
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    await act(async () => {
+      name.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    });
+    vi.spyOn(Date, "now").mockReturnValue(now + 100);
+    await act(async () => {
+      name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe("/api/config");
+    expect(init?.method).toBe("PUT");
+    expect(JSON.parse(String(init?.body))).toEqual({ profile: { name: "Ada Lovelace" } });
+    expect(mock.dispatch).toHaveBeenCalledWith({ type: "configStatus", config: saved });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
   it("keeps an unsaved name across visits until the person clears it", async ({ onTestFinished }) => {
     const loaded = mock.config;
     onTestFinished(() => { mock.config = loaded; });

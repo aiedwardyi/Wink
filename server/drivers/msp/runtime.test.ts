@@ -2416,10 +2416,10 @@ describe("MSP snapshot", () => {
     nativeSource: "muse.msp",
     loginNote: "sign in",
     isAuthenticated: () => true,
-  }).create({ instanceId: "msp-probe", displayName: "MSP Probe", environment: { SLOW_VERSION_DELAY_MS: "20000" }, enabled: true, config: { cli, fullAuto: false } });
+  }).create({ instanceId: "msp-probe", displayName: "MSP Probe", environment: { SLOW_VERSION_DELAY_MS: "40000" }, enabled: true, config: { cli, fullAuto: false } });
 
-  it("an installed CLI whose --version times out is not answering, not missing", async () => {
-    process.env.SLOW_VERSION_DELAY_MS = "20000";
+  it("an installed CLI whose --version times out is not answering, not missing", { timeout: 60_000 }, async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "40000";
     const instance = await create(SLOW_CLI);
     try {
       const snap = await instance.snapshot();

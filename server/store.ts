@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 
-import { commitList, flushList, latestList, parseList, recoverList, setAsideFile, stageList, writeFileAtomic } from "./atomic.ts";
+import { commitList, flushList, isListRow, keepDamaged, latestList, readableRows, recoverList, stageList, writeFileAtomic } from "./atomic.ts";
 import type { BotHooks } from "./bot-hooks.ts";
 import { TrashList } from "./bot-trash.ts";
 import { syncedRow, syncedRows } from "./line-taker.ts";
@@ -936,6 +936,7 @@ export function normalizeGroupDefaultResponder(
   dm = false,
 ): GroupDefaultResponder {
   if (dm) return { kind: "mentions" };
+  const ids = Array.isArray(memberIds) ? memberIds.filter((id): id is string => typeof id === "string") : [];
   if (value && typeof value === "object") {
     const candidate = value as { kind?: unknown; botId?: unknown };
     if (candidate.kind === "everyone") return { kind: "everyone" };
@@ -943,13 +944,22 @@ export function normalizeGroupDefaultResponder(
     if (
       candidate.kind === "member" &&
       typeof candidate.botId === "string" &&
-      memberIds.includes(candidate.botId)
+      ids.includes(candidate.botId)
     ) {
       return { kind: "member", botId: candidate.botId };
     }
   }
-  if (memberIds.length === 0) return { kind: "mentions" };
-  return { kind: "member", botId: memberIds[0] };
+  if (ids.length === 0) return { kind: "mentions" };
+  return { kind: "member", botId: ids[0]! };
+}
+
+function isValidGroupEntry(row: unknown): row is GroupRecord {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+  const g = row as Record<string, unknown>;
+  if (typeof g.id !== "string" || !g.id || typeof g.threadId !== "string" || !g.threadId) return false;
+  if (!Array.isArray(g.memberIds) || !g.memberIds.every((id) => typeof id === "string")) return false;
+  if (g.tasks !== undefined && (!Array.isArray(g.tasks) || !g.tasks.every((t) => Boolean(t) && typeof t === "object" && typeof (t as { threadId?: unknown }).threadId === "string"))) return false;
+  return true;
 }
 
 
@@ -1028,8 +1038,10 @@ export class Store {
   private removedLeads = new Map<string, { botId: string; fallback: GroupDefaultResponder }>();
   groupsFile: "loaded" | "missing" | "unreadable" = "loaded";
   readonly trash = new TrashList();
-  /** Lists that were there but did not load; the first save moves each aside instead of writing over it. */
+  /** Lists that were there but did not load; the first save waits for a copy of each. */
   private unloaded = new Set<string>();
+  /** Lists with damaged entries dropped at load; startup writes the clean list after keeping the damaged file aside. */
+  private repaired = new Set<string>();
   private blocked = new Map<string, string | undefined>();
   /** Rows of pending_sync_tasks whose change is in `bots` and waits for the next saved list. */
   private recoveredTasks: number[] = [];
@@ -1069,7 +1081,7 @@ export class Store {
     this.bots = this.loadList(BOTS_FILE);
     this.groups = this.loadList(GROUPS_FILE);
     const { botsMigrated, groupsMigrated, crashedTaskThreads } = this.prepareLists(this.bots, this.groups);
-    if (groupsMigrated) this.saveMigration(GROUPS_FILE);
+    if (groupsMigrated || this.repaired.delete(GROUPS_FILE)) this.saveMigration(GROUPS_FILE);
     this.finishStartup(botsMigrated, crashedTaskThreads);
   }
 
@@ -1142,9 +1154,9 @@ export class Store {
     // Convert only when exactly one bot has that name; ambiguous legacy
     // entries remain inert rather than granting access to the wrong bot.
     for (const b of bots) {
-      if (!b.alwaysAllow?.length) continue;
+      if (!Array.isArray(b.alwaysAllow) || !b.alwaysAllow.length) continue;
       let changed = false;
-      const migrated = b.alwaysAllow.map((key) => {
+      const migrated = b.alwaysAllow.filter((key): key is string => typeof key === "string").map((key) => {
         const match = key.match(/^(ask_bot|delegate_bot):@(.+)$/);
         if (!match) return key;
         const candidates = bots.filter((candidate) => candidate.name === match[2]);
@@ -1160,7 +1172,7 @@ export class Store {
     for (const g of groups) {
       g.busyBotId = null;
       // a pin from before the cap would ride every room state push
-      if (g.notice?.text && noticeText(g.notice.text) !== g.notice.text) {
+      if (typeof g.notice?.text === "string" && noticeText(g.notice.text) !== g.notice.text) {
         g.notice.text = noticeText(g.notice.text);
         groupsMigrated = true;
       }
@@ -1318,19 +1330,43 @@ export class Store {
     });
   }
 
+  /** A list's good rows; `lost` when another one did not read. */
+  private readRows<T>(file: string, json: string): { rows: T[]; lost: boolean } {
+    const { rows, whole } = readableRows(json);
+    const good = rows.filter(file === BOTS_FILE ? isListRow : isValidGroupEntry) as (T & { section?: unknown })[];
+    const lost = !whole || good.length < rows.length;
+    const mend = good.filter((row) => row.section != null && typeof row.section !== "string");
+    for (const row of mend) delete row.section;
+    if (lost || mend.length) this.unloaded.add(file);
+    else this.unloaded.delete(file);
+    return { rows: good, lost };
+  }
+
   private loadList<T>(file: string): T[] {
     const changes = file === BOTS_FILE ? this.botChanges : this.groupChanges;
     const pending = recoverList(file, changes.failed);
     let json;
     try {
       json = pending ?? readFileSync(file, "utf8");
-      return parseList(json);
+      const { rows, lost } = this.readRows<T>(file, json);
+      if (lost) {
+        if (file === BOTS_FILE) this.botsFile = "unreadable";
+        else if (rows.length) this.repaired.add(file);
+        else this.groupsFile = "unreadable";
+      }
+      if (this.unloaded.has(file)) {
+        try {
+          keepDamaged(file);
+        } catch {
+          // A full disk must not stop the start; the first save asks for the copy again.
+        }
+      }
+      return rows;
     } catch (error) {
       const state = fileMissing(error) ? "missing" : "unreadable";
       if (file === BOTS_FILE) this.botsFile = state;
       else this.groupsFile = state;
-      if (json !== undefined) this.unloaded.add(file);
-      else if (state === "unreadable" && !changes.pending) changes.failed(error instanceof Error ? error : new Error(String(error)));
+      if (state === "unreadable" && !changes.pending) changes.failed(error instanceof Error ? error : new Error(String(error)));
       return [];
     } finally {
       if (changes.pending) {
@@ -1349,8 +1385,8 @@ export class Store {
     const before = this.blocked.get(file);
     const saved = latestList(file);
     if (saved !== before) {
-      const rows = parseList(saved ?? "[]");
       const prior = before && !this.unloaded.has(file) ? JSON.parse(before) : [];
+      const { rows } = this.readRows<any>(file, saved ?? "[]");
       if (file === BOTS_FILE) {
         this.prepareLists(prior, []);
         const { crashedTaskThreads } = this.prepareLists(rows, []);
@@ -1362,7 +1398,6 @@ export class Store {
         this.prepareLists([], rows);
         resumeList(prior, this.groups, rows);
       }
-      this.unloaded.delete(file);
     }
     if (!this.unloaded.has(file)) {
       if (file === BOTS_FILE) this.botsFile = "loaded";
@@ -1388,7 +1423,7 @@ export class Store {
   private saveList(file: string, stage: boolean | "turn" | "publish" = false) {
     this.checkList(file);
     if (this.unloaded.has(file)) {
-      setAsideFile(file);
+      keepDamaged(file);
       this.unloaded.delete(file);
     }
     const json = this.listJson(file);
@@ -1992,7 +2027,17 @@ export class Store {
     return this.threads.has(threadId) ? pathRows(this.thread(threadId).messages, isOptionsRow) : mdb.optionRows(threadId);
   }
 
-  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T) {
+  /** With `walk`, which of its cards the chat shows is found off this thread; the answer stays that of the chat as it was asked. */
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T): T[] | undefined;
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T, walk: (ids: string[]) => Promise<ReadonlySet<string>>): T[] | undefined | Promise<T[] | undefined>;
+  earlierRequests<T>(threadId: string, page: readonly Message[], project: (row: Message) => T, walk?: (ids: string[]) => Promise<ReadonlySet<string>>) {
+    const steps = this.requestSteps(threadId, page, project);
+    const asked = steps.next();
+    if (asked.done) return asked.value;
+    return walk ? walk(asked.value).then((path) => steps.next(path).value) : steps.next(this.onActivePath(threadId, asked.value)).value;
+  }
+
+  private *requestSteps<T>(threadId: string, page: readonly Message[], project: (row: Message) => T): Generator<string[], T[] | undefined, ReadonlySet<string>> {
     const shown = new Set(page.map(row => row.id));
     const waiting = (row: Message) => isOpenRequest(row) && row.card?.tool && !shown.has(row.id);
     const loaded = this.threads.peek(threadId);
@@ -2013,13 +2058,14 @@ export class Store {
     } else {
       options = mdb.quizRows(threadId).filter(row => row.card?.requestId);
       if (!options.some(waiting)) return;
+      const alarm = options.some(row => row.card?.routineRequest && waiting(row));
+      const typed = alarm && (group ? this.findLast(threadId, passesAlarm) : this.findLastOnPath(threadId, passesAlarm, { typed: true }));
+      const last = typed ? mdb.rowCursor(threadId, typed.id) : undefined;
       if (!group) {
-        const path = this.onActivePath(threadId, options.map(row => row.id));
+        // only an alarm is checked against the closed ones
+        const path = yield options.filter(row => waiting(row) || (alarm && row.card?.routineRequest)).map(row => row.id);
         options = options.filter(row => path.has(row.id));
       }
-      const typed = options.some(row => row.card?.routineRequest && waiting(row)) &&
-        (group ? this.findLast(threadId, passesAlarm) : this.findLastOnPath(threadId, passesAlarm, { typed: true }));
-      const last = typed ? mdb.rowCursor(threadId, typed.id) : undefined;
       if (last !== undefined) first = options.findLastIndex(row => mdb.rowCursor(threadId, row.id)! < last) + 1;
     }
     if (!options.some(waiting)) return;

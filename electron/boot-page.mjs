@@ -74,6 +74,35 @@ export function markFailedBootPage(html) {
   return String(html ?? "").replace(/<html\b/i, `<html ${BOOT_MARKER(BOOT_FAILED)}`);
 }
 
+/** Calls `showFailure` when the app's first page is refused, dies or is not there after `limitMs`. Once it was there, a later page is not its concern. */
+export function watchFirstPage(contents, { limitMs, showFailure, setTimeout: after = setTimeout, clearTimeout: forget = clearTimeout }) {
+  let asked = false;
+  let opened = false;
+  let stalled = null;
+  const fail = () => {
+    forget(stalled);
+    if (asked && !opened && !contents.isDestroyed()) showFailure();
+  };
+  contents.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
+    if (!isMainFrame || isInPlace) return;
+    forget(stalled);
+    asked = String(url).startsWith("http:");
+    if (asked && !opened) stalled = after(fail, limitMs);
+  });
+  contents.on("dom-ready", () => forget(stalled));
+  contents.on("did-finish-load", () => {
+    if (asked) opened = true;
+  });
+  contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    if (code !== -3 && isMainFrame !== false) fail();
+  });
+  contents.on("render-process-gone", (_event, details) => {
+    // navigating inside render-process-gone can crash the main process before Electron 43.7.1
+    if (asked && details?.reason !== "clean-exit") after(fail, 0);
+  });
+  contents.once("destroyed", () => forget(stalled));
+}
+
 function dataHtml(url) {
   const raw = String(url ?? "");
   if (!raw.startsWith("data:text/html")) return "";

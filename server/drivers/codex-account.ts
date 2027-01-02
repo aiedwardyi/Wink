@@ -9,7 +9,7 @@ import { spawnCli } from "../procs.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { awaitDyingAppServers, codexHome, retireAppServer } from "./codex-catalog.ts";
 import { codexPlanType } from "./rate-limits.ts";
-import { accountLabel, storedAccount } from "./auth-status.ts";
+import { accountLabel, SIGN_IN_ANSWER_MS, storedAccount } from "./auth-status.ts";
 
 export interface CodexAccount { type?: string; authenticated?: boolean; label?: string; identity?: string; planType?: string }
 const responseSchema = z.object({ account: z.object({ type: z.string(), email: z.string().nullish(), planType: z.unknown().optional(), plan_type: z.unknown().optional() }).nullable() });
@@ -91,7 +91,8 @@ export async function readCodexAccount(cli: string, env: NodeJS.ProcessEnv, acco
     const send = (method: string, id?: number, params: unknown = {}) => {
       try { child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, id, params })}\n`); } catch { finish(); }
     };
-    const timer = setTimeout(() => finish(), 8_000);
+    const timer = setTimeout(() => finish(), SIGN_IN_ANSWER_MS);
+    timer.unref?.();
     child.on("error", () => finish());
     child.on("close", () => finish());
     child.stderr.resume();

@@ -125,7 +125,7 @@ export function startSign({ flow, rows, busy, handheld, scoutBusy, friendIn, lin
   // Only an approval names a tool; the AI's own question carries a request too.
   if (requests.some((row) => row.card?.tool)) return "y_allow";
   const signIn = sign && SIGN_IN[sign];
-  if (signIn) return signIn;
+  if (signIn && !busy && (!last || failed(last))) return signIn;
   if (line === "phone" && !handheld && sign && TOLD[sign] && !ownLines(rows, flow)) return TOLD[sign];
   const asked = requests.at(-1) ?? last;
   if (asked && asked.kind !== "text" && !failed(asked) && !asked.card?.answered && !asked.card?.dismissed && !answers.some((row) => row.answersCard === asked.id)) {

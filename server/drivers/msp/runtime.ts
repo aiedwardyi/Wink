@@ -26,6 +26,7 @@ import type {
 } from "../../contracts.ts";
 import { currentModel } from "../../../shared/replaced-models.ts";
 import { versionFailure } from "../cli-version.ts";
+import { SIGN_IN_ANSWER_MS } from "../auth-status.ts";
 import { cliNotAnswering, newEventId, newId } from "../../contracts.ts";
 import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
@@ -306,7 +307,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             return resolve(cliVersion);
           }
           const env = direct ? { ...probeEnv, MUSE_NO_AUTO_UPDATE: "1" } : probeEnv;
-          execCli(target, ["--version"], { timeout: 8000, env }, (err, stdout) => {
+          execCli(target, ["--version"], { timeout: SIGN_IN_ANSWER_MS, env }, (err, stdout) => {
             if (err) snapshotMisses?.push({ err, cli: target });
             cliVersion = err ? direct?.version ?? null : stdout.trim();
             resolve(cliVersion);

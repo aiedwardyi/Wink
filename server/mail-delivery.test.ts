@@ -54,7 +54,7 @@ it.each(["reply", "question", "room"].flatMap(kind => ["next message", "account 
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
       paneDeliveries, names: undefined, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { capabilities: {}, sendTurn: async () => ({ turnId }) } },
       wordlessReply: { dispatched: vi.fn() }, typed: false, ownWords: false, restNote: undefined, guests: { here: "", quote: "" }, guestTurnInput: () => ({}), fitRoom, catalogWindow: 200_000, roomLines: [], roomRecord: null, roomContext: "", sentContext: "", roomLimit: undefined, topics: "", forGuests: false, group: store.groupByThread(threadId), latestUser: undefined, duoNote: () => "", text: "", finishedNotice: "", roomPauseNotice: () => "",
-      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], atWork: "", roomSystem: "", access: {}, webhook: false, privateHelper: false, guestRoster: undefined, reportTurn: false, attended: true,
+      detailedRepliesEnabled: () => true, cfg: {}, member: undefined, vote: undefined, sharing: [], limitedStarts: new Set(), atWork: "", roomRecall: { notes: [] }, roomSystem: "", access: {}, webhook: false, privateHelper: false, guestRoster: undefined, reportTurn: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
       accountNote: { commit: vi.fn() }, addNote: undefined, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },
     };
@@ -94,7 +94,7 @@ function liveChat() {
   const adapter = { capabilities: { queueing: true, steerConsumed: true }, steer };
   const steerer = evalSlice<NoteSteerer>({
     ...mail, store, NoteSteerer, steerUntilTaken, webhookWork: (row: Message) => "webhook" in row && row.webhook === true,
-    hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]), reportTurnThreads: new Set(),
+    hasPeerWatch: () => false, turnStartClaims: new Set(), liveTurnIdByThread: new Map([[threadId, "owner"]]), limitedStarts: new Set(),
     switchHeld, paneWake: { noteArrived: vi.fn() },
     botAccounts: { instance: () => ({ adapter }) }, peerInputJoined: vi.fn(), botWorking: () => bot.busy, ownerNotes: () => true,
   }, section("const noteSteer = new NoteSteerer(", "\n});") + "\n}); return noteSteer;", "steer");

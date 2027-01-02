@@ -89,13 +89,9 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
           </span>
         )}
         <span className="text-[13px] text-ink">{label(pending)}</span>
-        <span className="font-mono text-[11px] text-ink-secondary">
-          {isRoutineApproval(pending)
-            ? pending.message.card?.routineRequest?.operation.action === "create"
-              ? "schedule_routine"
-              : "manage_routine"
-            : pending.tool}
-        </span>
+        {!isRoutineApproval(pending) && pending.tool !== "schedule_routine" && pending.tool !== "manage_routine" && (
+          <span className="font-mono text-[11px] text-ink-secondary">{pending.tool}</span>
+        )}
       </div>
       {/* never truncated — long commands wrap and scroll */}
       <ApprovalDetail

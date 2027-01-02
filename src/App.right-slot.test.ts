@@ -169,6 +169,10 @@ describe("right slot", () => {
     await swipe(detailsPanel()!, 310, 80);
     expect(watchPanel()?.querySelector('.show-pane-tabs [aria-selected="true"]')?.textContent).toBe("notes.txt");
     await swipe(watchPanel()!.querySelector(".show-frame")!, 80, 310);
+    expect(detailsPanel()).toBeNull();
+    expect(watchPanel()).toBeNull();
+    await openDetails();
+    await swipe(detailsPanel()!, 310, 80);
     expect(inner()).toBe("Memory");
     await swipe(detailsPanel()!, 80, 310);
     expect(inner()).toBe("Settings");

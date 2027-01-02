@@ -53,6 +53,7 @@ vi.mock("./codex-catalog.ts", async (original) => ({
 }));
 
 import { readUsageRpc } from "../usage-refresh.ts";
+import { SIGN_IN_ANSWER_MS } from "./auth-status.ts";
 import { CodexDriver } from "./codex.ts";
 import { codexAccount, codexLoginKey, codexTurnAuth, parseCodexAccount } from "./codex-account.ts";
 import { recordEvents } from "../testing/events.ts";
@@ -171,7 +172,7 @@ it.each(["renew", "swap", "remove", "keychain"])("retires a slow managed check a
     const check = instance.snapshot({ refresh: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(children).toHaveLength(readers + 1);
-    await vi.advanceTimersByTimeAsync(8000);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_ANSWER_MS);
     vi.useRealTimers();
     await check;
     expect(kill).toHaveBeenCalledWith(children.at(-1));

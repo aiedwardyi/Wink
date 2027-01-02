@@ -130,6 +130,9 @@ function extractAllNsisMacros(source) {
   return macros;
 }
 
+// These wait or start a program only once something of Wink is broken; installer-damage.node-test.mjs runs them.
+const FAILED_ONLY = ["winkGiveUp", "winkFindDamage"];
+
 /**
  * Evaluate NSIS LogicLib conditionals for a given `{ silent, updated }` mode and
  * return every non-comment statement reachable under that mode, recursively
@@ -212,7 +215,7 @@ function reachableNsisStatements(nsisBlock, mode, macros = new Map(), seen = new
 
     if (isActive()) {
       const call = line.match(/^!insertmacro\s+(\S+)/i);
-      if (call && call[1] !== "winkUpdateTrace" && macros.has(call[1]) && !seen.has(call[1])) {
+      if (call && !["winkUpdateTrace", ...FAILED_ONLY].includes(call[1]) && macros.has(call[1]) && !seen.has(call[1])) {
         const nextSeen = new Set(seen);
         nextSeen.add(call[1]);
         reachable.push(...reachableNsisStatements(macros.get(call[1]), mode, macros, nextSeen));

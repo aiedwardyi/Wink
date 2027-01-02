@@ -73,11 +73,13 @@ import {
   BOOT_READY,
   buildConnectingPage,
   isConnectingPageUrl,
+  isFailedBootPageUrl,
   isPackagedAppUrl,
   markFailedBootPage,
   shouldDeliverPackageInstall,
   shouldReloadPackagedWindow,
   shouldStartPackagedSmoke,
+  watchFirstPage,
 } from "./boot-page.mjs";
 import { PACKAGE_INSTALL_SCHEME, packageUrlFromCommandLine, packageUrlFromDeepLink } from "./package-link.mjs";
 import { WINDOWS_CAPTION_HEIGHT, applyWindowsTitleBarOverlay, windowChromeOptions } from "./window-chrome.mjs";
@@ -1214,7 +1216,7 @@ function showSaveCopyError(parent, error) {
   void (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
 }
 
-function buildErrorPage({ allPortsOccupied, keptStopping }) {
+function buildErrorPage({ allPortsOccupied, keptStopping, retry }) {
   const serverLogPath = path.join(LOG_DIR, "server.log");
   const reason = keptStopping
     ? nativeText("packaged.bootStopped")
@@ -1227,11 +1229,14 @@ function buildErrorPage({ allPortsOccupied, keptStopping }) {
     ? `<div style="position:fixed;top:0;left:0;right:0;height:${caption}px;-webkit-app-region:drag;background:${look.color}"></div>`
     : "";
   const inset = caption ? `padding-top:${caption}px;box-sizing:border-box;` : "";
+  const button = retry
+    ? `<button onclick="location.assign('${retry}')" style="margin-top:20px;border:0;border-radius:9px;background:${look.symbolColor};color:${look.color};padding:9px 14px;font:inherit;font-weight:600;cursor:pointer">${escapeHtml(nativeText("packaged.deviceRetry"))}</button>`
+    : "";
   return (
     "data:text/html;charset=utf-8," +
     encodeURIComponent(
       markFailedBootPage(
-        `<html lang="${uiLocale()}">${look.style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${look.color};color:${look.symbolColor};font-size:15px;${inset}">${drag}<div style="text-align:center;max-width:360px"><svg width="48" height="48" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><h2 style="margin:12px 0 6px">${escapeHtml(nativeText("packaged.bootTitle"))}</h2><p style="color:${look.symbolColor}b3;line-height:1.5">${escapeHtml(reason)} ${escapeHtml(nativeText("packaged.bootCheckLog"))}</p><details style="margin-top:8px;font-size:12px;color:${look.symbolColor}b3"><summary style="cursor:pointer;width:fit-content;margin:0 auto">${escapeHtml(nativeText("packaged.bootDetails"))}</summary><code style="display:block;margin-top:6px;word-break:break-all;color:${look.symbolColor}">${escapeHtml(serverLogPath)}</code></details></div></body>`,
+        `<html lang="${uiLocale()}">${look.style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${look.color};color:${look.symbolColor};font-size:15px;${inset}">${drag}<div style="text-align:center;max-width:360px"><svg width="48" height="48" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><h2 style="margin:12px 0 6px">${escapeHtml(nativeText("packaged.bootTitle"))}</h2><p style="color:${look.symbolColor}b3;line-height:1.5">${escapeHtml(reason)} ${escapeHtml(nativeText("packaged.bootCheckLog"))}</p>${button}<details style="margin-top:8px;font-size:12px;color:${look.symbolColor}b3"><summary style="cursor:pointer;width:fit-content;margin:0 auto">${escapeHtml(nativeText("packaged.bootDetails"))}</summary><code style="display:block;margin-top:6px;word-break:break-all;color:${look.symbolColor}">${escapeHtml(serverLogPath)}</code></details></div></body>`,
       ),
     )
   );
@@ -1791,9 +1796,17 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("did-finish-load", () => {
-    if (!isConnectingPageUrl(win.webContents.getURL())) firstPageLoaded();
+    const url = win.webContents.getURL();
+    if (!isConnectingPageUrl(url) && !isFailedBootPageUrl(url)) firstPageLoaded();
     deliverPackageInstall(win);
     deliverNotificationTarget(win);
+  });
+  win.webContents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    // Unblock workerHost waiters when the main page fails to load; ignore aborted navigations (-3) and failed boot pages.
+    if (code !== -3 && isMainFrame !== false && packagedBootPhase !== BOOT_FAILED && (!app.isPackaged || serverReady)) firstPageLoaded();
+  });
+  win.webContents.on("render-process-gone", () => {
+    if (packagedBootPhase !== BOOT_FAILED && (!app.isPackaged || serverReady)) firstPageLoaded();
   });
 
   win.webContents.on("before-input-event", (event, input) => {
@@ -1840,6 +1853,15 @@ function createWindow() {
 
   if (app.isPackaged) {
     serveNativeFonts(win.webContents.session.protocol, FONTS_DIR);
+    watchFirstPage(win.webContents, {
+      limitMs: SERVER_BOOT_TIMEOUT_MS,
+      setTimeout,
+      clearTimeout,
+      showFailure: () => {
+        slog("the first page did not open");
+        win.loadURL(buildErrorPage({ retry: `http://127.0.0.1:${SERVER_PORT}` })).catch(() => {});
+      },
+    });
     win.loadURL(packagedWindowHref(chrome.color, persistedSkin));
   } else {
     win.loadURL(DEV_URL);
@@ -2519,7 +2541,7 @@ app.whenReady().then(async () => {
   if (!app.isPackaged && !verifyProbe) {
     watchDevServer({ getPort: () => Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT), push: () => pushGoogleSession(secureCredentials.googleAccount ?? null) });
   }
-  if (!verifyProbe) {
+  if (!verifyProbe && (!app.isPackaged || serverReady)) {
     const mailboxUrl = `http://127.0.0.1:${app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT)}`;
     if (serverReady && terminalBridgeAccess) await publishTerminalDiscovery(app.getPath("userData"), terminalBridgeAccess, mailboxUrl).catch(slog);
     let outboxTimer;

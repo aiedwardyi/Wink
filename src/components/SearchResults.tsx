@@ -62,6 +62,7 @@ export function SearchResults({ query, onLanded, onReselect }: { query: string; 
           <ErrorDetails raw={error} />
         </div>
       )}
+      {!hits && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("find.searching")}</div>}
       {shown && shown.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">{t("search.noMatch", { query: q })}</div>}
       {shown?.map((hit) => {
         const bot = hit.botId ? state?.bots.find((b) => b.id === hit.botId) : undefined;

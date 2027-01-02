@@ -69,20 +69,19 @@ describe("startEarlyListen", () => {
     expect(await res.text()).toContain("composer shell");
   });
 
-  it("answers a missing chunk from an older build with the reload module", async () => {
+  it("answers a missing chunk from an older build with a 404", async () => {
     const dir = temps.make(join(tmpdir(), "orbit-early-ui-"));
     writeFileSync(join(dir, "index.html"), "<html><body>composer shell</body></html>");
     const { early, base } = await listen();
     early.staticDir = dir;
     const chunk = await fetch(`${base}/assets/RemoteTerminalView-OLDHASH0.js`);
-    expect(chunk.headers.get("content-type")).toBe("text/javascript");
+    expect(chunk.status).toBe(404);
     expect(chunk.headers.get("cache-control")).toBe("no-store");
-    expect(await chunk.text()).toContain("location.reload()");
     expect((await fetch(`${base}/assets/SettingsModal-OLDHASH0.css`)).status).toBe(404);
     expect(await (await fetch(`${base}/remote`)).text()).toContain("composer shell");
   });
 
-  it("caches hashed assets for good and keeps the missing-chunk module no-store", async () => {
+  it("caches hashed assets for good and keeps a missing chunk no-store", async () => {
     const dir = temps.make(join(tmpdir(), "orbit-early-ui-"));
     mkdirSync(join(dir, "assets"));
     writeFileSync(join(dir, "assets", "index-AAAA1111.js"), "export {};");

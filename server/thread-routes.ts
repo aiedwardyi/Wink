@@ -9,7 +9,7 @@ import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
 import { cardQuestion, paneNoteText } from "./context-compaction.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, coldRoomPage, findInChat, findInChats, hitKey } from "./cold-thread.ts";
+import { coldEarlierRequests, coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, coldRoomPage, findInChat, findInChats, hitKey } from "./cold-thread.ts";
 import { createMediaIndex } from "./media-index.ts";
 import { searchHaystack, searchSnippet, type SearchHit } from "./message-db.ts";
 import { resolvePeerComms, sendAnswer, type AnswerRequest, type ApprovalBus } from "./peer-approval.ts";
@@ -110,7 +110,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         const pull = refresh(threadId, changed && limit === 0);
         const head = store.loaded(threadId) ? store.activeLeaf(threadId) : store.findHead(threadId);
         if (limit === 0 && !before && !around) return json(res, 200, { messages: [], hasMore: Boolean(head) });
-        if (around || !head) await pull;
+        // the open chat gets what the pull brings as frames; any other empty chat would stay empty
+        if (around || (!head && (before || chat.threadId !== threadId))) await pull;
       }
       // taken before the page is read: a line meanwhile replays, and the client folds repeats by id
       const record = before || around ? undefined : openRecord?.(threadId);
@@ -124,9 +125,9 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         : around ? null
         : v2 || !before ? await coldMessagePage(store, threadId, before, count, from, () => openThread === threadId, chat)
         : await coldPageBefore(store, threadId, before, count, from);
+      if (record && cold && cold !== "missing" && cold.hasMore && cold.messages.length) Object.assign(record.chat, { earlierRequests: await coldEarlierRequests(store, threadId, cold.messages, slimChatRow(threadId)) });
       if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
       if (cold === "missing") return json(res, 404, { error: "no such message" });
-      if (record && cold?.hasMore && cold.messages.length) Object.assign(record.chat, { earlierRequests: store.earlierRequests(threadId, cold.messages, slimChatRow(threadId)) });
       if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), lines: cold.lines?.map(slimChatRow(threadId)), hasMore: cold.hasMore, ...record });
       if (around) {
         const window = messageWindow(threadId, around, count);

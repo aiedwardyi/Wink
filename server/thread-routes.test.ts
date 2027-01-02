@@ -232,6 +232,30 @@ describe("pages of an unloaded chat", () => {
     expect(await page).toMatchObject({ status: 200, ids: expect.arrayContaining(["incoming"]) });
   });
 
+  it("opens an empty chat before its pull ends, and shows what the pull brings", async () => {
+    const { store, threadId, request, pullSyncedThread } = savedChat();
+    const bot = store.createBot({}, { seedMessages: false });
+    const empty = bot.threadId;
+    let receive!: () => void;
+    const latest = new Promise<void>(done => { receive = done; });
+    pullSyncedThread.mockImplementation(async (id) => {
+      await latest;
+      store.applySyncChanges(bot.id, id, [
+        { cursor: 1, kind: "row", rowId: "incoming", value: { id: "incoming", parentId: null, role: "bot", kind: "text", text: "from home", at: 401 }, conflict: false },
+        { cursor: 2, kind: "head", rowId: "", value: "incoming", conflict: false },
+      ]);
+    });
+    expect(await request("limit=50", empty)).toMatchObject({ status: 200, ids: [], hasMore: false });
+    const shown: string[] = [];
+    store.onChange((change) => { if (change.type === "message" && change.imported) shown.push(change.message.id); });
+    // no frame carries the rows of a chat that is not its bot's open one
+    vi.spyOn(store, "botByThread").mockReturnValue({ ...bot, threadId });
+    const older = request("limit=50", empty);
+    receive();
+    expect((await older).ids).toEqual(["incoming"]);
+    expect(shown).toEqual(["incoming"]);
+  });
+
   it("searches the chat after its incoming lines land, leaving global search alone", async () => {
     const { store, threadId, route, pullSyncedThread } = savedChat();
     pullSyncedThread.mockImplementation(async (id) => {

@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { DATA_DIR } from "./config.ts";
-import type { RestItem } from "./note-rest-plan.ts";
-import { currentPicks, onceOnly, onHold, pickShown, tweaksShown, type PickEntry } from "./picks.ts";
-import { choicePart, clean } from "./recall-row.ts";
+import type { Reach, RestItem } from "./note-rest-plan.ts";
+import { bindsInWords, givesWay, NOTICE, onceOnly, onHold, pickShown, readPicks, touchedAt, tweaksShown, type PickEntry, type Said } from "./picks.ts";
+import { canRecallChoice, choicePart, clean } from "./recall-row.ts";
 
 export const RESTING_FILE = "resting.md";
 /** The list, or a torn copy of it a night set aside. */
@@ -24,6 +24,11 @@ const TIME = String.raw`(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC`;
 const NIGHT = new RegExp(String.raw`^## ${TIME} \(run ([\w-]+)\)(?:, undone ${TIME})?$`);
 const LINE = /^- (rests|loads again): (pick|note) (.+?) #([0-9a-f]{8}) \| (.*) \| (go-ahead|small-unused) \| last used (\d{4}-\d{2}-\d{2}|never)$/s;
 
+/** A rule goes as "loads again", which an older version reads as no change. */
+export const isHeld = (line: Pick<RestLine, "reach"> | undefined) => line?.reach !== undefined;
+/** The rows an AI wrote, and their run. */
+export const labelRun = (runId: string) => /-(?:choices|labels)$/.test(runId);
+
 const sha8 = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 8);
 const plainLine = (line: string) => line.replace(/\r$/, "");
 export const lineMark = (line: string | undefined) => (line === undefined ? "00000000" : sha8(plainLine(line)));
@@ -34,6 +39,9 @@ const order = (a: RestNight, b: RestNight) => a.at - b.at || (a.runId < b.runId 
 
 /** Changes with every edit of the pick: a new choice, a tweak or a fresh tap. */
 export const pickMark = ({ key, picked, tweaks, at }: PickEntry) => sha8(JSON.stringify([key, picked, tweaks, at ?? null]));
+
+/** Stays whatever is changed about the answer later. */
+export const cardMark = ({ key, picked }: PickEntry) => sha8(JSON.stringify([key, picked]));
 
 // at most one part in this many of the choices, in characters, rests at once: past it replays and tests lost right answers
 const REST_PARTS = 5;
@@ -106,14 +114,6 @@ const says = (text: string, fact: string) => text.includes(fact) && new RegExp(`
 
 type Sheet = { entries: Map<string, PickEntry>; total: number; needs(entry: PickEntry): string[] | undefined; holders(fact: string): string[]; mark(id: string): string | undefined };
 const sheets = new WeakMap<readonly PickEntry[], Sheet>();
-let lastRead: { timeline: string; picks: PickEntry[] } | undefined;
-
-/** currentPicks, read once for as long as the timeline is the same; the entries are shared, so nobody may change one. */
-export function readPicks(timeline: string | null): readonly PickEntry[] {
-  if (!timeline) return [];
-  if (!lastRead || lastRead.timeline !== timeline) lastRead = { timeline, picks: currentPicks(timeline) };
-  return lastRead.picks;
-}
 
 const once = <K, V>(make: (key: K) => V) => {
   const made = new Map<K, V>();
@@ -176,10 +176,14 @@ export function dreamsLive(botId: string, dataDir = DATA_DIR): boolean {
   }
 }
 
+const keysOf = (keys: readonly string[] = []) => keys.map((key) => key.replace(/[\s;|[\]<>]+/g, " ").trim()).filter((key) => key && key.length <= 40).slice(0, 10);
+
 export function renderResting(nights: readonly RestNight[]): string {
+  const keys = restedKeys(nights);
+  const later = ({ id }: RestLine) => (keys.get(id)?.by ? ` | answered again ${keys.get(id)!.by}` : "");
   const blocks = [...nights].sort(order).map(({ runId, at, undoneAt, lines }) => [
     `## ${stamp(at)} (run ${runId})${undoneAt === undefined ? "" : `, undone ${stamp(undoneAt)}`}`,
-    ...lines.map((line) => `- ${line.back ? "loads again" : "rests"}: ${keyOf(line)} #${line.mark} | ${line.text.replace(/[\r\n]+/g, " ")} | ${line.why} | last used ${line.lastUsed ?? "never"}`),
+    ...lines.map((line) => `- ${line.back ? "loads again" : "rests"}: ${keyOf(line)} #${line.mark} | ${line.text.replace(/[\r\n]+/g, " ")}${later(line)}${line.ends?.length ? " | instead of " + line.ends.join(", ") : ""}${line.reach ? " | " + line.reach : ""}${line.about && keysOf(line.keys).length ? " | also said " + keysOf(line.keys).join("; ") : ""}${line.about ? " | about " + line.about : ""} | ${line.why} | last used ${line.lastUsed ?? "never"}`),
   ].join("\n"));
   return `${[HEAD, ...blocks, END].join("\n\n")}\n`;
 }
@@ -197,7 +201,14 @@ export function salvageResting(text: string): { nights: RestNight[]; whole: bool
       nights.push({ runId: night[2]!, at: timeOf(night[1]!), ...(night[3] ? { undoneAt: timeOf(night[3]) } : {}), lines: [] });
     } else if (line && nights.length) {
       const [, verb, kind, id, mark, said, why, used] = line;
-      nights.at(-1)!.lines.push({ back: verb !== "rests", kind: kind as RestItem["kind"], id: id!, mark: mark!, text: said!, why: why as RestItem["why"], ...(used === "never" ? {} : { lastUsed: used }) });
+      const last = nights.at(-1)!;
+      // Older readers keep the topic in the free text of the row, including across a sync.
+      const topic = labelRun(last.runId) && kind === "pick" ? / \| about ([^|\[\]<>]+)$/.exec(said!) : null;
+      const before = topic ? said!.slice(0, topic.index) : said!;
+      const also = topic ? / \| also said ([^|]+)$/.exec(before) : null;
+      const own = topic ? /(?: \| instead of (\d{4}-[^|]+?))?(?: \| (guard|always))?$/.exec(also ? before.slice(0, also.index) : before)! : null;
+      const text = (own ? own.input.slice(0, own.index) : before).replace(/ \| answered again \d{4}-\d{2}-\d{2}[^|]*$/, "");
+      last.lines.push({ back: verb !== "rests", kind: kind as RestItem["kind"], id: id!, mark: mark!, text, ...(topic ? { about: topic[1] } : {}), ...(own?.[2] ? { reach: own[2] as Reach } : {}), ...(also ? { keys: keysOf(also[1]!.split(";")) } : {}), ...(own?.[1] ? { ends: own[1].split(", ") } : {}), why: why as RestItem["why"], ...(used === "never" ? {} : { lastUsed: used }) });
     } else if (row.trim() && (nights.length || /^\W*(?:- |## )/.test(row))) whole = false;
   }
   return { nights: nights.sort(order), whole };
@@ -216,31 +227,69 @@ export function mergeResting(a: string, b: string): string {
   for (const night of sides.flatMap(({ nights }) => nights)) {
     const other = merged.get(night.runId);
     const undone = [other?.undoneAt, night.undoneAt].filter((at) => at !== undefined);
-    const lines = new Map([...(other?.lines ?? []), ...night.lines].map((line) => [JSON.stringify(line), line]));
+    const lines = new Map([...(other?.lines ?? []), ...night.lines].map((line) => [
+      line.about ? JSON.stringify([line.id, line.mark, line.reach]) : JSON.stringify(line), line,
+    ]));
     merged.set(night.runId, { runId: night.runId, at: Math.min(other?.at ?? Infinity, night.at), ...(undone.length ? { undoneAt: Math.min(...undone) } : {}), lines: [...lines.values()] });
   }
   const text = renderResting([...merged.values()]);
   return sides.every(({ whole }) => whole) ? text : text.slice(0, -END.length - 1);
 }
 
-/** What the list says of each item now, with the newest last use any row names, as two PCs may know different ones. undone: a person undid its return, which answers all that was said before that night. kept: a person put it back by undoing its night, so no later night takes it. */
-export function standing(nights: readonly RestNight[]): Map<string, RestLine & { kept?: true }> {
-  const map = new Map<string, RestLine & { kept?: true }>();
+/** whole: brought back, so it stands in front; as before: an Undo left what an older version's night said. No later label takes either. */
+type Kept = "whole" | "as before";
+const firmOf = ({ reach }: Pick<RestLine, "reach">) => (reach === "guard" ? 2 : reach ? 1 : 0);
+
+/** What the list says of each item now, with the newest last use any row names, as two PCs may know different ones. undone: a person undid its return, which answers all that was said before that night. kept: a person put it back by undoing its night, so no later night takes it. Of two labels for the same words the firmer one counts. */
+export function standing(nights: readonly RestNight[]): Map<string, RestLine & { kept?: Kept }> {
+  const map = new Map<string, RestLine & { kept?: Kept }>();
   const seen = new Map<string, Pick<RestItem, "lastUsed" | "undone">>();
   for (const { at, lines, undoneAt } of nights) for (const line of lines) {
-    const known = seen.get(keyOf(line)) ?? {};
+    const key = keyOf(line);
+    const previous = map.get(key);
+    if (previous?.about && (!line.about || previous.kept)) continue;
+    const before = previous?.mark === line.mark ? previous : undefined;
+    if (line.about) {
+      if (undoneAt === undefined) map.set(key, before?.about && firmOf(before) > firmOf(line) ? before : line);
+      else if (before && !before.back && !before.about) map.set(key, { ...before, about: line.about, kept: "as before" });
+      else if (!before?.about) map.set(key, { ...line, back: true, kept: "whole" });
+      continue;
+    }
+    const known = seen.get(key) ?? {};
     // a clock that ran ahead files a return later than its Undo
     if (line.back && undoneAt !== undefined) known.undone = Math.min(at, undoneAt);
     else if (line.lastUsed && line.lastUsed > (known.lastUsed ?? "")) known.lastUsed = line.lastUsed;
-    seen.set(keyOf(line), known);
-    if (undoneAt === undefined) map.set(keyOf(line), line.back && map.get(keyOf(line))?.kept ? { ...line, kept: true } : line);
-    else if (!line.back && (map.get(keyOf(line))?.back ?? true)) map.set(keyOf(line), { ...line, back: true, kept: true });
+    seen.set(key, known);
+    if (undoneAt === undefined) map.set(key, line.back && previous?.kept ? { ...line, kept: "whole" } : line);
+    else if (!line.back && (!previous || previous.back)) map.set(key, { ...line, back: true, kept: "whole" });
   }
   for (const [key, line] of map) map.set(key, { ...line, ...seen.get(key) });
   return map;
 }
 
-const asItem = ({ back: _back, mark: _mark, kept: _kept, ...item }: RestLine & { kept?: true }): RestItem => item;
+const END_OF = /^(.+) #([0-9a-f]{8})$/;
+/** Each link an answer that counts has to an earlier one, the earliest answer first. */
+export const endings = (rows: Iterable<RestLine & { kept?: Kept }>) => [...rows].filter(({ kept, ends }) => !kept && ends).sort((a, b) => (a.id < b.id ? -1 : 1))
+  .flatMap(({ id, ends }) => ends!.flatMap((end) => { const [, old, mark] = END_OF.exec(end) ?? []; return old ? [{ id, old, mark: mark! }] : []; }));
+
+/** The subject, the other words and the later answer (`by`) of each choice with a label, by its id, also of those still in front. */
+export const restedKeys = (nights: readonly RestNight[]): Map<string, { topic: string; keys: readonly string[]; by?: string }> => {
+  const rows = [...standing(nights).values()].filter(({ kind, back, about, reach }) => kind === "pick" && about && (!back || reach));
+  const by = new Map(endings(rows).map(({ id, old }) => [old, id]));
+  return new Map(rows.map(({ id, about, keys = [] }) => [id, { topic: about!, keys, ...(by.has(id) ? { by: by.get(id) } : {}) }]));
+};
+
+/** Answers two PCs gave in one minute get new numbers when they meet. */
+export function placer(entries: readonly PickEntry[]) {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const minuteOf = (id: string) => id.replace(/ \(\d+\)$/, "");
+  return (id: string, is: (entry: PickEntry) => boolean) => {
+    const entry = byId.get(id);
+    return !entry || is(entry) ? id : entries.find((each) => minuteOf(each.id) === minuteOf(id) && is(each))?.id ?? id;
+  };
+}
+
+const asItem = ({ back: _back, mark: _mark, kept: _kept, ...item }: RestLine & { kept?: Kept }): RestItem => item;
 
 /** The same note whatever day it was noted; every sign counts, as C# is not C++. */
 export const restNoteKey = (line: string) => plainLine(line).replace(/\s*\(noted \d{4}-\d{2}-\d{2}\)\s*$/, "").trimEnd();
@@ -249,7 +298,7 @@ export const restNoteKey = (line: string) => plainLine(line).replace(/\s*\(noted
 export function restingItems(timeline: string | null, memory: string, nights: readonly RestNight[]): RestItem[] {
   const picks = restingPicks(timeline, nights);
   const loads = new Set(memory.split("\n").map(restNoteKey));
-  return [...standing(nights).values()].filter((line) => !line.back && (line.kind === "note" ? !loads.has(restNoteKey(line.text)) : picks.has(line.id))).map(asItem);
+  return [...standing(nights).values()].filter((line) => (line.kind === "note" ? !line.back && !loads.has(restNoteKey(line.text)) : (!line.back || isHeld(line)) && picks.has(line.id))).map(asItem);
 }
 
 /** The list is read by time, so a clock set right must not put a new night before an older one. */
@@ -315,24 +364,69 @@ export function restLost(text: string, files: readonly string[], copies: readonl
 
 export const standingOf = (map: ReturnType<typeof standing>, item: Pick<RestLine, "kind" | "id">) => map.get(keyOf(item));
 
+const recalled = new Map<string, boolean>();
+/** What `canRecallChoice` says, worked out once for each wording. */
+const recalls = (entry: PickEntry) => {
+  const key = JSON.stringify(entry);
+  const known = recalled.get(key) ?? canRecallChoice(entry);
+  recalled.set(key, known);
+  return known;
+};
+
 const worked = new WeakMap<readonly RestNight[], { timeline: string | null; away: Set<string> }>();
 
-/** The ids of the current picks that do not load: those on the list in the words they have now, the first to rest first, as far as mayRest lets them. With `delivered`, the text a running session started with, a pick only a night moved stays as that text has it; `changes`: a short line there has not told them. */
-export function restingPicks(timeline: string | null, nights: readonly RestNight[], delivered?: string, changes = false): Set<string> {
+/** With a running session's `delivered`, what only made room stays as that text has it: what it does not show and is no newer than what it shows was away then. */
+export function restingPicks(timeline: string | null, nights: readonly RestNight[], delivered?: string, changes = false): Set<string> & { notice?: string; fades?: Set<string>; cuts?: Map<string, string> } {
   if (delivered !== undefined) {
+    const notice = NOTICE.exec(delivered);
+    const old = /^\[\d+ older choices? rests? in memory\/decisions\.md\./m.test(delivered);
+    const held: ReturnType<typeof restingPicks> = new Set();
+    if (!notice && !old) return Object.assign(held, { notice: "" });
     const told = new Set(delivered.split("\n"));
-    const picks = readPicks(timeline);
-    return new Set(picks.filter((entry) => {
-      const mark = sheetOf(picks).mark(entry.id);
-      if (!nights.some(({ lines }) => lines.some((line) => !line.back && line.kind === "pick" && line.id === entry.id && line.mark === mark))) return false;
-      const shown = pickShown(entry, told);
-      return !shown || (changes && entry.tweaks.length > 0 && !shown.last);
-    }).map(({ id }) => id));
+    const cuts = new Map<string, string>();
+    const rows = new Map(nights.flatMap(({ lines }) => lines.map((line) => [line.id, line])));
+    // an older version also put away what is newer than all it left in front
+    const laid = new Set(old ? nights.flatMap(({ runId, lines }) => (labelRun(runId) ? [] : lines.filter(({ back }) => !back).map(({ id }) => id))) : []);
+    const picks = readPicks(timeline).filter((entry) => !onceOnly(entry)).map((entry) => ({ entry, shown: pickShown(entry, told) }));
+    const last = Math.max(...picks.map(({ entry, shown }) => (shown ? touchedAt(entry) : -Infinity)));
+    const unseen: string[] = [];
+    for (const { entry, shown } of picks) {
+      if (shown?.cut) cuts.set(entry.id, shown.cut);
+      if (rows.get(entry.id)?.mark !== pickMark(entry)) continue;
+      if (!shown && (laid.has(entry.id) || touchedAt(entry) <= last)) unseen.push(entry.id);
+      else if (shown && changes && entry.tweaks.length > 0 && !shown.last && !shown.cut) held.add(entry.id);
+    }
+    // in a small window some are missing only for want of room, and the first to leave were the ones away
+    const count = notice ? Number(notice[2]) : Infinity;
+    const gone = unseen.length > count ? [...new Set([...restingPicks(timeline, nights), ...unseen])].filter((id) => unseen.includes(id)) : unseen;
+    for (const id of gone.slice(0, count)) held.add(id);
+    return old ? held : Object.assign(held, { notice: "\n" + notice![0], cuts });
   }
   const known = worked.get(nights);
   if (known && known.timeline === timeline) return known.away;
   const picks = readPicks(timeline);
-  const away = mayRest(picks, restRows(picks, nights));
+  const rows = standing(nights);
+  // what an older version put away stays away until a night sorts it
+  const older = [...rows.values()].some(({ about, back }) => !about && !back);
+  const away: ReturnType<typeof restingPicks> = older ? mayRest(picks, restRows(picks, nights).filter((id) => !rows.get(`pick ${id}`)?.about)) : new Set();
+  const said = new Map<string, Said>();
+  const place = placer(picks);
+  const here = new Set(picks.filter((entry) => !onceOnly(entry)).map(({ id }) => id));
+  for (const entry of rows.size ? [...picks].sort((a, b) => touchedAt(a) - touchedAt(b)) : []) {
+    const row = rows.get(`pick ${entry.id}`);
+    if (!row?.about || !row.keys?.length || row.kept || row.mark !== pickMark(entry) || (row.back && !isHeld(row)) || !recalls(entry)) continue;
+    const olds = (row.ends ?? []).flatMap((end) => { const [, id, mark] = END_OF.exec(end) ?? []; return id ? [place(id, (each) => cardMark(each) === mark)] : []; });
+    for (const id of olds) if (said.has(id)) said.get(id)!.ended = true;
+    // a newer answer stays as long as the one it took the place of, for good beside one that never leaves
+    if (olds.some((id) => here.has(id) && !said.has(id))) continue;
+    said.set(entry.id, { name: row.about, firm: Math.max(bindsInWords(entry) ? 2 : firmOf(row), ...olds.flatMap((id) => said.get(id)?.firm ?? [])) });
+  }
+  if (said.size) {
+    const gone = givesWay(timeline!, said, away);
+    if (gone) Object.assign(away, { notice: gone.notice || (away.size ? undefined : ""), cuts: gone.cuts });
+    for (const id of gone?.ids ?? []) away.add(id);
+    Object.assign(away, { fades: new Set([...said].flatMap(([id, { firm }]) => (!firm && !away.has(id) ? [id] : []))) });
+  }
   worked.set(nights, { timeline, away });
   return away;
 }
@@ -356,9 +450,11 @@ function restRows(picks: readonly PickEntry[], nights: readonly RestNight[]): st
 
 /** The rows that say a current choice rests while it loads, or while `busy` says a routine works by it. */
 export function idleRows(timeline: string | null, nights: readonly RestNight[], busy: (line: RestLine) => boolean): RestLine[] {
+  const rows = [...standing(nights).values()].filter((line) => line.kind === "pick" && !line.back && !line.about);
+  if (!rows.length) return [];
   const away = restingPicks(timeline, nights);
   const listed = new Set(restRows(readPicks(timeline), nights));
-  return [...standing(nights).values()].filter((line) => line.kind === "pick" && listed.has(line.id) && (!away.has(line.id) || busy(line)));
+  return rows.filter((line) => listed.has(line.id) && (!away.has(line.id) || busy(line)));
 }
 
 /** What a new chat loads and a running session, holding `delivered`, keeps out; `notesEnabled` off, everything loads. */

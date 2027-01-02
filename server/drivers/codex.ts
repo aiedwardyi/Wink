@@ -1647,11 +1647,21 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     return { turnId };
   };
 
-  const accountStatus = cachedSignIn(async () => {
-    const answer = await readCodexAccount(config.cli, childEnv(), input.account);
+  const lateAccount = lateSignIn<CodexAccount>({}, (answer) => answer.authenticated === true ? answer.type === "chatgpt" : answer.authenticated);
+  const accountStatus = cachedSignIn(() => lateAccount.wait(readCodexAccount(config.cli, childEnv(), input.account).then((answer) => {
     observeEngineAccount(answer);
     return answer;
-  }, (value) => value.authenticated === true);
+  })), (value) => value.authenticated === true);
+  lateAccount.onLate((answer) => {
+    if (answer.authenticated !== undefined) {
+      checking = false;
+      accountStatus.keep(answer);
+    }
+  });
+  const accountAnswer = (answer: CodexAccount) => {
+    const authenticated = answer.authenticated && answer.type === "chatgpt";
+    return { authenticated, account: authenticated ? answer.label : undefined, accountIdentity: answer.identity, accountAuthenticated: answer.authenticated };
+  };
   const lateStatus = lateSignIn<boolean | undefined>(undefined, (answer) => answer);
   const signedIn = cachedSignIn(() => lateStatus.wait(new Promise<boolean | undefined>((resolve) => {
     execCli(config.cli, ["login", "status"], { timeout: SIGN_IN_ANSWER_MS, env: childEnv() }, (err, stdout, stderr) => {
@@ -1674,8 +1684,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     checking = answer?.authenticated === undefined;
     const authenticated = answer ? answer.authenticated && answer.type === "chatgpt" : await signedIn(force);
     const metadata = answer ?? { label: authenticated ? codexAccount(env) : undefined };
+    const pending = input.account ? lateAccount.pending() : lateStatus.pending();
     // childEnv drops OPENAI_API_KEY on purpose — turns run on the ChatGPT login
-    return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(authenticated === undefined && lateStatus.pending() && { signInPending: true }), ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated, ...(engineAccount.planType && { planType: engineAccount.planType }) } : {}), billing: "subscription" };
+    return { state: "available", version, authenticated, account: authenticated ? metadata.label : undefined, ...(authenticated === undefined && pending && { signInPending: true }), ...(input.account ? { accountIdentity: metadata.identity, accountAuthenticated: metadata.authenticated, ...(engineAccount.planType && { planType: engineAccount.planType }) } : {}), billing: "subscription" };
   };
 
   return {
@@ -1700,7 +1711,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     },
     modelForTurn,
     snapshot,
-    onSignInChanged: (listener) => lateStatus.onLate((authenticated) => listener({ authenticated, account: authenticated ? codexAccount(childEnv()) : undefined })),
+    onSignInChanged: (listener) => input.account
+      ? lateAccount.onLate((answer) => listener(accountAnswer(answer)))
+      : lateStatus.onLate((authenticated) => listener({ authenticated, account: authenticated ? codexAccount(childEnv()) : undefined })),
     loginConfig: () => ({ cli: config.cli, env: childEnv() }),
     generateText: (prompt, options) => {
       if (!admitted()) return Promise.reject(new Error("Sign in to this Codex account before using helpers"));

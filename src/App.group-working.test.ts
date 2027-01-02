@@ -362,17 +362,23 @@ const swipeTabsAndClose=async()=>{
   expect(pages).toHaveLength(1)
   return pages[0]!
  }
- for(const [from,to,tab] of [[295,75,'people'],[75,295,'activity']] as const){
+ const swipe=async(from:number,to:number)=>{
   const page=activePage()
   for(const [kind,x] of [['touchstart',from],['touchmove',to],['touchend',0]] as const){
    const event=new Event(kind,{bubbles:true,cancelable:true})
    Object.defineProperty(event,'touches',{value:x?[{clientX:x,clientY:300}]:[]})
    await act(async()=>{page.dispatchEvent(event)})
   }
-  expect($('[data-side-panel]')?.getAttribute('data-tab')).toBe(tab)
-  if(tab==='people')expect(activePage().hasAttribute('data-people-list')).toBe(true)
-  else expect(activePage().querySelector('[data-activity-list]')).toBeTruthy()
  }
+ await swipe(295,75)
+ expect($('[data-side-panel]')?.getAttribute('data-tab')).toBe('people')
+ expect(activePage().hasAttribute('data-people-list')).toBe(true)
+ await swipe(75,295)
+ expect($('[data-side-panel]')).toBeNull()
+ await click($('main [data-show-pane-button]'))
+ expect($('[data-side-panel]')?.getAttribute('data-tab')).toBe('people')
+ await activityTab()
+ expect(activePage().querySelector('[data-activity-list]')).toBeTruthy()
  await click($('[data-side-panel] .show-pane-holder button[aria-label="Close"]'))
  expect($('[data-side-panel]')).toBeNull()
 }
