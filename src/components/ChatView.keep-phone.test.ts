@@ -183,7 +183,7 @@ describe("an iPhone's browser", () => {
   it.each(["en", "ko"] as const)("shows one line between the finished answer and the message box (%s)", async (locale) => {
     withAnswer();
     await open(iphone, { locale });
-    expect(lines(locale)).toBe(1);
+    await vi.waitFor(() => expect(lines(locale)).toBe(1));
     expect(before(saying(answer.text!), saying(LINE[locale])), "under the answer").toBe(true);
     expect(before(saying(LINE[locale]), [...document.querySelectorAll("textarea")].at(-1)), "above the message box").toBe(true);
   });

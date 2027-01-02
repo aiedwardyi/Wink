@@ -102,6 +102,30 @@ describe("big-file uploads", () => {
     expect(readFileSync(join(dir, "notes (2).txt"), "utf8")).toBe("abc");
   });
 
+  it("finishes HTML and ZIP uploads on Windows exFAT/FAT32 where hard-link throws EISDIR", async () => {
+    const { dir, create, chunk } = await serve();
+    for (const [name, type, content] of [
+      ["report.html", "text/html", "<html>hi</html>"],
+      ["bundle.zip", "application/zip", "PK\x03\x04zip"],
+    ] as const) {
+      const { body: { id } } = await create({ name, type, size: Buffer.byteLength(content) });
+      vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error("EISDIR: illegal operation on a directory, link"), { code: "EISDIR" }); });
+      const res = await chunk(id, 0, Buffer.from(content));
+      expect(res.status).toBe(200);
+      expect(res.body.path).toBe(join(dir, name));
+      expect(readFileSync(join(dir, name), "utf8")).toBe(content);
+    }
+  });
+
+  it("reports save_denied when the destination folder cannot be written to", async () => {
+    const { create, base } = await serve();
+    const { body: { id } } = await create({ name: "report.html", type: "text/html", size: 3 });
+    vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); });
+    const res = await fetch(`${base}/${id}/chunk?offset=0`, { method: "POST", body: "abc" });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ code: "save_denied" });
+  });
+
   it.each([true, false])("resumes after losing the last receipt (hard links %s)", async links => {
     const { base, dir, create } = await serve();
     const { body: { id } } = await create({ name: "notes.txt", size: 3 });

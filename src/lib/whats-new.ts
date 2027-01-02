@@ -495,6 +495,9 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     ],
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
+  "1.0.371": { tile: "none", reason: "Card answers keep to 40 KB at the start of a chat; no feature tile this release." },
+  "1.0.372": { tile: "none", reason: "These fixes keep the same controls and add no new feature to show." },
+  "1.0.373": { tile: "none", reason: "Setup, updates and the first hour run smoother; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

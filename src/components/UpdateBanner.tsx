@@ -5,7 +5,7 @@
 // updates (lib/ai-updates) share the spot, listed with Wink's when both wait.
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Loader2, RefreshCw, X } from "lucide-react";
-import { updaterActions, useUpdaterState } from "@/lib/updater";
+import { updaterActions, useUpdaterState, type UpdaterState } from "@/lib/updater";
 import { aiUpdateKey, closeRound, finishBeforeRestart, hideUpdates, runAiUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
 import { useHeadsUpChoice } from "@/lib/heads-up-gap";
 import { CARD_BUTTON } from "@/lib/button-style";
@@ -24,12 +24,12 @@ const primaryAction =
 
 // electron-updater surfaces failures as a whole HTTP dump, so name the cases
 // that actually happen and never show the raw text.
-function friendlyError(t: Translate, message?: string): string {
+function friendlyError(t: Translate, { message, failed }: UpdaterState): string {
   if (!message) return t("update.genericError");
   if (isTransientUpdateError(message)) return t("update.unreachable");
   if (/cannot find .*\.yml|404/i.test(message))
     return t("update.nonePublished");
-  return t("settings.updates.error");
+  return t(failed ? (failed === "download" ? "update.ai.stopped" : "update.genericError") : "settings.updates.error");
 }
 
 /** What the update card shows; `due` is false when it has nothing to show. */
@@ -127,7 +127,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
           ? t("update.ready", { version: s.version ?? "" })
           : installing
             ? t("update.restarting")
-            : t("update.checkFailed");
+            : s.failed ? t("update.ai.failed", { name: "Wink" }) : t("update.checkFailed");
   const subtitle =
     s.status === "available"
       ? t("update.newerReady")
@@ -142,7 +142,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
           ? t("update.restartToFinish")
           : installing
             ? t("update.willReopen")
-            : friendlyError(t, s.message);
+            : friendlyError(t, s);
 
   return (
     <UpdateCard about={key} close={busy ? undefined : dismiss}>

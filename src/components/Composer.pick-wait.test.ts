@@ -92,10 +92,10 @@ async function mount({ images = true, picture }: { images?: boolean; picture?: P
         Object.defineProperty(input, "files", { value: picked, configurable: true });
         input.dispatchEvent(new Event("change", { bubbles: true }));
       }),
-    drop: (picked: File) =>
+    drop: (...picked: File[]) =>
       act(async () => {
         const event = new Event("drop", { cancelable: true });
-        Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [picked] } });
+        Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: picked } });
         window.dispatchEvent(event);
       }),
     sent,
@@ -217,6 +217,39 @@ it("keeps a missing file and its words until the path is back", async () => {
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   await ui.send();
   await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringMatching(/what day\?[\s\S]+rain\.txt/)]));
+});
+
+describe("an empty file", () => {
+  const empty = new File([], "empty.txt", { type: "text/plain" });
+
+  it.each([["pick", false], ["drop", false], ["pasteFiles", false], ["pick", true], ["drop", true], ["pasteFiles", true]] as const)("%s: is named, gets no chip and holds up nothing (from this PC's disk %s)", async (way, disk) => {
+    if (disk) vi.stubGlobal("ogb", { getPathForFile: onDisk });
+    const ui = await mount();
+    await ui[way](empty, new File(["notes"], "plan.pdf", { type: "application/pdf" }));
+    await vi.waitFor(() => expect(ui.chips()).toEqual(["plan.pdf"]));
+    expect(ui.host.textContent).toContain("empty.txt is empty.");
+    await ui.type("review");
+    await vi.waitFor(async () => {
+      await ui.send();
+      expect(ui.sent).toEqual([expect.stringMatching(/review[\s\S]*plan\.pdf/)]);
+    });
+    expect(ui.sent[0]).not.toContain("empty.txt");
+  });
+
+  it("alone leaves the words to send", async () => {
+    const ui = await mount();
+    await ui.type("review");
+    await ui.pick(empty);
+    await ui.send();
+    await vi.waitFor(() => expect(ui.sent).toEqual(["review"]));
+  });
+
+  it("is not what a folder from this PC's disk is", async () => {
+    vi.stubGlobal("ogb", { getPathForFile: onDisk });
+    const ui = await mount();
+    await ui.drop(new File([], "reports"));
+    await vi.waitFor(() => expect(ui.chips()).toEqual(["reports"]));
+  });
 });
 
 describe("a picked file still being looked at after Enter", () => {

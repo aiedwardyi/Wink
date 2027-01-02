@@ -34,6 +34,7 @@ export interface LiveTurn {
   /** A typed user turn with the terminal mounted: a big plan saved in it gets the helper hint. */
   helperHint?: boolean;
   reportNote?: (text: string) => string;
+  recall?: (text: string) => { notes: string[]; accepted(): void };
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
   turnLineId?: string;
@@ -163,10 +164,11 @@ export class TurnRegistry {
     if (turn) turn.rootId = rootId;
   }
 
-  steerNotes(slot: string, text: string, human: boolean): string[] {
+  steerNotes(slot: string, text: string, human: boolean) {
     const turn = this.turns.get(this.threads.get(slot) ?? "") ?? this.starting.get(slot);
     const note = human && turn?.reportNote?.(text);
-    return note ? [note] : [];
+    const recall = turn?.recall?.(text);
+    return { notes: [...(note ? [note] : []), ...(recall?.notes ?? [])], accepted: recall?.accepted };
   }
 
   /** Before a person's line, or a note without one, goes into the running turn: its bot can act on it before anything says it was read. */

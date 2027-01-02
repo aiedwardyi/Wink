@@ -60,6 +60,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
       ref={ref}
       type="button"
       data-show-pane-button
+      data-one-press="brief"
       aria-pressed={open}
       aria-label={hasWorkers || workers?.onOpenTerminal ? workerStripLabel(listed, t) : t("show.pane")}
       title={t("show.pane")}

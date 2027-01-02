@@ -6,9 +6,10 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const HOOK = join(import.meta.dirname, "testing", "spawn-log-hook.ts");
 const BLOCK = /^The following message reactions are conversation feedback\. .*\n- On “The plan is ready”: User 👎 \(reject\/negative\)$/;

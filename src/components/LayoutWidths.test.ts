@@ -84,6 +84,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 vi.mock("@/lib/updater", () => ({
   useUpdaterState: () => null,
   useManualCheck: () => ({ acknowledged: true, check: () => {} }),
+  useUpdatePress: () => ({ s: null }),
 }));
 
 vi.mock("./DesktopCapabilities", () => ({

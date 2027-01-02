@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 import { createUpdaterCoordinator, isNewerVersion } from "./updater-coordinator.mjs";
 
@@ -57,7 +57,7 @@ test("download rejection is handled as a user-visible error", async () => {
 
   await assert.doesNotReject(coordinator.download());
 
-  assert.deepEqual(getState(), { status: "error", message: "download failed" });
+  assert.deepEqual(getState(), { status: "error", message: "download failed", failed: "download" });
 });
 
 test("synchronous check and download throws are handled", async () => {
@@ -74,7 +74,7 @@ test("synchronous check and download throws are handled", async () => {
   };
 
   await assert.doesNotReject(coordinator.download());
-  assert.deepEqual(getState(), { status: "error", message: "download threw" });
+  assert.deepEqual(getState(), { status: "error", message: "download threw", failed: "download" });
 });
 
 test("a concurrent background check cannot downgrade a manual check", async () => {
@@ -155,7 +155,7 @@ test("an asynchronous native install error escapes the restarting spinner", asyn
 
   await coordinator.install();
 
-  assert.deepEqual(getState(), { status: "error", message: "native staging failed" });
+  assert.deepEqual(getState(), { status: "error", message: "native staging failed", failed: "install" });
   assert.equal(errorStates(states).length, 1);
 });
 
@@ -167,7 +167,7 @@ test("a synchronous install failure becomes a user-visible error", async () => {
 
   await coordinator.install();
 
-  assert.deepEqual(getState(), { status: "error", message: "install threw" });
+  assert.deepEqual(getState(), { status: "error", message: "install threw", failed: "install" });
 });
 
 test("install quits for cleanup instead of racing quitAndInstall", async () => {
@@ -239,6 +239,7 @@ test("a download error remains authoritative after a later background failure", 
     status: "error",
     percent: 75,
     message: "download failed first",
+    failed: "download",
   });
 
   updater.emit("checking-for-update");
@@ -251,6 +252,7 @@ test("a download error remains authoritative after a later background failure", 
     status: "error",
     percent: 75,
     message: "download failed first",
+    failed: "download",
   });
 });
 
@@ -284,6 +286,7 @@ test("a background failure stays silent before a later download failure", async 
     status: "error",
     percent: 18,
     message: "download failed later",
+    failed: "download",
   });
 });
 
@@ -348,7 +351,7 @@ test("an updater error event and rejected promise produce one deterministic stat
 
   await download.coordinator.download();
   assert.equal(errorStates(download.states).length, 1);
-  assert.deepEqual(download.getState(), { status: "error", message: "download failed once" });
+  assert.deepEqual(download.getState(), { status: "error", message: "download failed once", failed: "download" });
 });
 
 function releaseFeed(updater, initialVersion) {
@@ -485,27 +488,6 @@ test("download falls back to the cached release when the re-check fails", async 
   assert.equal(feed.downloads, 1);
   assert.equal(getState().status, "downloaded");
   assert.equal(getState().version, "1.0.93");
-});
-
-test("install downloads and installs a newer release that went live", async () => {
-  let quitCalls = 0;
-  const { updater, coordinator, getState, states } = harness({
-    quitForInstall: () => {
-      quitCalls += 1;
-    },
-  });
-  const feed = releaseFeed(updater, "1.0.93");
-  await coordinator.check(true);
-  await coordinator.download();
-  assert.equal(getState().version, "1.0.93");
-
-  feed.live = "1.0.94";
-  await coordinator.install();
-
-  assert.equal(feed.downloads, 2);
-  assert.equal(quitCalls, 1);
-  assert.deepEqual(getState(), { status: "installing", version: "1.0.94", message: undefined });
-  assert.ok(states.some((entry) => entry.status === "downloaded" && entry.version === "1.0.94"));
 });
 
 test("install keeps the downloaded release when nothing newer is live", async () => {
@@ -742,10 +724,11 @@ test("compares release versions numerically", () => {
 
 const MINUTE = 60_000;
 
-function timedHarness() {
+function timedHarness(options) {
   const timers = [];
   let now = 0;
   const h = harness({
+    ...options,
     now: () => now,
     schedule: (fn, ms) => timers.push({ fn, ms }),
   });
@@ -820,7 +803,7 @@ test("background: a found release downloads quietly and surfaces only once ready
 
   const loud = h.states.filter((s) => (s.status === "available" || s.status === "downloading") && !s.background);
   assert.deepEqual(loud, []);
-  assert.deepEqual(h.getState(), { status: "downloaded", version: "2.0.0", background: true, message: undefined, percent: 50 });
+  assert.deepEqual(h.getState(), { status: "downloaded", version: "2.0.0", background: true, failed: undefined, message: undefined, percent: 50 });
 });
 
 test("background: a newer release replaces the ready one without hiding it", async () => {
@@ -929,4 +912,372 @@ test("background: an offline background download stays quiet and retries", async
   assert.equal(h.getState().version, "2.0.0");
   assert.equal(h.getState().background, true);
   assert.deepEqual(retries, [60_000]);
+});
+
+test("background: a download that keeps breaking off waits 1, 5, 15 minutes although the feed answers, and surfaces after 24 hours", async () => {
+  const h = timedHarness({ background: true });
+  backgroundFeed(h, "2.0.0");
+  const landing = h.updater.downloadUpdate;
+  h.updater.downloadUpdate = () => Promise.reject(new Error("read ECONNRESET"));
+  const check = async () => {
+    await h.coordinator.check();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  for (let i = 0; i < 5; i += 1) await check();
+  assert.deepEqual(h.timers.map((timer) => timer.ms), [1 * MINUTE, 5 * MINUTE, 15 * MINUTE]);
+  assert.deepEqual(errorStates(h.states), []);
+
+  h.advance(24 * 60 * MINUTE);
+  await check();
+  assert.equal(h.getState().status, "error");
+  assert.equal(h.getState().failed, "download");
+
+  h.updater.downloadUpdate = landing;
+  await check();
+  assert.equal(h.getState().status, "downloaded");
+  backgroundFeed(h, "3.0.0");
+  h.updater.downloadUpdate = () => Promise.reject(new Error("read ECONNRESET"));
+  await check();
+  assert.equal(h.timers.length, 4);
+  assert.equal(h.timers[3].ms, 1 * MINUTE);
+});
+
+for (const before of [false, true]) test(`background: after a day without internet the first download that breaks off is retried quietly${before ? ", also when one broke off before" : ""}`, async () => {
+  const h = timedHarness({ background: true });
+  if (before) {
+    backgroundFeed(h, "2.0.0");
+    h.updater.downloadUpdate = () => Promise.reject(new Error("read ECONNRESET"));
+    await h.coordinator.check();
+    await flush();
+  }
+  h.updater.checkForUpdates = () => Promise.reject(new Error("getaddrinfo ENOTFOUND github.com"));
+  for (let i = 0; i < 4; i += 1) await h.coordinator.check();
+  h.advance(25 * 60 * MINUTE);
+  backgroundFeed(h, "2.0.0");
+  h.updater.downloadUpdate = () => Promise.reject(new Error("read ECONNRESET"));
+  await h.coordinator.check();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(errorStates(h.states), []);
+  assert.equal(h.timers.length, 4);
+  assert.equal(h.timers[3].ms, 1 * MINUTE);
+});
+
+test("an update whose downloaded file is missing from disk is never offered as ready and re-fetches automatically", async () => {
+  let onDisk = false;
+  let downloads = 0;
+  let quitCalls = 0;
+  let version = "2.0.0";
+  const h = harness({
+    background: true,
+    hasDownloadedFile: (file) => !file || onDisk,
+    quitForInstall: () => { quitCalls += 1; },
+  });
+  h.updater.checkForUpdates = () => {
+    h.updater.emit("checking-for-update");
+    h.updater.emit("update-available", { version });
+    return Promise.resolve({ isUpdateAvailable: true, updateInfo: { version } });
+  };
+  h.updater.downloadUpdate = () => {
+    downloads += 1;
+    const file = `C:\\fake\\Wink-${version}-setup.exe`;
+    h.updater.emit("update-downloaded", { version, downloadedFile: file });
+    return Promise.resolve([file]);
+  };
+
+  // File already gone on update-downloaded (e.g. scanner took it as it landed): never ready.
+  await h.coordinator.check();
+  await flush();
+  assert.equal(h.states.some((entry) => entry.status === "downloaded"), false);
+  assert.notEqual(h.getState().status, "downloaded");
+
+  // File lands on disk -> becomes ready.
+  onDisk = true;
+  await h.coordinator.check();
+  await flush();
+  assert.equal(h.getState().status, "downloaded");
+  assert.equal(downloads, 2);
+
+  // Scanner deletes file after a newer version downloads: verify drops ready state and starts re-fetching by itself.
+  version = "2.0.1";
+  await h.coordinator.check();
+  await flush();
+  assert.equal(h.getState().status, "downloaded");
+  assert.equal(downloads, 3);
+
+  onDisk = false;
+  h.coordinator.verify();
+  assert.notEqual(h.getState().status, "downloaded");
+  await flush();
+  assert.equal(downloads, 4);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().background, false);
+
+  // Manual download finds file on disk again -> ready.
+  onDisk = true;
+  await h.coordinator.download();
+  assert.equal(h.getState().status, "downloaded");
+  assert.equal(downloads, 5);
+
+  // File vanishes right before Restart while offline -> never quits, stays open with error.
+  onDisk = false;
+  h.updater.checkForUpdates = () => Promise.reject(new Error("offline"));
+  h.updater.downloadUpdate = () => Promise.reject(new Error("offline"));
+  await h.coordinator.install();
+  assert.equal(quitCalls, 0);
+  assert.equal(h.getState().status, "error");
+});
+
+test("Restart re-downloads and installs when the staged file vanished and the network is up", async () => {
+  let onDisk = true;
+  let downloads = 0;
+  let quitCalls = 0;
+  const h = harness({
+    hasDownloadedFile: (file) => !file || onDisk,
+    quitForInstall: () => { quitCalls += 1; },
+  });
+  h.updater.checkForUpdates = () => Promise.resolve({ isUpdateAvailable: true, updateInfo: { version: "2.0.0" } });
+  h.updater.downloadUpdate = () => {
+    downloads += 1;
+    onDisk = true;
+    const file = "C:\\fake\\Wink-2.0.0-setup.exe";
+    h.updater.emit("update-downloaded", { version: "2.0.0", downloadedFile: file });
+    return Promise.resolve([file]);
+  };
+
+  await h.coordinator.download();
+  assert.equal(h.getState().status, "downloaded");
+  assert.equal(downloads, 1);
+
+  onDisk = false;
+  await h.coordinator.install();
+  assert.equal(downloads, 2);
+  assert.equal(quitCalls, 1);
+  assert.equal(h.getState().status, "installing");
+});
+
+test("install quits within 3 s when the feed hangs silently and ignores its late error", async (t) => {
+  t.after(() => mock.timers.reset());
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let quitCalls = 0;
+  const { updater, coordinator, getState, states } = harness({
+    quitForInstall: () => {
+      quitCalls += 1;
+    },
+  });
+  releaseFeed(updater, "1.0.94");
+  await coordinator.download();
+
+  const hung = deferred();
+  t.after(() => hung.resolve(null));
+  updater.checkForUpdates = () => hung.promise;
+  let settled = false;
+  const pending = coordinator.install().then(() => { settled = true; });
+  await flush();
+  assert.equal(quitCalls, 0);
+  assert.equal(settled, false);
+
+  mock.timers.tick(3_000);
+  await flush();
+  assert.equal(settled, true);
+  await pending;
+  assert.equal(quitCalls, 1);
+  assert.equal(getState().status, "installing");
+
+  const lateError = new Error("ETIMEDOUT");
+  updater.emit("error", lateError);
+  hung.reject(lateError);
+  await flush();
+  assert.equal(errorStates(states).length, 0);
+  assert.equal(getState().status, "installing");
+});
+
+test("an installer error while the feed hangs silently ends Restarting", async (t) => {
+  t.after(() => mock.timers.reset());
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const { updater, coordinator, getState, states } = harness({ quitForInstall: () => {} });
+  releaseFeed(updater, "1.0.94");
+  await coordinator.download();
+  const hung = deferred();
+  t.after(() => hung.resolve(null));
+  updater.checkForUpdates = () => hung.promise;
+  const pending = coordinator.install();
+  await flush();
+  updater.emit("error", new Error("feed hiccup"));
+  await flush();
+  assert.equal(getState().status, "installing");
+  mock.timers.tick(3_000);
+  await pending;
+
+  updater.emit("error", new Error("spawn EACCES"));
+  await flush();
+  assert.equal(getState().status, "error");
+  assert.equal(getState().message, "spawn EACCES");
+  assert.equal(errorStates(states).length, 1);
+});
+
+test("an error says whether the download or the install failed, and a later check does not", async () => {
+  const { updater, coordinator, getState } = harness({ background: true });
+  updater.checkForUpdates = () => Promise.resolve({ isUpdateAvailable: true, updateInfo: { version: "2.0.0" } });
+  updater.downloadUpdate = () => Promise.reject(new Error("sha512 mismatch"));
+  await coordinator.download();
+  assert.equal(getState().status, "error");
+  assert.equal(getState().failed, "download");
+
+  updater.checkForUpdates = () => Promise.reject(new Error("bad feed"));
+  await coordinator.check(true);
+  assert.equal(getState().message, "bad feed");
+  assert.equal(getState().failed, undefined);
+
+  updater.quitAndInstall = () => { throw new Error("install threw"); };
+  await coordinator.install();
+  assert.equal(getState().message, "install threw");
+  assert.equal(getState().failed, "install");
+});
+
+test("install quits right away with the already-downloaded release instead of downloading a newer one in front of the user", async () => {
+  let quitCalls = 0;
+  const { updater, coordinator, getState } = harness({
+    quitForInstall: () => {
+      quitCalls += 1;
+    },
+  });
+  const feed = releaseFeed(updater, "1.0.93");
+  await coordinator.download();
+  assert.equal(getState().version, "1.0.93");
+
+  feed.live = "1.0.94";
+  await coordinator.install();
+
+  assert.equal(feed.downloads, 1);
+  assert.equal(quitCalls, 1);
+  assert.equal(getState().status, "installing");
+  assert.equal(getState().version, "1.0.93");
+});
+
+const settle = async () => {
+  for (let i = 0; i < 20; i += 1) await flush();
+};
+
+test("background: a version whose file keeps vanishing right after fetch is fetched at most twice, then offered with Download", async () => {
+  let live = "9.9.9";
+  const downloads = [];
+  const h = harness({ background: true, hasDownloadedFile: () => false });
+  h.updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: live } });
+  h.updater.downloadUpdate = async () => {
+    downloads.push(live);
+    h.updater.emit("update-downloaded", { version: live, downloadedFile: "C:/taken.exe" });
+    return ["C:/taken.exe"];
+  };
+
+  for (let i = 0; i < 5; i += 1) {
+    await h.coordinator.check();
+    await settle();
+  }
+  assert.equal(downloads.length, 2);
+  assert.equal(h.states.some((entry) => entry.status === "downloaded"), false);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "9.9.9");
+  assert.equal(h.getState().background, false);
+
+  await h.coordinator.download();
+  assert.equal(downloads.length, 3);
+  assert.equal(h.getState().status, "error");
+  assert.equal(h.getState().message, "The downloaded update is missing from disk. Try again.");
+  assert.equal(h.getState().failed, "download");
+
+  await h.coordinator.check();
+  await settle();
+  assert.equal(downloads.length, 3);
+
+  live = "9.9.10";
+  for (let i = 0; i < 5; i += 1) {
+    await h.coordinator.check();
+    await settle();
+  }
+  assert.deepEqual(downloads.filter((v) => v === "9.9.10"), ["9.9.10", "9.9.10"]);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "9.9.10");
+  assert.equal(h.getState().background, false);
+});
+
+test("background: a version whose file is taken minutes later is fetched at most twice, then offered with Download", async () => {
+  let live = "9.9.9";
+  let onDisk = false;
+  let keepAfterDownload = true;
+  const downloads = [];
+  const h = harness({ background: true, hasDownloadedFile: (file) => !file || onDisk });
+  h.updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: live } });
+  h.updater.downloadUpdate = async () => {
+    downloads.push(live);
+    onDisk = keepAfterDownload;
+    h.updater.emit("update-downloaded", { version: live, downloadedFile: "C:/taken.exe" });
+    return ["C:/taken.exe"];
+  };
+
+  for (let i = 0; i < 5; i += 1) {
+    await h.coordinator.check();
+    await settle();
+    if (h.getState().status === "downloaded") onDisk = false;
+  }
+  assert.equal(downloads.length, 2);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "9.9.9");
+  assert.equal(h.getState().background, false);
+
+  h.coordinator.verify();
+  await settle();
+  assert.equal(downloads.length, 2);
+
+  keepAfterDownload = false;
+  await h.coordinator.download();
+  assert.equal(downloads.length, 3);
+  assert.equal(h.getState().status, "error");
+  assert.equal(h.getState().message, "The downloaded update is missing from disk. Try again.");
+
+  live = "9.9.10";
+  keepAfterDownload = true;
+  for (let i = 0; i < 5; i += 1) {
+    await h.coordinator.check();
+    await settle();
+    if (h.getState().status === "downloaded") onDisk = false;
+  }
+  assert.deepEqual(downloads.filter((v) => v === "9.9.10"), ["9.9.10", "9.9.10"]);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "9.9.10");
+  assert.equal(h.getState().background, false);
+});
+
+test("background: immediate loss and later loss count together toward the two-fetch limit", async () => {
+  let onDisk = false;
+  let downloads = 0;
+  const h = harness({ background: true, hasDownloadedFile: (file) => !file || onDisk });
+  h.updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: "9.9.9" } });
+  h.updater.downloadUpdate = async () => {
+    downloads += 1;
+    h.updater.emit("update-downloaded", { version: "9.9.9", downloadedFile: "C:/taken.exe" });
+    return ["C:/taken.exe"];
+  };
+
+  // Loss 1 right after fetch.
+  await h.coordinator.check();
+  await settle();
+  assert.equal(downloads, 1);
+
+  // Second fetch lands on disk.
+  onDisk = true;
+  await h.coordinator.check();
+  await settle();
+  assert.equal(downloads, 2);
+  assert.equal(h.getState().status, "downloaded");
+
+  // Loss 2 minutes later via verify -> stops auto-fetching and offers Download.
+  onDisk = false;
+  h.coordinator.verify();
+  await settle();
+  assert.equal(downloads, 2);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "9.9.9");
+  assert.equal(h.getState().background, false);
 });

@@ -89,7 +89,7 @@ type BotChatRouteDeps = {
   persistTaskPacket: (packet: TaskResumePacket) => TaskResumePacket | null;
   paneNoteTurnThreads: Set<string>;
   /** A send during one of these turns waits for its own: this one only reads. */
-  reportTurnThreads?: ReadonlySet<string>;
+  limitedStarts?: ReadonlySet<string>;
   bumpTurnEpoch: (botId: string) => number;
   dispatchedAt: (threadId: string) => number | undefined;
   onSendNow?: (botId: string, threadId: string, sendId: string) => void;
@@ -445,7 +445,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     const sendNow = !!queueId && !!sendId && !after && (interruptOnSend || !switched) && bot.busy && (bot.activeThreadId ?? bot.threadId) === threadId;
     // Codex acknowledges turn/steer before it reads the line. Keep a promoted
     // send in the durable queue as the sole input for the replacement turn.
-    if (!switched && !(sendNow && adapter?.provider === "codex") && (!deps.reportTurnThreads?.has(threadId) || answering(threadId, text)) && steersSend(adapter, bot.busy, after)) {
+    if (!switched && !(sendNow && adapter?.provider === "codex") && !deps.limitedStarts?.has(threadId) && steersSend(adapter, bot.busy, after)) {
       const userName = cfg.profile?.name?.trim() || "User";
       const turnOpts = {
         ownTools: adapter.capabilities.ownToolsOnly,
@@ -475,9 +475,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // a step can have told a mark while this waited
       turnOpts.delivered = store.taskByThread(bot.id, threadId)?.reactionsDelivered;
       const quoting = (line: string) => consumable ? composeUserTurnPrompt(line, turnOpts) : promptWithReply(line, replyTo, turnOpts.userName);
+      const beside = turnRegistry.steerNotes(threadId, text, human);
       const prompt = [
         ...notes,
-        ...turnRegistry.steerNotes(threadId, text, human),
+        ...beside.notes,
         ...(covered ? [ANSWER_NOW] : []),
         ...(pressure ? [pressure.text] : []),
         quoting(input),
@@ -495,16 +496,17 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           throw error;
         }
       }
-      peerInput = beginPeerUserReply(bot.id, threadId, prompt, consumable ? "pending" : "taken");
+      peerInput = beginPeerUserReply(bot.id, threadId, prompt, consumable ? "pending" : "taken", undefined, text);
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
       const arrived = rideAlong(reactions);
-      if (!moved) turnRegistry.joins(threadId, { text, pasted: pasted ?? ask?.pasted }, [...notes, quoting("")]);
+      if (!moved) turnRegistry.joins(threadId, { text, pasted: pasted ?? ask?.pasted }, [...notes, ...beside.notes, quoting("")]);
       steered = !moved && await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken, _afterReply, unproven) => {
           arrived();
           recorded ??= receipt?.saved();
           if (deps.quitting?.() && (!taken || (unproven && adapter.provider === "codex"))) return;
           if (taken && ownsReply()) {
+            beside.accepted?.();
             read = true;
             receipt?.take(store);
           }
@@ -556,6 +558,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       else receipt?.declined();
       // an engine that cannot tell took the note with the line
       if (!steered || !consumable) {
+        if (steered) beside.accepted?.();
         pressure?.settle(steered);
         callLinesTaken(store, threadId, turnOpts, steered);
       }
@@ -927,7 +930,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               return { ok: true as const, queued: true as const, reason: "sync" as const, queueId: held.id, threadId, turnModel: queuedModel, actedAt, sentAfterId };
             }
             const switched = hasQueuedSwitch(currentAtStart, threadId, queuedModel, queueId);
-            const steering = Boolean(currentAtStart.busy && !switched && (!deps.reportTurnThreads?.has(threadId) || answering(threadId, text)) && steersSend(adapter, currentAtStart.busy, after));
+            const steering = Boolean(currentAtStart.busy && !switched && !deps.limitedStarts?.has(threadId) && steersSend(adapter, currentAtStart.busy, after));
             cancelUsageWait?.(bot.id, undefined, steering);
             // a turn that lets other PCs' lines in first may have claimed the bot since this send arrived
             noteTalked(bot.id);
@@ -937,7 +940,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             // sends race the claim and receive a false busy rejection.
             if (currentAtStart.busy || botHasActiveTurn(bot.id, threadId)) {
               // a call order waited for a yes; it goes to the bot, never to Quick answers
-              const gate: QuickGate | undefined = !call?.order && quick && !switched && !answering(threadId) ? {
+              const gate: QuickGate | undefined = !call?.order && quick && !switched && !answering(threadId, text) ? {
                 bot: currentAtStart, threadId, text, instance: instanceForBot(currentAtStart, threadId),
                 // read only once a rule needs it: a claimed turn may still be waiting for Map's load of this chat
                 get messages() { return store.activePath(threadId); },

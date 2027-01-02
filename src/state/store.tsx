@@ -47,6 +47,7 @@ import { createOpenChatFirst } from "./open-chat-first";
 import { idleSnapshotCache, readSnapshotCache, writeSnapshotCache, type CachedSnapshot } from "./snapshot-cache";
 import { questionWaiting, usePendingAlerts } from "./group-question-alerts";
 import { alertWasRead } from "../../shared/alert";
+import { serverTime } from "../../shared/send-clock";
 import { botCopy } from "./bot-copy";
 import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
 import { botFace } from "@/components/Avatar";
@@ -4327,7 +4328,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // only; everything else the frame drives is untouched.
           const stale = () => frame.at === undefined
             ? frame.replayed === true
-            : sendClock() - frame.at > NOTIFY_TOAST_MS;
+            : serverTime() - frame.at > NOTIFY_TOAST_MS;
           // the wrapped dispatch, not rawDispatch: `select` clears the badge
           // in local state either way, but only the wrapper PATCHes
           // unread:false back. Opening a bot from its own notification and
@@ -4341,7 +4342,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               const bot = state.bots.find(b => b.id === botId);
               const chat = notificationGroup(state, frame.notification) ?? bot;
               if (stale() || bot?.notifications === false || (owner && chat?.id !== owner)) return false;
-              if (alertWasRead(chat, threadId, frame.at, replyAt, sendClock)) return false;
+              if (alertWasRead(chat, threadId, frame.at, replyAt, serverTime)) return false;
               return !cardId || questionWaiting(state, threadId, cardId);
             };
             queueAlert(() => {

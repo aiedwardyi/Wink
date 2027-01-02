@@ -393,7 +393,7 @@ it.each([["", "Scout· Design"], ["Launch", "Scout· Design · Launch"]])("names
 });
 
 describe("SearchResults in Korean", () => {
-  async function mountSearch(search: () => Response) {
+  async function mountSearch(search: () => Response | Promise<Response>) {
     applyLocale("ko");
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (path: string) => {
@@ -411,6 +411,21 @@ describe("SearchResults in Korean", () => {
     }));
     return { host, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
   }
+
+  it("says that it is searching until the answer comes", async () => {
+    let answer!: (response: Response) => void;
+    const { host, unmount } = await mountSearch(() => new Promise((resolve) => { answer = resolve; }));
+    try {
+      expect(host.textContent).toContain("검색 중…");
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      expect(host.textContent).toContain("검색 중…");
+      await act(async () => answer(Response.json({ hits: [] })));
+      await vi.waitFor(() => expect(host.textContent).toContain("needle"));
+      expect(host.textContent).not.toContain("검색 중…");
+    } finally {
+      await unmount();
+    }
+  });
 
   it("prefixes a search failure in Korean", async () => {
     const { host, unmount } = await mountSearch(() => new Response(JSON.stringify({ error: "boom" }), { status: 500 }));

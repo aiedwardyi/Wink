@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NoteGenerator } from "./memory-pass.ts";
 import { lineMark, toldMark } from "./note-rest.ts";
 import type { RestItem } from "./note-rest-plan.ts";
-import { itemKey } from "./note-use.ts";
+import { dayOf, itemKey } from "./note-use.ts";
 import { applyPicks, currentPicks } from "./picks.ts";
 import { backPrompt, chatLines, createRestBack, parseBack, REST_HEADER, type RestBackDeps } from "./rest-back.ts";
 import type { Message } from "./store.ts";
@@ -18,6 +18,8 @@ const TIMELINE = NOTES.reduce((timeline, text, index) => {
   const [key, picked] = text.split(": ");
   return applyPicks(timeline, [{ kind: "pick", key: key!, picked: picked!, said: picked!, at: AT + index * 60_000 }])!.text;
 }, "");
+const DAY = dayOf(AT);
+const LATER = dayOf(AT + 86_400_000);
 const ITEMS: RestItem[] = NOTES.map((text) => ({ kind: "pick", id: currentPicks(TIMELINE).find(({ key }) => key === text.split(": ")[0])!.id, text, why: "small-unused" }));
 const line = (id: string, role: Message["role"], text: string): Message => ({ id, role, kind: "text", text, at: AT });
 
@@ -66,9 +68,22 @@ describe.each([
     const back = createRestBack(deps);
     await asks(back, typed);
     expect(prompts[0]).toContain(`\nU: ${typed}\n</message>`);
-    expect(back.waiting("b", "t")?.text).toBe(needed ? `${REST_HEADER}\n- ${NOTES[needed - 1]}` : undefined);
+    expect(back.waiting("b", "t")?.text).toBe(needed ? `${REST_HEADER}\n- ${DAY}: ${NOTES[needed - 1]}` : undefined);
     expect(resting).toEqual(ITEMS.filter((_, at) => at !== needed - 1));
   });
+});
+
+it("looks only at choices from older nights, even on a mixed list", async () => {
+  const recent = { ...ITEMS[0]!, about: "sidebar" };
+  resting = [recent];
+  const back = createRestBack(deps);
+  await asks(back, "what width?");
+  expect(prompts).toEqual([]);
+  resting.push(ITEMS[1]!);
+  await asks(back, "what font?");
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).not.toContain(recent.text);
+  expect(prompts[0]).toContain(ITEMS[1]!.text);
 });
 
 it("keeps a match for the next turn of its own room until the thread is deleted", async () => {
@@ -115,7 +130,7 @@ it("tells a running session what came back once, in each wording, and again when
   resting = ITEMS.filter((_, at) => at !== 0 && at !== 3);
   const back = createRestBack(deps);
   const session = (told: string[] = []) => ({ system: "You are Pixel.", told });
-  const both = [REST_HEADER, "- Sidebar width: 240 px", "- Greenhouse sensor: reads two degrees too high"].join("\n");
+  const both = [REST_HEADER, `- ${DAY}: Greenhouse sensor: reads two degrees too high`, `- ${DAY}: Sidebar width: 240 px`].join("\n");
   expect(back.opens("b", "t")).toBeUndefined();
   back.opens("b", "t", session())!.given();
   expect(back.settled("b", "t", false)).toEqual([]);
@@ -127,7 +142,7 @@ it("tells a running session what came back once, in each wording, and again when
   expect(createRestBack(deps).opens("b", "t", session(told))).toBeUndefined();
   expect(createRestBack(deps).opens("b", "t", session())!.text).toBe(both);
   timeline = applyPicks(timeline, [{ kind: "tweak", key: "Sidebar width", said: "narrower on phones", at: AT + 86_400_000 }])!.text;
-  expect(back.opens("b", "t", session(told))!.text).toBe(`${REST_HEADER}\n- Sidebar width: 240 px + narrower on phones`);
+  expect(back.opens("b", "t", session(told))!.text).toBe(`${REST_HEADER}\n- ${LATER}: Sidebar width: 240 px + narrower on phones`);
 });
 
 it("lets the message go while a notes file is held, and what waits comes after", async () => {
@@ -150,7 +165,7 @@ it("lets the message go while a notes file is held, and what waits comes after",
   deps = readable;
   back.onSettled("b");
   expect(resting).toHaveLength(ITEMS.length - 2);
-  expect(back.opens("b", "t", session)!.text).toMatch(/240 px[^]*two degrees too high/);
+  expect(back.opens("b", "t", session)!.text).toMatch(/two degrees too high[^]*240 px/);
 });
 
 it("puts a note two looks found back once, and never says a line that was changed since", async () => {
@@ -201,7 +216,7 @@ describe("a choice the search told at the start of the turn", () => {
 
   it("is not told again in that turn or after it, and still leaves the list", async () => {
     const back = await looks([sidebar, backup], says([1], [3, 4]));
-    expect(back.waiting("b", "t")!.text).toBe(`${REST_HEADER}\n- Greenhouse sensor: reads two degrees too high`);
+    expect(back.waiting("b", "t")!.text).toBe(`${REST_HEADER}\n- ${DAY}: Greenhouse sensor: reads two degrees too high`);
     expect(resting).toEqual(ITEMS.slice(1));
     const told = back.settled("b", "t", true);
     expect(told).toEqual([sidebar, backup]);
@@ -214,7 +229,7 @@ describe("a choice the search told at the start of the turn", () => {
     const back = await looks([sidebar], says([1]));
     expect(back.waiting("b", "t")).toBeUndefined();
     timeline = widened();
-    const changed = `${REST_HEADER}\n- Sidebar width: 240 px + narrower on phones`;
+    const changed = `${REST_HEADER}\n- ${LATER}: Sidebar width: 240 px + narrower on phones`;
     expect(back.waiting("b", "t")!.text).toBe(changed);
     expect(back.opens("b", "t", session(back.settled("b", "t", true)))!.text).toBe(changed);
   });

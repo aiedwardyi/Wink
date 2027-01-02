@@ -369,8 +369,12 @@ describe("phone Google sign-in through the relay", () => {
     const { res } = await googleSignIn(w);
     const cookie = res.headers["set-cookie"]![0]!.split(";")[0]!;
     const again = await viaRelay(w.r, path, { headers: { cookie } });
-    expect(again.status).toBe(302);
-    expect(again.headers.location).toBe("/");
+    if (path === "/pair") {
+      expect(again.status).toBe(200);
+    } else {
+      expect(again.status).toBe(302);
+      expect(again.headers.location).toBe("/");
+    }
     expect(again.headers["set-cookie"]).toBeUndefined();
     expect(again.headers["cache-control"]).toBe("no-store");
     expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toHaveLength(1);
@@ -859,7 +863,7 @@ describe("phone pairing through the relay", () => {
     const cookie = await pairPhone(w);
     const page = () => viaRelay(w.r, "/pair", { headers: { cookie } });
     await mint(w);
-    expect(await page()).toMatchObject({ status: 302, headers: { location: "/" } });
+    expect(await page()).toMatchObject({ status: 200, body: "PAIR PAGE" });
     const { id, code } = await mint(w, "nova");
     expect(await page()).toMatchObject({ status: 200, body: "PAIR PAGE" });
     expect((await viaRelay(w.r, "/pair?g=1", { headers: { cookie } })).status).toBe(302);
@@ -869,10 +873,10 @@ describe("phone pairing through the relay", () => {
     const { phones, paired } = JSON.parse((await w.local("/api/phone/devices")).body);
     expect(phones).toHaveLength(1);
     expect(paired).toMatchObject({ id, phone: { id: phones[0].id } });
-    expect((await page()).status).toBe(302);
+    expect((await page()).status).toBe(200);
     await mint(w, "nova");
     w.clock.advance(PAIRING_TTL_MS);
-    expect((await page()).status).toBe(302);
+    expect((await page()).status).toBe(200);
   });
 
   it("limits pairing by the relay's peer address, never by forwarded headers", async () => {

@@ -13,12 +13,13 @@ import { KEEP_GOING_INTERVAL_MS } from "./keep-going.ts";
 import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
 import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { startSmallRoom, type RoomAsk } from "./testing/small-room.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 import { winkToolsIn } from "./testing/wink-tools.ts";
 
 const CLI = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
-const BASE = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
+const BASE = `http://127.0.0.1:${await freePort()}`;
 const ROOM = 16_384;
 const NOTE = "DONE: the tide table is checked, the blue boat can leave at six.";
 const ALARM = "Look at the tide table and say when the boats leave.";

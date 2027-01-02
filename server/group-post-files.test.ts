@@ -14,7 +14,6 @@ import { CommsCallers } from "./comms-caller.ts";
 import { backupSettings, DATA_DIR } from "./config.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
-import { isOwedReply } from "./owed-reply.ts";
 import { createPaneOwners, paneAsk, paneOrigin } from "./pane-owners.ts";
 import { isWakeNote } from "./pane-wake.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
@@ -97,9 +96,9 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
     section("const typed = hop === 0", "if (typed) paneWake"),
     section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
     section("const riders = authority ? askRiders(", "const askedLines = authority ?"),
-    section("const replyOnly = cardContinuation && isOwedReply(", "if ((!works || guestReadOnly)"),
+    section("const works = !requestId", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
-  ].join("\n"), { authority, chainAsk, guest, workers, isOwedReply, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopStarts, hopWorks, group: {}, audienceNow: () => ({ scope: {} }) });
+  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopStarts, hopWorks, group: {}, audienceNow: () => ({ scope: {} }) });
   const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "\n") + section("\n  if (turnStartedByUser(opts) && !webhook)", "if (!lane && !webhook) {"),
     { opts, botId: bot.id, threadId: thread, wokenTurns, turnStartedByUser });
   const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (_botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {

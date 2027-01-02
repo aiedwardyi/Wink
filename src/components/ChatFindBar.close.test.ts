@@ -65,6 +65,25 @@ async function mount(threadId: string) {
   return show;
 }
 
+it("is what the phone's Back closes first", async () => {
+  const layers: { key: string; close?: () => void }[] = [];
+  const record = (event: WindowEventMap["orbit:back-layer"]) => layers.push(event.detail);
+  window.addEventListener("orbit:back-layer", record);
+  const onClose = vi.fn();
+  root = createRoot(document.body.appendChild(document.createElement("main")));
+  try {
+    await act(async () => root!.render(createElement(ChatFindBar, { threadId: "t", onClose })));
+    expect(layers).toHaveLength(1);
+    layers[0]!.close!();
+    expect(onClose).toHaveBeenCalledOnce();
+    await act(async () => root!.unmount());
+    root = null;
+    expect(layers.slice(1)).toEqual([{ key: layers[0]!.key }]);
+  } finally {
+    window.removeEventListener("orbit:back-layer", record);
+  }
+});
+
 describe("ChatFindBar late older page", () => {
   const step = (way: "newer" | "older") => act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="find.${way}"]`)!.click());
 

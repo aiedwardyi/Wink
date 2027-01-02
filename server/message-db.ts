@@ -1502,8 +1502,8 @@ export function stepsPendingOn(handle: DatabaseSync, threadId: string): boolean 
   return !!handle.prepare("SELECT 1 FROM jumps_unread WHERE thread_id = ?1 UNION ALL SELECT 1 FROM worker_steps_unfilled WHERE thread_id = ?1").get(threadId);
 }
 
-function pathStretches(threadId: string, leaf: string) {
-  return stretchesUp(threadId, leaf, 0, stepsPendingOn(db(), threadId));
+function pathStretches(threadId: string, leaf: string, database: DatabaseSync = db()) {
+  return stretchesUp(threadId, leaf, 0, stepsPendingOn(database, threadId), database);
 }
 
 /** A delivery or skip marker can be any row, even a step that could never wake the bot. */
@@ -1653,10 +1653,10 @@ export function linesUpOn(handle: DatabaseSync, threadId: string, from: string |
 }
 
 /** Which of `rows` the path up from `leaf` holds, newest first. The walk ends with the last one it finds. */
-function* idsUp(threadId: string, leaf: string, rows: ReadonlyArray<Record<string, unknown>>): Generator<string> {
+function* idsUp(threadId: string, leaf: string, rows: ReadonlyArray<Record<string, unknown>>, database?: DatabaseSync): Generator<string> {
   const places = rows.map((row) => ({ at: Number(row.position), id: String(row.id) })).sort((a, b) => a.at - b.at);
   const found = new Set<number>();
-  for (const { top, bottom } of pathStretches(threadId, leaf)) {
+  for (const { top, bottom } of pathStretches(threadId, leaf, database)) {
     let i = 0;
     for (let end = places.length; i < end;) {
       const middle = (i + end) >> 1;
@@ -1674,10 +1674,15 @@ function* idsUp(threadId: string, leaf: string, rows: ReadonlyArray<Record<strin
 /** A synced branch can double back in stored order, so the ids come back in the order asked. */
 export function onStoredPath(threadId: string, ids: readonly string[], kept?: string | null): Set<string> {
   const head = storedHead(threadId, kept);
-  if (!head || !ids.length) return new Set();
-  const rows = db().prepare("SELECT m.id, m.rowid AS position FROM json_each(?) k CROSS JOIN messages m ON m.thread_id = ? AND m.id = k.value").all(JSON.stringify(ids), threadId);
+  return head ? idsOnPathOn(db(), threadId, head, ids) : new Set();
+}
+
+/** onStoredPath from a known `head`; cold-thread-worker.ts runs it on its own handle. */
+export function idsOnPathOn(handle: DatabaseSync, threadId: string, head: string, ids: readonly string[]): Set<string> {
+  if (!ids.length) return new Set();
+  const rows = handle.prepare("SELECT m.id, m.rowid AS position FROM json_each(?) k CROSS JOIN messages m ON m.thread_id = ? AND m.id = k.value").all(JSON.stringify(ids), threadId);
   if (rows.every((row) => row.id === head)) return new Set(rows.length ? [head] : []);
-  const found = new Set(idsUp(threadId, head, rows));
+  const found = new Set(idsUp(threadId, head, rows, handle));
   return new Set(ids.filter((id) => found.has(id)));
 }
 

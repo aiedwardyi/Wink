@@ -5,6 +5,15 @@
 // whatever the server does when it cannot listen, which is rarely "port
 // taken". Probing first turns that into a port nobody else holds.
 import { createServer } from "node:http";
+import { z } from "zod";
+
+export async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve, reject) => probe.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const { port } = z.object({ port: z.number() }).parse(probe.address());
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
 
 /** Bind a port, then let it go. False when something already has it. */
 const isFree = (port: number): Promise<boolean> =>

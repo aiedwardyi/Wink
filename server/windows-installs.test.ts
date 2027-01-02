@@ -405,19 +405,19 @@ describe.runIf(process.platform === "win32")("installs on Windows without a scri
 });
 
 it("reads the PATH from what Windows exports, every letter of it", () => {
-  const hex = Buffer.from("%USERPROFILE%\\bin;C:\\홍 길동\0", "utf16le").toString("hex").match(/../g)!.join(",");
+  const hex = Buffer.from("%USERPROFILE%\\bin;C:\\홍 길동's\\bin\0", "utf16le").toString("hex").match(/../g)!.join(",");
   const lines = hex.slice(0, 60) + "\\\r\n  " + hex.slice(60);
-  expect(exportedPath('[HKEY_CURRENT_USER\\Environment]\r\n"Path"=hex(2):' + lines + '\r\n"TEMP"=hex(2):00,00\r\n')).toEqual({ type: "REG_EXPAND_SZ", value: "%USERPROFILE%\\bin;C:\\홍 길동" });
-  expect(exportedPath('"Path"="C:\\\\a;C:\\\\b"\r\n')).toEqual({ type: "REG_SZ", value: "C:\\a;C:\\b" });
+  expect(exportedPath('[HKEY_CURRENT_USER\\Environment]\r\n"Path"=hex(2):' + lines + '\r\n"TEMP"=hex(2):00,00\r\n')).toEqual({ type: "REG_EXPAND_SZ", value: "%USERPROFILE%\\bin;C:\\홍 길동's\\bin" });
+  expect(exportedPath('"Path"="C:\\\\홍 길동\'s\\\\a;C:\\\\b"\r\n')).toEqual({ type: "REG_SZ", value: "C:\\홍 길동's\\a;C:\\b" });
   expect(exportedPath('"TEMP"="C:\\\\t"\r\n')).toBeNull();
   expect(() => exportedPath('"Path"=dword:00000001\r\n')).toThrow();
 });
 
 it("adds a folder to the PATH once and keeps the rest as it stands", () => {
-  const env = { USERPROFILE: "C:\\홍 길동" };
+  const env = { USERPROFILE: "C:\\홍 길동's" };
   expect(pathWith("C:\\new", "%A%;C:\\a", "", env, false)).toBe("%A%;C:\\a;C:\\new");
   expect(pathWith("C:\\new", "C:\\a", "", env, "new")).toBe("C:\\new;C:\\a");
-  expect(pathWith("C:\\홍 길동\\bin", "C:\\a;%USERPROFILE%\\BIN\\", "", env, "new")).toBeNull();
+  expect(pathWith("C:\\홍 길동's\\bin", "C:\\a;%USERPROFILE%\\BIN\\", "", env, "new")).toBeNull();
   expect(pathWith("C:\\new", "C:\\a", "C:\\New", env, false)).toBeNull();
   expect(pathWith("C:\\new", "C:\\npm;C:\\new", "", env, "always")).toBe("C:\\new;C:\\npm");
   expect(pathWith("C:\\new", "", "", env, false)).toBe("C:\\new");

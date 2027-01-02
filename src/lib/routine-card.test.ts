@@ -127,7 +127,7 @@ describe("an alarm card that waits", () => {
   it.each(ACTIONS)("still asks to %s, in the words it had", async (action) => {
     const card = { ...await settled(action, "refused"), answered: undefined };
     const said = read(card, "en");
-    expect(said.header).toMatch(/^Atlas wants to (?:schedule|change) an alarm(?:schedule|manage)_routine$/);
+    expect(said.header).toMatch(/^Atlas wants to (?:schedule|change) an alarm$/);
     expect(said.list).toBe(card.title);
     expect(said.detail).toBe(card.subtitle.replace("routine", "alarm"));
   });

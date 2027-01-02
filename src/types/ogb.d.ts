@@ -322,6 +322,8 @@ export interface UpdaterState {
   version?: string;
   percent?: number;
   message?: string;
+  /** What ended in the error, when it was not the check. */
+  failed?: "download" | "install";
   /** A check finished with nothing to install. */
   checked?: boolean;
   /** Wink found and downloads this release by itself; only the ready release is shown. */

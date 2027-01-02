@@ -8,7 +8,9 @@ import { signsInElsewhere } from "@/lib/devices-setup";
 import { keepNoAiYet } from "@/lib/no-ai-yet";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
+import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { engineReady } from "./EngineSetup";
+import { isPhone } from "@/lib/phone-swipe";
 import { useClaudeInstall } from "@/lib/use-claude-install";
 import { OnboardingFinish } from "./OnboardingFinish";
 import { PcLinkSignIn } from "./PcLinkSignIn";
@@ -42,11 +44,13 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   const [checks, setChecks] = useState(0);
   // The app's own rows, shown once setup's first check has answered.
   const instances = checks ? state.instances : null;
-  const [instancesError, setInstancesError] = useState(false);
+  const [failures, setFailures] = useState(0);
+  const instancesError = failures > 0;
   const [unknown, setUnknown] = useState(false);
   const signedOut = refused || unknown;
   const browser = !window.ogb;
-  const checkRef = useRef<(mode: false | "passive") => Promise<void>>(async () => {});
+  const phone = browser && isPhone();
+  const checkRef = useRef<(mode: false | "passive", again?: boolean) => Promise<void>>(async () => {});
   const dialogRef = useRef<HTMLDivElement>(null);
   const focusedStep = useRef<number | "welcome" | undefined>(undefined);
   const verifiedVersion = useRef(0);
@@ -59,9 +63,9 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   useEffect(() => {
     let active = true;
     let pending: Promise<void> | undefined;
-    const check = (mode: false | "passive") => {
+    const check = (mode: false | "passive", again = false) => {
       const version = verifiedVersion.current;
-      setInstancesError(false);
+      if (!again) setFailures(0);
       const asked: Promise<void> = refreshInstances(mode)
         .then(async (answer) => {
           if (!active) return;
@@ -79,13 +83,14 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
             }
           }
           if (!active) return;
+          setFailures(0);
           setUnknown(unpaired);
           if (!unpaired) setChecks((count) => count + 1);
         })
         .catch(() => {
           if (!active) return;
           setUnknown(false);
-          if (pending === asked && version === verifiedVersion.current) setInstancesError(true);
+          if (pending === asked && version === verifiedVersion.current) setFailures((count) => count + 1);
         }).finally(() => { if (pending === asked) pending = undefined; });
       return pending = asked;
     };
@@ -105,6 +110,18 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
     const recheck = setTimeout(() => void checkRef.current(false), 500);
     return () => clearTimeout(recheck);
   }, [instances, checks]);
+
+  // Phone setup cannot install an AI on the PC; check passively and move on once the PC connects one.
+  // The first page asks again after a failed check, and its line stays until an answer comes.
+  useEffect(() => {
+    if (signedOut || (step === 0 ? !failures : !phone || step !== 1 || !instances || hasReadyEngine)) return;
+    const recheck = setTimeout(() => void checkRef.current(step === 0 ? false : "passive", failures > 0), 3000);
+    return () => clearTimeout(recheck);
+  }, [phone, step, signedOut, instances, checks, hasReadyEngine, failures]);
+
+  useEffect(() => {
+    if (phone && step === 1 && hasReadyEngine) finish();
+  }, [phone, step, hasReadyEngine]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -149,6 +166,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   if (hidden) return null;
 
   const emptyConnect = connectSession || instances !== null && isEmptyEngineLaunch(instances);
+  const phoneNoAi = phone && emptyConnect && !hasReadyEngine;
   const scanLink = signedOut && (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
     window.matchMedia?.("(pointer: coarse)").matches);
 
@@ -160,7 +178,7 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
   const updateVerified = () => {
     verifiedVersion.current += 1;
     instancesVersion.current += 1;
-    setInstancesError(false);
+    setFailures(0);
   };
 
   const back = () => {
@@ -250,12 +268,20 @@ export function Onboarding({ onDone, refused = false }: { onDone: () => void; re
               <span className="mb-4 flex short:hidden"><OrbitMark size={48} shadow="tight" /></span>
               <h1 id="onboarding-title" className="text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">
-                {!emptyConnect ? t("onboarding.enginesFound") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
+                {phoneNoAi ? t("noEngines.phoneBody") : !emptyConnect ? t("onboarding.enginesFound") : claudeNeedsNewerMac() ? t("noEngines.account") : t("noEngines.body")}
               </p>
             </div>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 short:mt-3 [scrollbar-width:thin]">
               {checkError}
-              {instances ? (
+              {instances && phoneNoAi ? (
+                <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-1">
+                  <button type="button" onClick={back} className="rounded-lg px-3 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={skip} className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("onboarding.skipForNow")}</button>
+                    <button type="button" data-engine-connect-primary disabled className={`rounded-lg px-4 py-2.5 text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${PRIMARY_BUTTON}`}>{t("onboarding.continue")}</button>
+                  </div>
+                </div>
+              ) : instances ? (
                 <>
                   <EngineConnect instances={instances} claudeInstall={claudeInstall} onRefresh={(mode) => checkRef.current(mode ?? "passive")} onVerified={updateVerified} recheckOnFocus={false} tiles
                     footer={{ back, open: () => { trackButton("setup-continue", "engine", "ok"); finish(); }, label: "onboarding.continue", skip: hasReadyEngine ? undefined : skip }} />

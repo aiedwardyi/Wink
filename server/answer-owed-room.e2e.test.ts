@@ -29,5 +29,5 @@ it("answers a line a group member took in a turn another bot started", async () 
   const chat = await rows();
   expect(chat.filter(row => row.text === question)).toHaveLength(1);
   expect(chat.filter(row => row.text === "The left take." && row.from?.botId === lead.id)).toHaveLength(1);
-  expect(prompts().filter(text => text.includes("Reply only."))).toHaveLength(1);
+  expect(prompts().filter(text => text.includes("got no visible answer."))).toHaveLength(1);
 });

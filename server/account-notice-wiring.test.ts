@@ -61,7 +61,7 @@ function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, disp
     routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, transcript: [], recycleDeferred: false, seed: {}, systemSeed: null,
     markMailRead: vi.fn(), markPaneMailRead: vi.fn(), askNotes: [], closes: { notes: () => [] },
     ownChat: true, commsDepth: 0, userMessage: {}, memoryPass: { mainOrder: () => "" }, orderPrompt,
-    memoryNotes: [], forumNotes: [], ownWords: false, restNote: undefined, carried: [], memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
+    recall: { delivered: [] }, memoryNotes: [], forumNotes: [], ownWords: false, restNote: undefined, carried: [], memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
   };
 }
 
@@ -97,10 +97,10 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
     group: {}, groupLines: { sharing: () => [], hears: () => "" }, ownTurn: {}, post: attended === undefined ? undefined : { attended }, spoken: new Set(), asked: undefined,
     webhook: false, unshared: false, session: undefined, accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
     roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, finishedNotice: "", roomPauseNotice: () => "",
-    cardContinuation: undefined, dispatchedInstructionId: "question-1", answering: "question-1", riders: [], roomNotes: [], onlyTyped, unreadLines, history: [],
+    cardContinuation: undefined, dispatchedInstructionId: "question-1", answering: "question-1", riders: [], roomNotes: [], roomRecall: { notes: [] }, onlyTyped, unreadLines, history: [],
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
-    rootForStart, rootId: null, authority: undefined, lane: false, works: false, access: { approval: "ask" }, turnKey: "atlas",
+    limitedStarts: new Set(), rootForStart, rootId: null, authority: undefined, lane: false, works: false, access: { approval: "ask" }, turnKey: "atlas",
     providerReload: { started: () => ({ adapter: { capabilities: {}, sendTurn: async (input: { text: string; attended: boolean }) => { attendance.push(input.attended); sent.push(input.text); return { turnId: "room-turn" }; } } }) },
     dispatchAdapterTurn: (_threadId: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
     armRoomTurn: vi.fn(),

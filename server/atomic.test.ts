@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const renamePlan = vi.hoisted(() => ({ calls: 0, codes: [] as string[], locked: undefined as (() => void) | undefined }));
+const linkPlan = vi.hoisted(() => ({ codes: [] as string[] }));
 
 const links = vi.hoisted(() => new Map<string, string>());
 
@@ -15,6 +16,11 @@ vi.mock("node:fs", async (importOriginal) => {
     lstatSync: (path: string, options: { throwIfNoEntry: false }) =>
       links.has(path) ? { isSymbolicLink: () => true } : actual.lstatSync(path, options),
     realpathSync: (path: string) => links.get(path) ?? actual.realpathSync(path),
+    linkSync: (...args: Parameters<typeof actual.linkSync>) => {
+      const code = linkPlan.codes.shift();
+      if (code) throw Object.assign(new Error(code), { code });
+      return actual.linkSync(...args);
+    },
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       renamePlan.calls += 1;
       const code = renamePlan.codes.shift();
@@ -40,6 +46,7 @@ describe("writeFileAtomic", () => {
     renamePlan.calls = 0;
     renamePlan.codes = [];
     renamePlan.locked = undefined;
+    linkPlan.codes = [];
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
@@ -93,6 +100,19 @@ describe("writeFileAtomic", () => {
     expect(() => writeFileAtomic(file, "import", { exclusive: true })).toThrow(expect.objectContaining({ code: "EEXIST" }));
     expect(readFileSync(file, "utf8")).toBe("personal");
     expect(readdirSync(dir)).toEqual(["CLAUDE.md"]);
+  });
+
+  it("writes exclusive files on exFAT/FAT32 where linkSync throws EISDIR without overwriting existing files", () => {
+    const file = join(dir, "avatar.png");
+    linkPlan.codes = ["EISDIR"];
+    writeFileAtomic(file, "first", { exclusive: true });
+    expect(readFileSync(file, "utf8")).toBe("first");
+    expect(readdirSync(dir)).toEqual(["avatar.png"]);
+
+    linkPlan.codes = ["EISDIR"];
+    expect(() => writeFileAtomic(file, "second", { exclusive: true })).toThrow(expect.objectContaining({ code: "EEXIST" }));
+    expect(readFileSync(file, "utf8")).toBe("first");
+    expect(readdirSync(dir)).toEqual(["avatar.png"]);
   });
 
   it("leaves no temp files behind", () => {

@@ -114,7 +114,7 @@ export function StartSignIn({ bot, words, glass, on, room, focus, tell, onReady,
   const missing = needsCli(row) || installs;
   const first = noAiYet(instances);
   const away = row && signsInElsewhere() && (missing || engineSignInFlow(row.install?.login).computerOnly);
-  const sign = !row || goesOn ? "ai" : away ? "atPc" : waits ? "browser" : missing ? undefined : "allow";
+  const sign = !row ? "ai" : goesOn ? undefined : away ? "atPc" : waits ? "browser" : missing ? undefined : "allow";
   useEffect(() => {
     if (sign) tell(sign);
   }, [sign]);

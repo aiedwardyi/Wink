@@ -59,6 +59,19 @@ export function scrollsAway(event: Event, anchor: Element) {
   return box.bottom <= view.top || box.top >= view.bottom;
 }
 
+/** Escape closes only this: what lies under it leaves a taken key alone. */
+export function ownEscape(close: () => void): () => void {
+  // Taken on the way in, as the side pane listens on the window from before; closed on the way out, after the menu's own keys.
+  const take = (event: KeyboardEvent) => { if (event.key === "Escape") event.preventDefault(); };
+  const onKey = (event: KeyboardEvent) => event.key === "Escape" && close();
+  window.addEventListener("keydown", take, true);
+  window.addEventListener("keydown", onKey);
+  return () => {
+    window.removeEventListener("keydown", take, true);
+    window.removeEventListener("keydown", onKey);
+  };
+}
+
 export function useListMenuDismiss(selector: string, anchor: string, closing: boolean, onClose: () => void) {
   useEffect(() => {
     if (closing) return;
@@ -79,19 +92,18 @@ export function useListMenuDismiss(selector: string, anchor: string, closing: bo
     const onScroll = (event: Event) => {
       if (scrollsAnchor(event, document.querySelector(anchor))) onClose();
     };
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    const freeEscape = ownEscape(onClose);
     document.addEventListener("pointerdown", onPointer, true);
     document.addEventListener("touchstart", onTouch, { capture: true, passive: false });
     window.addEventListener("mousedown", onDown);
     window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onClose);
     return () => {
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("touchstart", onTouch, true);
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("keydown", onKey);
+      freeEscape();
       window.removeEventListener("blur", onClose);
     };
   }, [selector, anchor, closing, onClose]);

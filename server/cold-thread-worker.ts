@@ -8,7 +8,7 @@ import { linkOldLines, roomOrder } from "../shared/room-order.ts";
 import { reposIn } from "./ask-prs.ts";
 import type { OffscreenChat, Tail } from "./chat-tail.ts";
 import { groupHitsOn, type GroupRead } from "./group-lines.ts";
-import { activePathIdsOn, emptyMediaOn, keyPlacesOn, linkPositionsOn, listRowsOn, mailboxNoteOn, mayHaveMedia, newestStampOn, notesBackOn, notesSinceOn, oldRoomAsksOn, openCredentialCardsOn, pictureIdsOn, promptRowsOn, quickAsksOn, recallHitsOn, recallPathOn, replyIdOn, roomSlotOn, rowsSinceOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, sentFileIdsOn, stepsPendingOn, threadOverOn, threadRowsOn, writeRowsOn, type FindPlace, type ListRows, type ListStep, type OpenCredentialCard, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type SendIdRows } from "./message-db.ts";
+import { activePathIdsOn, emptyMediaOn, idsOnPathOn, keyPlacesOn, linkPositionsOn, listRowsOn, mailboxNoteOn, mayHaveMedia, newestStampOn, notesBackOn, notesSinceOn, oldRoomAsksOn, openCredentialCardsOn, pictureIdsOn, promptRowsOn, quickAsksOn, recallHitsOn, recallPathOn, replyIdOn, roomSlotOn, rowsSinceOn, rowToMessage, searchBlockRows, searchMessagesOn, sendIdsOn, sentFileIdsOn, stepsPendingOn, threadOverOn, threadRowsOn, writeRowsOn, type FindPlace, type ListRows, type ListStep, type OpenCredentialCard, type PromptRows, type RecallBranch, type RecallHits, type RecallRead, type SearchHit, type SendIdRows } from "./message-db.ts";
 import { replyTurns } from "./pick-sources.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { workerReportTimes } from "./project-notes.ts";
@@ -23,7 +23,7 @@ export type FindRead = { query: string; limit: number; before?: string; place?: 
 /** A search over all chats; its reader sets `stop` once nobody waits for it. */
 export type SearchRead = { query: string; limit: number; chips?: boolean; skip: string[]; stop: Int32Array<SharedArrayBuffer> };
 /** Which of `ids` the path up from `head` holds; `version` is the chat's threadVersion. */
-export type PathRead = { threadId: string; head: string; ids: string[]; version?: string; branch?: RecallBranch };
+export type PathRead = { threadId: string; head: string; ids: string[]; version?: string; branch?: RecallBranch; few?: true };
 /** The lines sent at one of `times` or in the minute that starts there, and what those of `turns` answered. `from` leaves older rows unread, `room` is for a chat in shared/room-order.ts's order. */
 export type PickRead = { times: number[]; turns: number[]; from: number; room: boolean; attachments: string };
 export type MediaPage = { messages: Message[]; cursor: number; parent?: string | null };
@@ -237,7 +237,8 @@ function onPaths(db: DatabaseSync, file: string, paths: PathRead[], stop?: Searc
   )));
 }
 
-function onPath(db: DatabaseSync, { threadId, head, ids, version, branch }: PathRead): string[] {
+function onPath(db: DatabaseSync, { threadId, head, ids, version, branch, few }: PathRead): string[] {
+  if (few) return [...idsOnPathOn(db, threadId, head, ids)];
   if (branch && (branch.roomOrder || branch.roots?.length || !stepsPendingOn(db, threadId))) return ids.filter(recallPathOn(db, threadId, branch).holds);
   const key = JSON.stringify([threadId, head, version]);
   if (!version || walked?.key !== key) walked = { key, ids: activePathIdsOn(db, threadId, head) };

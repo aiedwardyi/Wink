@@ -6,10 +6,11 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import type { Message } from "./store.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const FAKE_CLAUDE = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 let home: string;
 let child: ChildProcess | undefined;
@@ -140,7 +141,7 @@ it("keeps a routine's run waiting while the bot list does not load", async () =>
   await stopHarness(child);
 
   const path = join(home, ".orbit", "bots.json");
-  writeFileSync(path, readFileSync(path, "utf8").slice(0, -20));
+  writeFileSync(path, readFileSync(path, "utf8").slice(0, 20));
   await start();
   expect((await api("POST", `/api/routines/${made.body.routine.id}/run`)).status).toBe(201);
   expect((await api("GET", "/api/routines")).body.runs.map((run) => run.status)).toEqual(["queued"]);

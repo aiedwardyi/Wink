@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetFirstInstalls } from "@/lib/first-install";
-import type { InstanceInfo, useStore } from "@/state/store";
+import type { Bot, InstanceInfo, useStore } from "@/state/store";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null }));
 vi.mock("@/state/store", async (importOriginal) => {
@@ -20,6 +20,8 @@ import "./components/CreateBotSheet";
 import "./components/GroupWizard";
 import "./components/NoEngines";
 import "./components/Onboarding";
+import "./components/SettingsModal";
+import "./components/ShowPane";
 
 const ai = (instanceId: string, driverKind: string, displayName: string): InstanceInfo => ({
   instanceId, driverKind, displayName, snapshot: { state: "unavailable", cliMissing: true }, models: { default: "sonnet", options: [] },
@@ -31,6 +33,7 @@ const group = {
   id: "garden", threadId: "thread-garden", name: "Garden club", memberIds: [], messages: [], defaultResponder: { kind: "everyone" as const }, bulletin: "", unread: false, createdAt: 1,
   hosted: { roomId: "r1" }, room: { name: "Garden club", people: [], joins: [] },
 };
+const bot = { id: "scout", threadId: "thread-scout", name: "Scout", messages: [], modelSelection: { instanceId: "claude", model: "sonnet" } } as unknown as Bot;
 let host: HTMLDivElement;
 let root: Root;
 let instances: InstanceInfo[];
@@ -82,6 +85,13 @@ const shown = (words: string) => vi.waitFor(() => {
 const press = (on: Element, detail = 1) => act(async () => {
   for (const type of ["mousedown", "click"]) on.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }));
 });
+/** A finger that stays down for 60 ms. */
+const tap = async (on: Element, at: number) => {
+  for (const [type, timeStamp] of [["pointerdown", at], ["pointerup", at + 60]] as const) {
+    on.dispatchEvent(Object.defineProperty(new PointerEvent(type, { bubbles: true, pointerType: "touch", clientX: 50, clientY: 50 }), "timeStamp", { value: timeStamp }));
+  }
+  await press(on);
+};
 /** The second press meets whatever the first one put on that spot. */
 async function twice(on: Element, then: () => Element | Promise<Element>) {
   await press(on);
@@ -138,6 +148,40 @@ describe("a double click in the first steps", () => {
       return backdrop()!;
     }));
     expect(backdrop()).toBeDefined();
+  });
+});
+
+describe("a double click on what opens a window", () => {
+  const settings = () => document.querySelector('[aria-labelledby="app-settings-title"]')?.parentElement;
+  const picker = () => document.querySelector("[data-model-picker-content]");
+  const model = "main [aria-haspopup=dialog]:has([data-model-label])";
+  const paneButton = () => document.querySelector("aside [data-show-pane-button]");
+  it.each([
+    ["App settings", '[aria-label="App settings"]', settings, settings],
+    ["the model button", model, picker, () => document.querySelector(model)],
+    ["the side pane button", "main [data-show-pane-button]", paneButton, paneButton],
+  ] as const)("leaves what %s opened open, and a tap after it closes it", async (_name, trigger, opened, under) => {
+    await open([claude(true)]);
+    await act(async () => {
+      store.dispatch!({ type: "hydrate", bots: [bot], groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+      store.dispatch!({ type: "select", id: bot.id });
+    });
+    const shownUnder = () => vi.waitFor(() => {
+      expect(opened()).toBeTruthy();
+      return under()!;
+    });
+    const isOpen = () => opened()?.closest("[data-closing]") === null;
+    await twice(document.querySelector(trigger)!, shownUnder);
+    expect(isOpen()).toBe(true);
+    await press(under()!);
+    await vi.waitFor(() => expect(opened()).toBeFalsy());
+    for (const [start, gap, open] of [[10_000, 250, true], [20_000, 270, false]] as const) {
+      await tap(document.querySelector(trigger)!, start);
+      await tap(await shownUnder(), start + gap);
+      expect(isOpen(), `${gap} ms after the first`).toBe(open);
+      if (open) await tap(under()!, start + 5_000);
+      await vi.waitFor(() => expect(opened()).toBeFalsy());
+    }
   });
 });
 

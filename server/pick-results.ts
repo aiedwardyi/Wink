@@ -24,7 +24,6 @@ const actual = z.object({
 });
 type Actual = z.infer<typeof actual>;
 export type PickResult = Omit<Actual, "full">;
-export type ResultReader = (pick: Readonly<PickEntry>, messages: readonly Message[]) => PickResult | undefined;
 export type PickOutcome = { expect?: string; actual?: Actual };
 
 const EXPECTED = "<!-- Expected ";
