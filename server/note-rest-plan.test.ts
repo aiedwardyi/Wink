@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { nightTokens, recordLabel, restPlan, restWhy, waitStarts, type RestDeps, type RestItem, type UseMemory } from "./note-rest-plan.ts";
+import { recordLabel, restPlan, restWhy, waitStarts, type RestDeps, type RestItem, type UseMemory } from "./note-rest-plan.ts";
 import { backNow, mergeResting, pickMark, renderResting, restingItems, type RestNight } from "./note-rest.ts";
 import { chatRows, dayOf, type ChatRow } from "./note-use.ts";
 import { applyPicks, currentPicks } from "./picks.ts";
@@ -569,21 +569,6 @@ describe("the plan", () => {
     for (const date of ["2026-11-26", "2026-11-21", "2026-11-23", "2026-12-05"]) await night(date);
     expect(texts((await night("2026-12-06"))!.rest)).not.toContain(fresh);
     expect(texts((await night("2026-12-07"))!.rest)).toContain(fresh);
-  });
-
-  it("counts every bot's looks against one night, also after a restart, and gives a long day no clock", async () => {
-    const now = () => at("2026-11-26");
-    const clocks: Array<number | undefined> = [];
-    const generate: RestDeps["generate"] = async (prompt, _signal, onUsage, timeoutMs) => {
-      clocks.push(timeoutMs);
-      onUsage?.({ input: 100_000, output: 10_000 });
-      return answer(prompt);
-    };
-    await night("2026-11-26", { generate, ...nightTokens(home, now) });
-    expect(asked).toHaveLength(4);
-    expect(Math.min(...clocks.map(Number))).toBeGreaterThan(DAY);
-    expect(await night("2026-11-26", { generate, dataDir: join(home, "other"), ...nightTokens(home, now) })).toBeNull();
-    expect(nightTokens(home, () => at("2026-11-27")).fits(30_000)).toBe(true);
   });
 
   it("learns again from the chats when its own file is missing or broken", async () => {

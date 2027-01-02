@@ -421,7 +421,7 @@ function atWork(store: Store, threadId: string, onStop = () => {}, queuePressure
     startTurn: async (_bot: string, text: string) => { started.push(text); return {}; },
     drainQueuedSends: () => { while (!working && waitingSends()[threadId]?.length) drainSteeredMessages(store, (_bot, _thread, prompt) => { started.push(prompt); }); },
     broadcast: (frame: (typeof frames)[number]) => { frames.push(frame); }, releaseInterruptedBot: () => { store.setActivity(bot.id, "idle"); },
-    paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), reportTurnThreads: new Set(), sendSequencer: new SendSequencer(), clientMessage: (m: Message) => m, quick: undefined, queuePressure,
+    paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), limitedStarts: new Set(), sendSequencer: new SendSequencer(), clientMessage: (m: Message) => m, quick: undefined, queuePressure,
   };
   const routes = createBotChatRoutes(new Proxy(deps, { get: (known, name) => name in known ? Reflect.get(known, name) : () => undefined }) as never);
   const call = async (route: "edit" | "send" | "interrupt", body: object, ...path: string[]) => {
@@ -933,7 +933,7 @@ it("asks nothing again that the person stopped, also while the engine still ends
   expect(started).toEqual(["Shade?"]);
 });
 
-const alone = { turnOpts: { messages: [] }, composeUserTurnPrompt, myRoomBotTurns: { fromOthers: (): string | undefined => undefined }, bot: { id: "me" }, history: [] as Message[], unreadLines, guests: { quote: "" } };
+const alone = { roomRecall: { notes: [] }, turnOpts: { messages: [] }, composeUserTurnPrompt, myRoomBotTurns: { fromOthers: (): string | undefined => undefined }, bot: { id: "me" }, history: [] as Message[], unreadLines, guests: { quote: "" } };
 
 it.each<[string, Partial<Message>, string | undefined, Partial<Message>[], boolean, boolean]>([
   ["its own words", {}, undefined, [{}], true, true],

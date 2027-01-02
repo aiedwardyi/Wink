@@ -7,6 +7,7 @@ import { newEventId, type ModelCatalog, type ProviderDriver, type RuntimeEvent, 
 import { augmentedPath } from "../env-path.ts";
 import { ClaudeDriver, type ClaudeConfig } from "./claude.ts";
 import { checkCliVersion } from "./cli-version.ts";
+import { SIGN_IN_ANSWER_MS } from "./auth-status.ts";
 import { encodeInjectId, GLIMMER_CHAT_SHARE, GLIMMER_TOOLS, GLIMMER_WINDOW, glimmerWindow } from "./local-inject.ts";
 
 const DRIVER_KIND = "glimmerAgent";
@@ -110,7 +111,7 @@ export const GlimmerDriver: ProviderDriver<ClaudeConfig> = {
       hidden: () => !answers,
       async snapshot(opts) {
         if (!answers) return { state: "unavailable", reason: OFF };
-        const { version, failure } = await checkCliVersion(input.config.cli, { timeout: 8000, env: scrubbedEnv({ ...process.env, ...environment, PATH: augmentedPath() }) }, opts?.rescan, "all");
+        const { version, failure } = await checkCliVersion(input.config.cli, { timeout: SIGN_IN_ANSWER_MS, env: scrubbedEnv({ ...process.env, ...environment, PATH: augmentedPath() }) }, opts?.rescan, "all");
         return { ...(failure ?? { state: "available", version }), authenticated: true };
       },
       adapter: {

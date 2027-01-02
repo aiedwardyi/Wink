@@ -3519,12 +3519,12 @@ describe("ACP snapshot", () => {
     await instance.dispose();
   });
 
-  it("an installed CLI whose --version times out is not answering, not missing", async () => {
-    process.env.SLOW_VERSION_DELAY_MS = "20000";
+  it("an installed CLI whose --version times out is not answering, not missing", { timeout: 60_000 }, async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "40000";
     const instance = await GrokAgentDriver.create({
       instanceId: "grok-slow",
       displayName: undefined,
-      environment: { SLOW_VERSION_DELAY_MS: "20000" },
+      environment: { SLOW_VERSION_DELAY_MS: "40000" },
       enabled: true,
       config: { cli: SLOW_CLI, fullAuto: false },
     });

@@ -9,10 +9,11 @@
 // the packaged app ships no node_modules.
 import { app, dialog, ipcMain } from "electron";
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
-import { callQuitAndInstall } from "./app-quit.mjs";
+import { callQuitAndInstall, isCheckedInstaller } from "./app-quit.mjs";
 import { channelPath, createChannelUpdater, isDevBuild, readUpdateChannel, registerChannelIpc, writeUpdateChannel } from "./update-channel.mjs";
 import { ERROR_SITES } from "../shared/error-report.mjs";
 
@@ -105,14 +106,20 @@ export function onUpdaterState(listener) {
 
 /** The updater as the loopback bridge serves it to remote clients. */
 export const updaterBridge = {
-  state: () => ({ ...state, appVersion: app.getVersion() }),
+  state: () => {
+    updaterCoordinator?.verify?.();
+    return { ...state, appVersion: app.getVersion() };
+  },
   check: () => updaterCoordinator?.check(true),
   download: () => updaterCoordinator?.download(),
   install: () => updaterCoordinator?.install(),
 };
 
 export function registerUpdaterIpc() {
-  ipcMain.handle("update:get-state", () => state);
+  ipcMain.handle("update:get-state", () => {
+    updaterCoordinator?.verify?.();
+    return state;
+  });
   ipcMain.handle("update:check", () => updaterCoordinator?.check(true));
   ipcMain.handle("update:download", () => updaterCoordinator?.download());
   ipcMain.handle("update:install", () => updaterCoordinator?.install());
@@ -269,6 +276,17 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
   }
   updaterCoordinator = createUpdaterCoordinator(updater, setState, {
     background: true,
+    hasDownloadedFile: process.platform === "darwin" ? () => true : (file) => {
+      const target = file || autoUpdater?.installerPath;
+      return !target || existsSync(target);
+    },
+    isDownloadedFileIntact: async () => {
+      const file = autoUpdater.installerPath;
+      if (!file || isCheckedInstaller(autoUpdater, await readFile(file).catch(() => ""))) return true;
+      // electron-updater hands a file it knows out again without a look inside.
+      autoUpdater.downloadedUpdateHelper = null;
+      return false;
+    },
     onFailure: () => errorReport({ process: "main", code: "UPDATE_FAILED", site: ERROR_SITES.updaterFailure }),
     quitForInstall: () => {
       pendingUpdateInstall = true;

@@ -14,6 +14,7 @@ import { mailboxGrant, mailboxSecretFor } from "./mailbox.ts";
 import { appendMessage, buildOptionalIndexes, closeMessageDb, fillRowLists, hasCompaction, lastStoredCompaction, messageDatabase, notesBack, readMessage, sentByKey, storedHead, updateMessage } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { writeMessageFile351 } from "./testing/message-file-351.ts";
 import { removeTestData, testHome } from "./testing/test-home.ts";
 import { workerPermissions } from "./worker-permissions.ts";
@@ -232,7 +233,7 @@ describe("the first start on a big file of 1.0.351", () => {
     const home = testHome();
     const userData = join(home, "user-data");
     mailboxSecretFor(userData);
-    const port = 28_800 + Math.floor(Math.random() * 10_000);
+    const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
     let stderr = "";
     child = spawnHarness(process.execPath, [join(import.meta.dirname, "index.ts")], {

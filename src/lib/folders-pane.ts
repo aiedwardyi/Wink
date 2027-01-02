@@ -5,6 +5,7 @@ const base = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/folders`
 const post = (botId: string, route: string, body: Record<string, string>) => request(`${base(botId)}/${route}`, { method: "POST", body: JSON.stringify(body) });
 
 export const listFolder = (botId: string, path: string): Promise<FolderListing> => request(`${base(botId)}/list?path=${encodeURIComponent(path)}`);
+export const fileSrc = (botId: string, path: string) => `${base(botId)}/raw?path=${encodeURIComponent(path)}`;
 export const folderNewsSrc = (botId: string) => `${base(botId)}/live`;
 export const searchFolder = (botId: string, q: string, signal: AbortSignal): Promise<FolderSearch> => request(`${base(botId)}/search?q=${encodeURIComponent(q)}`, { signal });
 export const folderTree = (botId: string): Promise<FolderTree> => request(`${base(botId)}/tree`);

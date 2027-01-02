@@ -17,11 +17,12 @@ import { readTaskResumePacket, writeTaskResumePacket } from "./task-state.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
 import { deferred } from "./testing/fragile.ts";
 import { harnessFetch, spawnHarness, stopHarness } from "./testing/harness-auth.ts";
+import { freePort } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 import { winkToolNames, winkToolsIn } from "./testing/wink-tools.ts";
 
 const CLI = join(import.meta.dirname, "testing", "fake-claude-cli.ts");
-const BASE = `http://127.0.0.1:${18_800 + Math.floor(Math.random() * 10_000)}`;
+const BASE = `http://127.0.0.1:${await freePort()}`;
 const LONG = "The harbor crew counted every crate twice. ".repeat(230);
 const REPORT = "Please send me the harbor report exactly as written.";
 const TASK = "words";

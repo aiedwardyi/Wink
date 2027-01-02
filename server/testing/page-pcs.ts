@@ -1,7 +1,7 @@
 // Two PCs of one owner as real servers, each with a stand-in for Tailscale, and a bot on the first that links the pages it runs.
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
+import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 
 import { spawnTestNode } from "./harness-auth.ts";
+import { freePort } from "./ports.ts";
 import { createFixtureHome, testHome } from "./test-home.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -19,13 +20,7 @@ export const hostOf = (id: string) => `${id}.tail1234.ts.net`;
 export interface Pc { id: string; child: ChildProcess; port: number; token: string; dataDir: string; tailscale: string }
 export interface Reply { status: number; headers: IncomingHttpHeaders; body: string }
 
-export async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const { port } = z.object({ port: z.number() }).parse(probe.address());
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
-}
+export { freePort };
 
 export const call = (port: number, method: string, path: string, headers: Record<string, string> = {}, body?: string | Buffer) =>
   new Promise<Reply>((resolve, reject) => {

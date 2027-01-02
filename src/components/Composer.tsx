@@ -573,7 +573,7 @@ export function Composer({
   const uploadProblems = attachments
     .flatMap((a) => {
       const job = a.kind === "upload" ? jobs.get(a.id) : undefined;
-      const key = job?.phase === "resuming" && !linkDown ? "composer.uploadStuck" : job?.error;
+      const key = job?.phase !== "resuming" ? job?.error : linkDown || job.refused ? undefined : "composer.uploadStuck";
       return key && a.kind === "upload" ? [t(key, { name: a.name })] : [];
     })
     .join(" ");
@@ -1102,6 +1102,12 @@ export function Composer({
         const problem = filesProblem([...kept, ...picked]);
         showRoomProblem(problem ?? (empty.length ? { key: "teamRoom.emptyFile", vars: { name: empty.map((file) => file.name).join(", ") } } : null));
         if (problem || !picked.length) return;
+      } else {
+        // a folder from this PC's disk reads as an empty file without a type
+        const empty = picked.filter((file) => !file.size && (file.type || !pathForFile(file)));
+        picked = picked.filter((file) => !empty.includes(file));
+        if (empty.length) showNotice(t("teamRoom.emptyFile", { name: empty.map((file) => file.name).join(", ") }));
+        if (!picked.length) return;
       }
       onAccepted?.();
       if (room) return editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);

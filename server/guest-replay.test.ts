@@ -7,6 +7,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { closedAskNotes } from "./ask-user.ts";
+import { recallTurn } from "./memory-lookup.ts";
 import { DATA_DIR, ensureDirs } from "./config.ts";
 import * as context from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
@@ -264,7 +265,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       registration: undefined, rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, unsettledLines, messagesBeforeSummary: rec.messagesBeforeSummary, recoveryLatestUserText: rec.recoveryLatestUserText, requeued: false,
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, joinedRoomThreads: new Set([threadId]), searchedSessions: ref.searched, joinedMaySearch: () => false, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
-      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
+      watch: undefined, watchdog: { watch() {} }, providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, supportsWorkspaceFiles: () => false, recallTurn, memoryLookup: {}, opensHostFiles: () => false,
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, waitClaim: undefined, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, LIMIT_TRACK_DRIVERS: [], keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id, rootId: undefined,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       holdNotes: undefined, finalPaneDelivery, fitRoom, replayItemTokens, askPrs: { closing: () => {} }, markDelivered: () => {}, ownTools: false, paneDeliveries: new PaneDeliveries(store),

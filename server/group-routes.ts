@@ -73,6 +73,7 @@ type GroupRouteDeps = {
   drainQueuedSends?: () => void;
   startUnreadLine?: (groupId: string, threadId: string, botId: string, line: Message) => void;
   replies?: import("./rooms/question-replies.ts").RoomReplies;
+  limitedStarts?: ReadonlySet<string>;
   /** A bot's own call: its line keeps file names, never the host's files, as on the host's room file routes. */
   botCaller?: (req: IncomingMessage) => boolean;
   userName: () => string;
@@ -765,7 +766,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             }
           };
           const steered = canSteer
-            ? await steerRoomSend({ store, responder: shown(current), instanceForBot: deps.instanceForBot, userName: deps.userName, human, replies: deps.replies, drain: deps.drainQueuedSends, taken: (botId, slot) => { taker = { botId, slot }; }, missed: (botId) => { missed = botId; }, unread }, current, text, replyTo, sendId, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, picked, askerId, pasted, mentionAt, retry)
+            ? await steerRoomSend({ store, responder: shown(current), instanceForBot: deps.instanceForBot, userName: deps.userName, human, replies: deps.replies, limitedStarts: deps.limitedStarts, drain: deps.drainQueuedSends, taken: (botId, slot) => { taker = { botId, slot }; }, missed: (botId) => { missed = botId; }, unread }, current, text, replyTo, sendId, answers, roomFiles, actedAt, waited, sendSeq, sentAfterId, picked, askerId, pasted, mentionAt, retry)
             : null;
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };

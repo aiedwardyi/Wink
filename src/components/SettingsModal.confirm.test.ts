@@ -40,6 +40,31 @@ vi.mock("./EnginesSettings", () => ({ EnginesSettings: () => null }));
 
 import { SettingsModal } from "./SettingsModal";
 
+it("leaves an Escape to what took it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  state.appSettingsSection = "connections";
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const closed = () => dispatch.mock.calls.some(([action]) => action.type === "toggleAppSettings");
+  const escape = (taken: boolean) => act(async () => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    if (taken) event.preventDefault();
+    window.dispatchEvent(event);
+  });
+  try {
+    await act(async () => root.render(createElement(SettingsModal)));
+    dispatch.mockClear();
+    await escape(true);
+    expect(closed()).toBe(false);
+    await escape(false);
+    expect(closed()).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([
   ["connections", "Remove the Saved Key", "Remove the Saved Key"],
 ])("keeps %s / %s confirmation focus above Settings", async (section, triggerLabel, confirmLabel) => {

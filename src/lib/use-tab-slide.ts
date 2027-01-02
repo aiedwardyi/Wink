@@ -64,8 +64,7 @@ export function useTabSlide(panel: RefObject<HTMLElement | null>, active: string
       if (drag?.turn) { finish(false, event); return; }
       drag = null;
       const touch = event.touches[0];
-      if (event.touches.length !== 1 || !touch || !(event.target instanceof Element) || settingsSwipeBlocked(event.target) || event.target.closest("video")) return;
-      if (event.target.closest("img") && !event.target.closest("[data-show-media], .show-stage")) return;
+      if (event.touches.length !== 1 || !touch || (window.visualViewport?.scale ?? 1) > 1.01 || !(event.target instanceof Element) || settingsSwipeBlocked(event.target) || event.target.closest("video")) return;
       drag = { x: touch.clientX, y: touch.clientY, lastX: touch.clientX, lastT: event.timeStamp, velocity: 0, width: node.clientWidth || window.innerWidth, reduced: reducedMotion() };
     };
     const move = (event: TouchEvent) => {

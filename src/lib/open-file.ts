@@ -158,3 +158,21 @@ export function openLate(src: string): boolean {
 
 /** The phone's PC answered nothing, or a proxy answered for it. */
 export const pcOffline = (res: Response | null) => !res || res.status === 502 || res.status === 503 || res.status === 504;
+
+// A Dockerfile, .gitignore or page has no text ending: its first bytes say whether it shows as text.
+async function readsAsText(src: string) {
+  try {
+    const res = await fetch(src);
+    const reader = res.ok ? res.body?.getReader() : undefined;
+    const first = await reader?.read();
+    void reader?.cancel();
+    return !!first && (first.done || !first.value.includes(0));
+  } catch { return false; }
+}
+
+/** A file of the project itself, from the Code or the Folders tab. */
+export function openProjectFile(file: { threadId?: string; path: string; src: string }): void {
+  const open = fileOpen(file.path);
+  if (open !== "download" && open !== "page") return openFile(file);
+  void readsAsText(file.src).then((text) => openFile({ ...file, text }));
+}

@@ -6,7 +6,7 @@ import { councilView, type LiveCouncil } from "../../shared/council";
 import { translationNames } from "../../shared/message-language";
 import { cn } from "@/lib/cn";
 import { copyNumbered, selectedText } from "@/lib/selected-text";
-import { captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, FINGER_LEAVES_BOTTOM, holdFollowForTouch, isBottomFollowScroll, keyLeavesBottom, newestBelowView, onStopFollow, readerLeavesBottom, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { holdUnderStrip, rememberReadingPlace } from "@/lib/hold-under-strip";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
@@ -449,7 +449,8 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
       setBehind(!atEnd.current);
     });
   }), [atEnd, laterCount]);
-  const backAtEnd = (el: HTMLElement) => !atEnd.current && !laterCount && !revealing.current && !newestBelowView(el);
+  const fingerSlack = phone ? FINGER_LEAVES_BOTTOM : BOTTOM_FOLLOW_THRESHOLD;
+  const backAtEnd = (el: HTMLElement, within = BOTTOM_FOLLOW_THRESHOLD) => !atEnd.current && !laterCount && !revealing.current && el.scrollHeight - el.scrollTop - el.clientHeight < within;
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && atEnd.current) {
@@ -546,7 +547,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
           if (turn > 0) reaching.current = pulled.current = true;
           else if (turn < -4) {
             pulled.current = false;
-            if (backAtEnd(event.currentTarget)) jumpToLatest();
+            if (backAtEnd(event.currentTarget, fingerSlack)) jumpToLatest();
           }
           // a slow finger's small steps down add up before the mark moves along
           if (turn > 0 || turn < -4) touchY.current = y;
@@ -574,7 +575,7 @@ export function TeamRoomTranscript({ threadId, paneId, ownerSeat, lines: given, 
           if (reaching.current ? el.scrollHeight - el.scrollTop - el.clientHeight > 0 : left) atEnd.current = false;
           reaching.current = false;
           const held = pulled.current && el.scrollHeight - el.scrollTop - el.clientHeight >= 1;
-          if (!laterCount && !revealing.current && !held && shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight })) atEnd.current = true;
+          if (!laterCount && !revealing.current && !held && shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight, within: fingerSlack })) atEnd.current = true;
           previousTop.current = el.scrollTop;
           if (!atEnd.current) rememberReadingPlace(el);
           setBehind(!atEnd.current && (!revealing.current || newestBelowView(el)));

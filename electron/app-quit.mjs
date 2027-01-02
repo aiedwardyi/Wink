@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 
 import { putWindowAway } from "./window-state.cjs";
 
@@ -25,6 +26,12 @@ export function hideWindowsForQuit(windows, main, updatingPage) {
   }
 }
 
+/** The updater checks a Windows installer only as it lands; anything can change the file before it runs. */
+export function isCheckedInstaller({ downloadedUpdateHelper }, bytes) {
+  const sha512 = downloadedUpdateHelper?.downloadedFileInfo?.sha512;
+  return !sha512 || createHash("sha512").update(bytes).digest("base64") === sha512;
+}
+
 /** Vendored `BaseUpdater.quitAndInstall` reports install() failures by
  * emitting `error` and returning, without throwing. */
 export function callQuitAndInstall(updater) {
@@ -32,6 +39,7 @@ export function callQuitAndInstall(updater) {
   if (updater.squirrelDownloadedUpdate === false) return false;
   // The Windows updater reports nothing when its file is gone, as when an antivirus took it.
   if (updater.installerPath && !existsSync(updater.installerPath)) return false;
+  if (updater.installerPath && !isCheckedInstaller(updater, readFileSync(updater.installerPath))) return false;
   let failed = false;
   const onError = () => {
     failed = true;

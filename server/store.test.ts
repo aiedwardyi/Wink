@@ -1784,7 +1784,7 @@ describe("Store", () => {
     expect(new Store(selection).botsFile).toBe("loaded");
   });
 
-  it.each(['[{"id":', "null", "{}", "5", '[{"id":"helper","threadId":"old-chat"},null]', "[5]", '["bot"]', "[false]", "[[]]", "[{}]"])(
+  it.each(['[{"id":', "null", "{}", "5", "[null]", "[5]", '["bot"]', "[false]", "[[]]", "[{}]"])(
     "preserves unreadable bots.json containing %s",
     (contents) => {
       mkdirSync(DATA_DIR, { recursive: true });
@@ -1796,6 +1796,50 @@ describe("Store", () => {
       expect(readFileSync(path, "utf8")).toBe(contents);
     },
   );
+
+  it.each([
+    ["a file cut off in its next row", (row: string) => `[${row},{"id":"lost \\" } ]","threadId":"t`],
+    ["a file cut off right after it", (row: string) => `[${row}`],
+    ["null", (row: string) => `[${row},null]`],
+    ["a row that is no JSON", (row: string) => `[{"id": bad},${row}]`],
+  ])("keeps a good bot and group beside %s, with a copy before anything is saved", (_what, damage) => {
+    const first = new Store(selection);
+    const bot = first.createBot({ name: "하늘 [}" }, { seedMessages: false });
+    const group = first.createGroup("Team {", [bot.id]);
+    const damaged = Object.fromEntries(["bots", "groups"].map((name) => {
+      const path = join(DATA_DIR, `${name}.json`);
+      const text = damage(JSON.stringify(JSON.parse(readFileSync(path, "utf8"))[0]));
+      writeFileSync(path, text);
+      return [name, text];
+    }));
+    for (let start = 0; start < 2; start++) {
+      const store = new Store(selection);
+      for (const [name, text] of Object.entries(damaged)) {
+        const kept = readdirSync(DATA_DIR).filter((file) => file.startsWith(`${name}.bad-`));
+        expect(kept.map((file) => readFileSync(join(DATA_DIR, file), "utf8"))).toEqual([text]);
+      }
+      expect(store.bot(bot.id)?.name).toBe("하늘 [}");
+      expect(store.group(group.id)?.name).toBe("Team {");
+      if (start === 0) {
+        // the lost row may still be a bot, so nothing may take it for a deleted one
+        expect(store.botsFile).toBe("unreadable");
+        store.createBot({ name: "Next" }, { seedMessages: false });
+      }
+    }
+  });
+
+  it.each([42, {}, [null], true])("starts with a chief of staff whose section is %j", (section) => {
+    const bot = new Store(selection).createBot({ name: "Chief" }, { seedMessages: false });
+    const path = join(DATA_DIR, "bots.json");
+    const damaged = JSON.stringify([{ ...JSON.parse(readFileSync(path, "utf8"))[0], chiefOfStaff: true, section, busy: true }]);
+    writeFileSync(path, damaged);
+    const store = new Store(selection);
+    expect(store.bot(bot.id)).toMatchObject({ name: "Chief", chiefOfStaff: true });
+    expect(store.bot(bot.id)?.section).toBeUndefined();
+    expect(store.botsFile).toBe("loaded");
+    const kept = readdirSync(DATA_DIR).filter((name) => name.startsWith("bots.bad-"));
+    expect(kept.map((name) => readFileSync(join(DATA_DIR, name), "utf8"))).toEqual([damaged]);
+  });
 
   it("keeps the thread of an older bot without tasks and clears its busy state", () => {
     mkdirSync(DATA_DIR, { recursive: true });

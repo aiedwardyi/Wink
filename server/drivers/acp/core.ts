@@ -131,6 +131,7 @@ import type {
   ProviderErrorCode,
 } from "../../contracts.ts";
 import { versionFailure } from "../cli-version.ts";
+import { SIGN_IN_ANSWER_MS } from "../auth-status.ts";
 import { cliNotAnswering, newEventId, newId } from "../../contracts.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
@@ -399,7 +400,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const probe = async (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> => {
         if (isWslCommand(target) && !await wslProbeAllowed()) return null;
         return new Promise((resolve) => {
-          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
+          execCli(target, ["--version"], { timeout: SIGN_IN_ANSWER_MS, env: probeEnv }, (err, stdout) => {
             if (err) onMiss?.(err, target);
             resolve(err ? null : stdout.trim());
           });

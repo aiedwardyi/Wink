@@ -81,7 +81,7 @@ it("hands over the one line a member answers, each line of it marked, with its f
 it("leaves a turn that reads a guest's words none of the rights of what the owner typed", () => {
   const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const rights = (quote: string) => evalSlice<{ typed: boolean; asOwner: boolean }>({
-    guests: { quote }, typed: true, answering: "line", riders: [], onlyTyped, unreadLines, bot: { id: "atlas" }, history: [], roomNotes: [], accountNote: {}, restNote: undefined, store: { row: () => ({ author: { kind: "host" }, text: "look at this" }) }, roomThreadId: "slot", threadId: "chat", dispatchedInstructionId: "line",
+    guests: { quote }, typed: true, answering: "line", riders: [], onlyTyped, unreadLines, bot: { id: "atlas" }, history: [], roomNotes: [], roomRecall: { notes: [] }, accountNote: {}, restNote: undefined, store: { row: () => ({ author: { kind: "host" }, text: "look at this" }) }, roomThreadId: "slot", threadId: "chat", dispatchedInstructionId: "line",
     workers: { asOwner: true, text: [] }, unshared: false, guestChain: false, limitClaim: null, roomMail: [], authority: null, lead: null, askFromHost: () => true, group: { hosted: {} }, ownerWake: false, cardContinuation: "", PANE_WAKE_PROMPT: "wake",
   }, `return { ${sliceBetween(index, "typed: typed && onlyTyped(", "}, slot);", "server/index.ts")} };`, "a turn's rights");
   expect(rights("")).toMatchObject({ typed: true, asOwner: true });

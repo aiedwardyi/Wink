@@ -66,9 +66,9 @@ it("sends only from the PC that read the line, including a restart and a late sy
       }
     }
     await rebootWith(() => {});
-    await until(() => expect(prompts().some(text => text.includes("Reply only."))).toBe(true));
+    await until(() => expect(prompts().some(text => text.includes("got no visible answer."))).toBe(true));
     await idle();
-    const answersHere = prompts().filter(text => text.includes("Reply only."));
+    const answersHere = prompts().filter(text => text.includes("got no visible answer."));
     expect(answersHere).toHaveLength(1);
     expect(answersHere[0]).toContain("Which take for " + mate.id);
     const answer = (await api(rows(mate.threadId))).messages.find((row: Message) => row.text === reply);
@@ -77,8 +77,8 @@ it("sends only from the PC that read the line, including a restart and a late sy
     expect(chat.parse(await remote(rows(mate.threadId))).messages.filter(row => row.text === reply)).toHaveLength(1);
     await rebootWith(() => {});
     await idle();
-    expect(prompts().filter(text => text.includes("Reply only."))).toHaveLength(1);
-    expect(existsSync(join(other, "prompts")) ? readFileSync(join(other, "prompts"), "utf8") : "").not.toContain("Reply only.");
+    expect(prompts().filter(text => text.includes("got no visible answer."))).toHaveLength(1);
+    expect(existsSync(join(other, "prompts")) ? readFileSync(join(other, "prompts"), "utf8") : "").not.toContain("got no visible answer.");
   } finally {
     await stopHarness(child);
     removeTestData(other);

@@ -47,13 +47,13 @@ it.each([
   expect(h.api.consumePendingUpdateInstall()).toBe(true);
 });
 
-it("Restart fetches a release that went live since, then closes Wink at once", async () => {
+it("Restart closes Wink at once with the downloaded release even if a newer one went live", async () => {
   const h = await ready();
   h.versions["orbit-releases"] = NEXT;
   void h.bridge.install();
   await advance();
 
-  expect(h.updater.downloads).toEqual([FIRST, NEXT]);
+  expect(h.updater.downloads).toEqual([FIRST]);
   expect(h.quits).toEqual(["quit"]);
   expect(h.api.consumePendingUpdateInstall()).toBe(true);
 });
@@ -145,19 +145,17 @@ it("After a full drive Wink leaves that release alone but downloads a newer one 
   expect(h.bridge.state()).toMatchObject({ status: "downloaded", version: NEXT, background: true });
 });
 
-it("Check offers the newer release after the drive filled up both in the background and on Restart", async () => {
+it("Check offers the newer release after the drive filled up in the background", async () => {
   const h = await ready();
   h.versions["orbit-releases"] = NEXT;
   const full = () => new Error("ENOSPC: no space left on device");
-  const download = vi.spyOn(h.updater, "downloadUpdate").mockRejectedValueOnce(full()).mockRejectedValueOnce(full());
+  const download = vi.spyOn(h.updater, "downloadUpdate").mockRejectedValueOnce(full());
   await advance(10 * MINUTE);
   expect(h.bridge.state()).toMatchObject({ status: "downloaded", version: FIRST });
-  await h.click();
-  expect(h.status()).toBe("error");
 
   await advance(10 * MINUTE);
   await h.bridge.check();
-  expect(download).toHaveBeenCalledTimes(2);
+  expect(download).toHaveBeenCalledTimes(1);
   expect(h.bridge.state()).toMatchObject({ status: "available", version: NEXT, background: false });
   await h.bridge.download();
   expect(h.updater.downloads).toEqual([FIRST, NEXT]);

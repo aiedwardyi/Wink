@@ -116,6 +116,22 @@
         margin-top: 12px;
         font-size: 13px;
       }
+      .back-wink {
+        display: block;
+        width: 100%;
+        margin-top: 20px;
+        padding: 12px;
+        border-radius: 12px;
+        background: var(--accent);
+        color: var(--accent-ink);
+        font: inherit;
+        font-weight: 600;
+        text-decoration: none;
+        transition: filter 150ms, transform 150ms;
+      }
+      .back-wink:active {
+        transform: scale(0.99);
+      }
       .error {
         color: var(--danger);
       }
@@ -305,6 +321,7 @@
           <button id="submit" type="submit"></button>
         </form>
         <p id="status" class="status" role="status" aria-live="polite"></p>
+        <a id="open-wink" class="back-wink" href="/" hidden></a>
       </div>
       <section id="glass" class="glass" hidden>
         <div id="g-ask">
@@ -350,6 +367,7 @@
             "google-not-ready": "Google sign-in isn't ready on this PC yet. Use the code.",
             android: "Android phone",
             phone: "Phone",
+            openWink: "Open Wink",
           },
           ko: {
             title: "이 휴대폰 연결",
@@ -372,6 +390,7 @@
             "google-not-ready": "이 PC에서는 아직 Google 로그인을 사용할 수 없습니다. 코드를 사용하세요.",
             android: "Android 휴대폰",
             phone: "휴대폰",
+            openWink: "Wink 열기",
           },
         };
         const systemLang = /^(?:ko|kor)(?:$|[-_])/i.test(String(navigator.language || "").trim()) ? "ko" : "en";
@@ -430,10 +449,13 @@
         const submit = $("submit");
         const status = $("status");
         const google = $("google");
+        const openWink = $("open-wink");
+        const signedIn = document.body.dataset.signedIn === "1";
         $("google-label").textContent = t("google");
         help.textContent = t("help");
         input.setAttribute("aria-label", t("code"));
         submit.textContent = t("submit");
+        openWink.textContent = t("openWink");
 
         const query = new URLSearchParams(location.search);
         const goGoogle = query.get("g") === "1";
@@ -466,7 +488,7 @@
           spinner.setAttribute("aria-hidden", "true");
           $("title").replaceChildren(spinner, t("opening").replace("{name}", () => pcName));
         } else {
-          $("title").textContent = t("title");
+          $("title").textContent = signedIn ? pcName : t("title");
         }
 
         const say = (text, tone) => {
@@ -556,7 +578,8 @@
             return finish();
           }
           say(t(error), "error");
-          showForm();
+          if (signedIn) openWink.hidden = false;
+          else showForm();
         }
 
         async function runGoogle(credential) {
@@ -669,6 +692,8 @@
           void runGoogle(googleToken);
         } else if (qrToken) {
           void run(qrToken);
+        } else if (signedIn) {
+          location.replace(glasses ? "/glasses" : "/");
         } else if (goGoogle) {
           void googleReady(true).then((ready) => (ready ? startGoogle() : glasses ? showGlass() : showForm(false)));
         } else if (glasses) {

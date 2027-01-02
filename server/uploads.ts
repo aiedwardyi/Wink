@@ -203,7 +203,8 @@ function claimFinalPath(dir: string, part: string, name: string, remember: (path
       return candidate;
     } catch (error) {
       if (errorCode(error) === "EEXIST") continue;
-      if (!["EPERM", "EINVAL", "ENOSYS", "ENOTSUP", "EXDEV"].includes(errorCode(error) ?? "")) throw error;
+      // Windows libuv reports EISDIR when CreateHardLinkW hits exFAT or FAT32.
+      if (!["EPERM", "EINVAL", "ENOSYS", "ENOTSUP", "EXDEV", "EISDIR"].includes(errorCode(error) ?? "")) throw error;
     }
     // A copy can leave half a file in Downloads. The part already lives on this volume.
     remember(candidate, true);
@@ -283,6 +284,13 @@ export function createUploads(options: UploadsOptions) {
     tryUnlink(recordPath(id));
   };
 
+  const saveError = (res: ServerResponse, error: unknown): boolean => {
+    const code = errorCode(error);
+    if (code === "ENOSPC") return json(res, 507, { code: "disk_full" }), true;
+    if (code === "EACCES" || code === "EROFS" || code === "EPERM") return json(res, 500, { code: "save_denied" }), true;
+    return false;
+  };
+
   async function create(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = (await readJson(req)) as Record<string, unknown> | null;
     const name = typeof body?.name === "string" ? body.name : "";
@@ -295,20 +303,24 @@ export function createUploads(options: UploadsOptions) {
     const except: unknown[] = Array.isArray(body?.except) ? body.except : [];
     const open = sessions().filter(([, record]) => !record.path);
     const match = lastModified > 0 ? open.find(([id, r]) => r.name === name && r.size === size && r.lastModified === lastModified && !except.includes(id)) : undefined;
-    mkdirSync(sessionsDir(), { recursive: true });
-    const written = match ? sizeOf(partPath(match[0])) : 0;
-    const owed = open.reduce((sum, [id, r]) => (id === match?.[0] ? sum : sum + Math.max(0, r.size - sizeOf(partPath(id)))), 0);
-    const { bavail, bsize } = statfs(sessionsDir());
-    if (bavail * bsize < size - written + owed + DISK_RESERVE_BYTES) return json(res, 507, { code: "disk_full" });
-    if (match) {
-      const [id, record] = match;
-      save(id, { ...record, shared: true, touchedAt: now() });
-      return json(res, 201, { id, offset: written, chunkBytes: UPLOAD_CHUNK_BYTES });
+    try {
+      mkdirSync(sessionsDir(), { recursive: true });
+      const written = match ? sizeOf(partPath(match[0])) : 0;
+      const owed = open.reduce((sum, [id, r]) => (id === match?.[0] ? sum : sum + Math.max(0, r.size - sizeOf(partPath(id)))), 0);
+      const { bavail, bsize } = statfs(sessionsDir());
+      if (bavail * bsize < size - written + owed + DISK_RESERVE_BYTES) return json(res, 507, { code: "disk_full" });
+      if (match) {
+        const [id, record] = match;
+        save(id, { ...record, shared: true, touchedAt: now() });
+        return json(res, 201, { id, offset: written, chunkBytes: UPLOAD_CHUNK_BYTES });
+      }
+      const id = randomUUID();
+      closeSync(openSync(partPath(id), "wx"));
+      save(id, { name, size, type, lastModified, createdAt: now(), touchedAt: now() });
+      json(res, 201, { id, offset: 0, chunkBytes: UPLOAD_CHUNK_BYTES });
+    } catch (error) {
+      if (!saveError(res, error)) throw error;
     }
-    const id = randomUUID();
-    closeSync(openSync(partPath(id), "wx"));
-    save(id, { name, size, type, lastModified, createdAt: now(), touchedAt: now() });
-    json(res, 201, { id, offset: 0, chunkBytes: UPLOAD_CHUNK_BYTES });
   }
 
   async function chunk(req: IncomingMessage, res: ServerResponse, id: string, url: URL): Promise<void> {
@@ -326,10 +338,10 @@ export function createUploads(options: UploadsOptions) {
     inFlight.add(id);
     // A sink error would make pipeline destroy the socket, so failures are kept and the body drained for the 413 or 507.
     const out = createWriteStream(part, { flags: "a" });
-    let failure: string | undefined;
+    let failure: unknown;
     let received = 0;
     out.on("error", (error) => {
-      failure ??= errorCode(error) === "ENOSPC" ? "disk_full" : error.message;
+      failure ??= error;
     });
     const sink = new Writable({
       write(piece: Buffer, _encoding, callback) {
@@ -359,14 +371,22 @@ export function createUploads(options: UploadsOptions) {
       truncateSync(part, start);
       return json(res, 413, { code: "too_big" });
     }
-    if (failure === "disk_full") return json(res, 507, { code: "disk_full" });
-    if (failure) throw new Error(failure);
+    if (failure) {
+      if (saveError(res, failure)) return;
+      throw failure instanceof Error ? failure : new Error(String(failure));
+    }
     if (aborted) return;
     const offset = sizeOf(part);
     if (offset < record.size) return json(res, 200, { offset });
     const dir = options.dir();
     markOfTheWeb(part);
-    const path = claimFinalPath(dir, part, safeUploadName(record.name), (publishing, moving) => save(id, { ...record, publishing, moving }));
+    let path: string;
+    try {
+      path = claimFinalPath(dir, part, safeUploadName(record.name), (publishing, moving) => save(id, { ...record, publishing, moving }));
+    } catch (error) {
+      if (saveError(res, error)) return;
+      throw error;
+    }
     const done = finish(id, record, path);
     json(res, 200, { offset, done: true, ...doneBody(done) });
   }

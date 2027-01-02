@@ -28,7 +28,7 @@ vi.mock("node:fs", async (importOriginal) => {
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     },
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
-      if (fsPlan.lockedRenames.includes(String(args[0]))) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+      if (args.some((path) => fsPlan.lockedRenames.includes(String(path)))) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
       return actual.renameSync(...args);
     },
   };
@@ -39,7 +39,7 @@ vi.resetModules();
 const { DATA_DIR } = await import("./config.ts");
 const { removeTestData } = await import("./testing/test-home.ts");
 const { closeMessageDb } = await import("./message-db.ts");
-const { Store } = await import("./store.ts");
+const { Store, normalizeGroupDefaultResponder } = await import("./store.ts");
 const { BotTrash, trashedWorkspaceDir } = await import("./bot-trash.ts");
 const { RoutineManager } = await import("./routines.ts");
 const { ensureWorkspace, workspaceDir, WORKSPACES_DIR } = await import("./workspace.ts");
@@ -137,5 +137,61 @@ describe("Store file guards", () => {
     store.createBot({ name: "Second" }, { seedMessages: false });
     const kept = readdirSync(DATA_DIR).filter((name) => /^bots\.bad-\d+\.json$/.test(name));
     expect(kept.map((name) => readFileSync(join(DATA_DIR, name), "utf8"))).toEqual(['[{"id": "bot-1"']);
+  });
+
+  it("loads good groups and keeps a copy of damaged groups.json entries before writing", () => {
+    const seed = new Store(selection);
+    const bot = seed.createBot({ name: "Coder" }, { seedMessages: false });
+    const first = seed.createGroup("Alpha", [bot.id]);
+    const second = seed.createGroup("Beta", [bot.id]);
+    const groupsPath = join(DATA_DIR, "groups.json");
+    const saved = JSON.parse(readFileSync(groupsPath, "utf8"));
+    const damaged = JSON.stringify([
+      saved[0],
+      null,
+      { id: "bad-no-members", name: "NoMembers", threadId: "t-no-members", createdAt: 1 },
+      { id: "bad-null-members", name: "NullMembers", threadId: "t-null-members", memberIds: null, defaultResponder: { kind: "member", botId: bot.id }, createdAt: 1 },
+      { id: "bad-str-members", name: "StrMembers", threadId: "t-str-members", memberIds: bot.id, createdAt: 1 },
+      { id: "bad-tasks", name: "BadTasks", threadId: "t-bad-tasks", memberIds: [bot.id], tasks: "not-a-list", createdAt: 1 },
+      saved[1],
+    ], null, 2);
+    writeFileSync(groupsPath, damaged);
+
+    const live = new Store(selection);
+    expect(live.groups.map((g) => g.id)).toEqual([second.id, first.id]);
+    expect(live.groups.map((g) => g.name)).toEqual(["Beta", "Alpha"]);
+    const backups = readdirSync(DATA_DIR).filter((name) => /^groups\.bad-\d+\.json$/.test(name));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(DATA_DIR, backups[0]!), "utf8")).toBe(damaged);
+    expect(JSON.parse(readFileSync(groupsPath, "utf8")).map((g: { id: string }) => g.id)).toEqual([second.id, first.id]);
+
+    // A second start loads the cleaned file cleanly without making another backup copy.
+    const next = new Store(selection);
+    expect(next.groups.map((g) => g.id)).toEqual([second.id, first.id]);
+    expect(readdirSync(DATA_DIR).filter((name) => /^groups\.bad-\d+\.json$/.test(name))).toHaveLength(1);
+    expect(normalizeGroupDefaultResponder({ kind: "member", botId: bot.id }, null as unknown as string[])).toEqual({ kind: "mentions" });
+  });
+
+  it("refuses to overwrite damaged groups.json until its backup copy succeeds", () => {
+    const seed = new Store(selection);
+    const bot = seed.createBot({ name: "Coder" }, { seedMessages: false });
+    const first = seed.createGroup("Alpha", [bot.id]);
+    const groupsPath = join(DATA_DIR, "groups.json");
+    const saved = JSON.parse(readFileSync(groupsPath, "utf8"));
+    const damaged = JSON.stringify([saved[0], { id: "bad", name: "Bad", threadId: "t-bad", memberIds: null, defaultResponder: { kind: "member", botId: bot.id }, createdAt: 1 }]);
+    writeFileSync(groupsPath, damaged);
+
+    fsPlan.lockedRenames = [groupsPath];
+    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+    const live = new Store(selection);
+    warn.mockRestore();
+    expect(live.groups.map((g) => g.id)).toEqual([first.id]);
+    expect(readFileSync(groupsPath, "utf8")).toBe(damaged);
+
+    fsPlan.lockedRenames = [];
+    live.patchGroup(first.id, { pinned: true });
+    const backups = readdirSync(DATA_DIR).filter((name) => /^groups\.bad-\d+\.json$/.test(name));
+    expect(backups.map((name) => readFileSync(join(DATA_DIR, name), "utf8"))).toEqual([damaged]);
+    expect(new Store(selection).group(first.id)?.pinned).toBe(true);
   });
 });

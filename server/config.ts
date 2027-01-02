@@ -17,7 +17,7 @@ import {
   type BrokeredCredentialId,
   type CustomKey,
 } from "../shared/credential-request.ts";
-import { setAsideFile, writeFileAtomic } from "./atomic.ts";
+import { keepDamaged, setAsideFile, writeFileAtomic } from "./atomic.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
 import { resolveDataDir } from "./data-dir.ts";
 import { geminiKeyInstance } from "./gemini-key-mode.ts";
@@ -215,6 +215,21 @@ export function parseStoredConfig(value: JsonValue): AppConfig {
   return parsed.data;
 }
 
+/** The stored settings without the values that do not read, so a bad one never hides the rest. */
+function readableConfig(stored: JsonObject): JsonObject {
+  const good = structuredClone(stored);
+  // A part that cannot be without the value goes with it.
+  for (let up = 0; up < 4; up++) {
+    for (const { path } of appConfigSchema.safeParse(good).error?.issues ?? []) {
+      const at = path.slice(0, Math.max(1, path.length - up));
+      const key = at.pop()!;
+      const holder = at.reduce<any>((part, name) => part?.[name], good);
+      if (holder) delete holder[key];
+    }
+  }
+  return good;
+}
+
 export function parseConfigPatch(value: JsonValue): ConfigPatch {
   const parsed = appConfigPatchSchema.safeParse(value);
   if (!parsed.success) {
@@ -343,10 +358,13 @@ export function ensureDirs() {
 
 export function loadConfig(): AppConfig {
   let cfg: AppConfig = {};
+  let stored: JsonObject = {};
   try {
-    cfg = parseStoredConfig(parseJson(readFileSync(join(DATA_DIR, "config.json"), "utf8")));
+    stored = jsonObjectSchema.parse(parseJson(readFileSync(join(DATA_DIR, "config.json"), "utf8")));
+    cfg = parseStoredConfig(stored);
   } catch {
     /* first run — env fallbacks below */
+    cfg = parseStoredConfig(readableConfig(stored));
   }
   // Env wins over the file for every credential. The desktop shell keeps
   // these secrets OS-encrypted and hands them to this process as env at
@@ -516,6 +534,10 @@ export function saveConfig(patch: Partial<AppConfig>): void {
     damaged = !(error instanceof Error && "code" in error && error.code === "ENOENT");
   }
   const checkedPatch = appConfigSchema.partial().parse(patch);
+  if (!appConfigSchema.safeParse(disk).success) {
+    keepDamaged(p);
+    disk = readableConfig(disk);
+  }
   for (const key of ["xai", "gemini", "liveCall", "openaiCompat", "composio", "box", "tts", "imageGen", "anthropic", "vertex", "profile", "rooms", "localVm", "features", "phoneRelay"] as const) {
     const section = checkedPatch[key];
     if (!section) continue;

@@ -1,6 +1,8 @@
 /** Subpixel slack for "at the rest position" - not a magnet zone. Handles
  * high-DPI fractional scaling without creating a wide snap zone. */
 export const BOTTOM_FOLLOW_THRESHOLD = 16;
+/** A phone chat a finger scrolled this far off its end is being read, until it is back this close. */
+export const FINGER_LEAVES_BOTTOM = 4;
 
 const followScrollTops = new WeakMap<HTMLElement, number>();
 const keyScrollTops = new WeakMap<HTMLElement, number>();
@@ -72,7 +74,7 @@ export function wheelLeavesBottom(el: HTMLElement, event: WheelEvent): boolean {
   return leaves;
 }
 
-const lastScrolls = new WeakMap<HTMLElement, { top: number; height: number; viewport: number }>();
+const lastScrolls = new WeakMap<HTMLElement, { top: number; height: number; viewport: number; width: number }>();
 const wheelStays = new WeakMap<HTMLElement, { at: number; by: number }>();
 const endStay = ({ currentTarget: el }: Event) => { if (el instanceof HTMLElement) wheelStays.delete(el); };
 
@@ -85,7 +87,7 @@ function stayFor(el: HTMLElement, at: number, turn: number): void {
 }
 
 function noteScroll(el: HTMLElement): void {
-  lastScrolls.set(el, { top: el.scrollTop, height: el.scrollHeight, viewport: el.clientHeight });
+  lastScrolls.set(el, { top: el.scrollTop, height: el.scrollHeight, viewport: el.clientHeight, width: el.clientWidth });
 }
 
 /** The scrollbar and text being marked only scroll. A way up from the end is the reader's unless it is ours, the wheel or the finger was judged, or the chat got shorter. */
@@ -101,7 +103,7 @@ export function readerLeavesBottom(event: React.UIEvent<HTMLElement>): boolean {
     turn.by = Math.max(0, turn.by - Math.max(0, up));
     return false;
   }
-  return up > 0 && el.scrollHeight >= last.height && el.clientHeight === last.viewport
+  return up > 0 && el.scrollHeight >= last.height && el.clientHeight === last.viewport && el.clientWidth === last.width
     && el.scrollHeight - el.clientHeight - el.scrollTop >= BOTTOM_FOLLOW_THRESHOLD;
 }
 
@@ -164,13 +166,15 @@ export function shouldResumeBottomFollow({
   previousScrollTop,
   scrollTop,
   distanceFromBottom,
+  within = BOTTOM_FOLLOW_THRESHOLD,
 }: {
   following: boolean;
   previousScrollTop: number;
   scrollTop: number;
   distanceFromBottom: number;
+  within?: number;
 }): boolean {
-  return !following && scrollTop > previousScrollTop && distanceFromBottom < BOTTOM_FOLLOW_THRESHOLD;
+  return !following && scrollTop > previousScrollTop && distanceFromBottom < within;
 }
 
 type ScrollBox = Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">;

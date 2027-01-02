@@ -67,6 +67,11 @@ it("tells what happens on another screen, and never over what the bot asks", () 
   expect(sign({ flow: flow({ sign: "browser" }) })).toBe("y_browser");
 });
 
+it("does not show pick an AI after the bot has already replied", () => {
+  expect(sign({ flow: flow({ line: undefined, sign: "ai" }), rows: [row("old"), said("hi"), row("hello")], busy: false })).toBe("y_next");
+  expect(sign({ flow: flow({ line: undefined, sign: "ai" }), rows: [row("old"), said("hi")], busy: true })).toBe("n_think");
+});
+
 it.each([
   ["reads the names", [start], true, "n_names"],
   ["offers ideas", [start, ideas], false, "y_idea"],

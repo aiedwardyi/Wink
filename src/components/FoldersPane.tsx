@@ -2,14 +2,16 @@ import { Fragment, memo, startTransition, useCallback, useEffect, useEffectEvent
 import { createPortal, flushSync } from "react-dom";
 import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MessageSquarePlus, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { FolderEntry, FolderListing, FolderNews, FolderSearch } from "../../shared/folders-pane";
-import { dateText, folderNewsSrc, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
+import { dateText, fileSrc, folderNewsSrc, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
 import { addFolderFile, endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
+import { isImeKey } from "@/lib/composer-enter";
 import { useFolderNews } from "@/lib/file-state";
 import { closePane } from "@/lib/verify-watch";
 import { useI18n } from "@/lib/i18n";
 import { keepUnchanged } from "@/lib/keep-unchanged";
 import { fresh, Kept, keptPane, stale, type Answer } from "@/lib/kept";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
+import { openProjectFile } from "@/lib/open-file";
 import { ServerError } from "@/lib/server-error-text";
 import type { KeptTab } from "@/lib/show-pane";
 import { useBackLayer } from "@/lib/use-back-layer";
@@ -141,7 +143,7 @@ const NO_META: Meta = { pin: null, bin: 0 };
 // What each project's folders last listed: a reopened pane shows it while the folder is read again.
 const lastShown = new Kept<{ lists: Record<string, FolderListing>; meta: Meta }>();
 
-export const FoldersPane = keptPane(function FoldersPane({ botId, botName, project, maximized, active, kept, binSlot }: { botId: string; botName: string; project?: string | null; maximized?: boolean; active: boolean; kept?: KeptTab; binSlot: HTMLElement | null }) {
+export const FoldersPane = keptPane(function FoldersPane({ botId, botName, threadId, project, maximized, active, kept, binSlot }: { botId: string; botName: string; threadId?: string; project?: string | null; maximized?: boolean; active: boolean; kept?: KeptTab; binSlot: HTMLElement | null }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const place = `${botId}\0${project ?? ""}`;
@@ -175,7 +177,7 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
   const asked = useRef(new Map<string, object>());
   /** Changed while it was being read. */
   const behind = useRef(new Set<string>());
-  const pressed = useRef<{ folder: string; at: number; x: number; y: number } | null>(null);
+  const pressed = useRef<{ path: string; at: number; x: number; y: number } | null>(null);
   const seek = useRef(() => {});
   const words = query.trim();
   const searching = words !== "";
@@ -398,17 +400,22 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     setNotice({ key: done, ok: true });
     void refresh(path === null ? folder : parentOf(path));
   };
+  const openRow = (path: string) => {
+    if (rowAt(path)) openProjectFile({ threadId, path, src: fileSrc(botId, path) });
+  };
   const open = (row: Row, press: MouseEvent<HTMLElement>) => {
     const last = pressed.current;
-    if (last?.folder === folder && press.detail) {
+    if (last?.path === folder && press.detail) {
       const quick = press.timeStamp - last.at < 500;
       if (quick ? Math.hypot(press.clientX - last.x, press.clientY - last.y) < 20 : press.detail > 1) return;
     }
-    pressed.current = row.entry.dir && press.detail ? { folder: row.path, at: press.timeStamp, x: press.clientX, y: press.clientY } : null;
+    const again = press.detail > 0 && last?.path === row.path && press.timeStamp - last.at < 500;
+    pressed.current = press.detail && !again ? { path: row.path, at: press.timeStamp, x: press.clientX, y: press.clientY } : null;
     setMenu(null);
     if (row.entry.dir) return go(row.path);
     setChosen(row.path);
     setNotice(null);
+    if (again) openRow(row.path);
   };
   const toggle = (path: string) => {
     const next = new Set(opened);
@@ -424,12 +431,17 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
     setEdit({ kind, path: row.path, dir: row.entry.dir });
   };
   const onKeys = (event: KeyboardEvent<HTMLElement>) => {
-    if ((event.key !== "F2" && event.key !== "Delete") || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const enter = event.key === "Enter" && event.target instanceof Element && event.target.matches(".folders-name");
+    if ((event.key !== "F2" && event.key !== "Delete" && !enter) || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (!(event.target instanceof Element) || event.target.closest("input, textarea")) return;
     const path = event.target.closest<HTMLElement>("[data-path]")?.dataset.path ?? chosen;
     const row = rowAt(path);
-    if (!row || (event.key === "Delete" && row.entry.dir)) return;
+    if (!row || (event.key !== "F2" && row.entry.dir)) return;
     event.preventDefault();
+    if (enter) {
+      setChosen(row.path);
+      return openRow(row.path);
+    }
     manage(event.key === "F2" ? "rename" : "delete", row);
   };
 
@@ -557,6 +569,11 @@ export const FoldersPane = keptPane(function FoldersPane({ botId, botName, proje
               setQuery(event.target.value);
               setChosen(null);
               setNotice(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || !query || isImeKey(event.nativeEvent)) return;
+              event.preventDefault();
+              clearSearch();
             }}
           />
         </label>

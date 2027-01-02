@@ -49,7 +49,7 @@ it.each([
   const before = prompts().length;
   const next = stop ? app : await boot();
   expect((await next.call("POST", `bots/${botId}/tasks/${threadId}/resume`, {})).status).toBe(202);
-  const goesOn = () => prompts().slice(before).find((text) => !text.includes("Reply only."));
+  const goesOn = () => prompts().slice(before).find((text) => !text.includes("got no visible answer."));
   await vi.waitFor(() => expect(goesOn()).toBeTruthy(), { timeout: 60_000 });
   await settled(next, id);
   expect(goesOn()).toContain("7.5 percent");

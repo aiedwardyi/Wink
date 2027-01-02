@@ -832,8 +832,38 @@ test("serves the updater behind its own grant", async () => {
   const install = await fetch(`${connection.url}/v1/update/install`, { method: "POST", headers: auth });
   assert.equal((await install.json()).status, "idle");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls, ["download", "check", "install"]);
+  assert.deepEqual(calls, ["download", "check"]);
   await bridge.close();
+});
+
+test("a press that comes too late restarts, checks, or downloads nothing", async () => {
+  const calls = [];
+  const bridge = createTerminalBridge({
+    token: "bridge-secret",
+    host: { readBot() {}, sendBot() {} },
+    updater: {
+      state: () => ({ status: "downloaded" }),
+      check: () => calls.push("check"),
+      download: () => calls.push("download"),
+      install: () => calls.push("install"),
+    },
+  });
+  const connection = await bridge.start();
+  try {
+    const press = (action, before) => fetch(`${connection.url}/v1/update/${action}`, { method: "POST", headers: { authorization: `Bearer ${updateGrant(connection.token)}`, "x-press-before": String(before) } });
+    for (const action of ["check", "download", "install"]) {
+      assert.equal((await press(action, Date.now() - 1)).status, 409);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, []);
+    for (const action of ["check", "download", "install"]) {
+      assert.equal((await press(action, Date.now() + 60_000)).status, 200);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, ["check", "download", "install"]);
+  } finally {
+    await bridge.close();
+  }
 });
 
 test("acks install before the updater quits the app", async () => {

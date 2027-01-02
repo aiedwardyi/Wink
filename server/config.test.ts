@@ -113,6 +113,23 @@ describe("configuration boundaries", () => {
     rmSync(join(DATA_DIR, kept[0]!));
   });
 
+  it("one bad value hides only itself, and a save keeps a copy of it", () => {
+    const path = join(DATA_DIR, "config.json");
+    const good = { profile: { name: "Ada" }, features: { showToolCalls: true }, instances: { claude: { driver: "claudeAgent" } }, later: 1 };
+    const damaged = JSON.stringify({ ...good, rooms: { turnTimeoutMinutes: 0 }, tts: { voice: "v", provider: "gone" }, instances: { ...good.instances, codex: { driver: 42 } } });
+    writeFileSync(path, damaged);
+    expect(loadConfig()).toMatchObject({ profile: good.profile, features: good.features, tts: { voice: "v" } });
+    expect(loadConfig().instances).toEqual(good.instances);
+    expect(loadConfig().rooms).toBeUndefined();
+    saveConfig(parseConfigPatch({ features: { showToolCalls: false } }));
+    saveConfig(parseConfigPatch({ features: { memoryNotes: true } }));
+    const kept = readdirSync(DATA_DIR).filter((name) => /^config\.bad-\d+\.json$/.test(name));
+    expect(kept.map((name) => readFileSync(join(DATA_DIR, name), "utf8"))).toEqual([damaged]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...good, tts: { voice: "v" }, features: { showToolCalls: false, memoryNotes: true } });
+    expect(() => parseConfigPatch({ rooms: { turnTimeoutMinutes: 0 } })).toThrow("rooms.turnTimeoutMinutes");
+    for (const name of kept) rmSync(join(DATA_DIR, name));
+  });
+
   it("marks a cleared name so sign-in does not fill it back, and a new name clears the mark", () => {
     rmSync(join(DATA_DIR, "config.json"), { force: true });
     saveConfig(parseConfigPatch({ profile: { name: "Ada" } }));

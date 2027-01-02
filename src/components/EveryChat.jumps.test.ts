@@ -46,7 +46,7 @@ async function open(road: Road, count = LINES) {
   });
   vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  const link = `guest-lnk-${String(guests++).padStart(2, "0")}`;
+  const link = `guest-lnk-${String(road === "guest" ? guests++ : 0).padStart(2, "0")}`;
   const me = { id: "visitor-1", name: "Kim" };
   if (road === "guest") {
     location.hash = `#${link}.${"s".repeat(43)}`;
@@ -202,6 +202,11 @@ async function open(road: Road, count = LINES) {
     }),
     openBox: () => act(async () => { rows().at(-1)!.dispatchEvent(new Event(STOP_FOLLOW_EVENT, { bubbles: true })); }),
   };
+}
+
+function onPhone() {
+  const match = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(match(query), "matches", { value: query.includes("max-width") }));
 }
 
 afterEach(async () => {
@@ -374,6 +379,51 @@ describe.each(roads)("the screen moves only when the person moves it: %s", (road
     }
     await chat.touch("touchend", 300);
     await chat.write(120);
+    expect(chat.below()).toBe(0);
+  });
+
+  // the guest page counts the last 60 px as its end
+  it.skipIf(road === "guest").each([4, 8, 15])("stays where a small pull on a phone left it %i px up, through the lift and the next text", async (up) => {
+    onPhone();
+    const chat = await open(road);
+    await chat.touch("touchstart", 300);
+    await chat.touch("touchmove", 315 + up);
+    await chat.track(-up);
+    const spot = chat.spot();
+    await chat.write(49);
+    await chat.touch("touchend", 315 + up);
+    expect(chat.spot()).toBe(spot);
+    await chat.write(120);
+    await chat.arrive();
+    expect(chat.spot()).toBe(spot);
+  });
+
+  it.skipIf(road === "guest")("stays where a phone finger that turned back left it short of the end", async () => {
+    onPhone();
+    const chat = await open(road);
+    await chat.touch("touchstart", 300);
+    await chat.touch("touchmove", 329);
+    await chat.track(-14);
+    await chat.touch("touchmove", 323);
+    await chat.track(6);
+    const spot = chat.spot();
+    await chat.touch("touchend", 323);
+    await chat.write(120);
+    expect(chat.spot()).toBe(spot);
+  });
+
+  it.skipIf(road === "guest").each([0, 30])("follows on after a phone finger went %i px up and left it at its end", async (up) => {
+    onPhone();
+    const chat = await open(road);
+    await chat.touch("touchstart", 300);
+    await chat.touch("touchmove", 310 + up);
+    await chat.track(-up);
+    await chat.write(49);
+    await chat.touch("touchmove", 300);
+    if (up) await chat.track(up + 49);
+    await chat.touch("touchend", 300);
+    await chat.write(120);
+    await chat.arrive();
     expect(chat.below()).toBe(0);
   });
 

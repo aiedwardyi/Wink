@@ -149,10 +149,15 @@ async function handleUpdate(req, res, updater, token, action) {
   if (!grantMatches(req.headers.authorization, updateGrant(token))) return json(res, 401, { error: "Unauthorized" });
   if (req.method === "GET" && action === "state") return json(res, 200, updater.state());
   if (req.method !== "POST" || action === "state") return json(res, 405, { error: "Method not allowed" });
+  const before = Number(req.headers["x-press-before"] ?? Infinity);
+  if (Date.now() > before) return json(res, 409, { error: "Too late" });
   if (action === "install") {
-    // install quits the app, so it waits for the ack to leave
-    res.once("finish", () => void Promise.resolve().then(() => updater.install()).catch(() => {}));
-    return json(res, 200, updater.state());
+    const state = updater.state();
+    // install quits the app, so it waits for the ack to leave; with nothing downloaded it would only close and reopen Wink
+    if (state.status === "downloaded") res.once("finish", () => {
+      if (!res.destroyed && Date.now() <= before) void Promise.resolve().then(() => updater.install()).catch(() => {});
+    });
+    return json(res, 200, state);
   }
   // Only a check is awaited; a download outlives the request.
   const pending = Promise.resolve(updater[action]()).catch(() => {});

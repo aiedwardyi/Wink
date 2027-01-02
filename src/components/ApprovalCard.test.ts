@@ -116,6 +116,44 @@ describe("ApprovalCard routine proposals", () => {
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
     expect(markup).toContain("Wants to schedule an alarm");
     expect(markup).toContain("Weekdays at 09:00");
+    expect(markup).not.toContain("schedule_routine");
+    expect(markup).not.toContain("manage_routine");
+
+    const panel = renderToStaticMarkup(
+      createElement(PendingApprovalPanel, { pending: pendingApprovals([message])[0]!, count: 1, index: 0 }),
+    );
+    expect(panel).toContain("Confirm this alarm");
+    expect(panel).not.toContain("schedule_routine");
+    expect(panel).not.toContain("manage_routine");
+  });
+
+  it("never shows manage_routine on change cards or pending panels", () => {
+    const message: Message = {
+      id: "routine-change-card",
+      role: "bot",
+      kind: "options",
+      at: 1,
+      card: {
+        title: "Update “Backlog review”?",
+        subtitle: "Action: Update routine\nName: Backlog review",
+        options: ["Confirm", "Cancel"],
+        requestId: "routine-change",
+        tool: "manage_routine",
+        routineRequest: {
+          ...routineRequest,
+          requestId: "routine-change",
+          operation: { action: "update", routineId: "routine-1", expectedUpdatedAt: 1, changes: { name: "Backlog review" } },
+        },
+      },
+    };
+    const card = renderToStaticMarkup(createElement(ApprovalCard, { message }));
+    const panel = renderToStaticMarkup(
+      createElement(PendingApprovalPanel, { pending: pendingApprovals([message])[0]!, count: 1, index: 0 }),
+    );
+    expect(card).not.toContain("manage_routine");
+    expect(card).not.toContain("schedule_routine");
+    expect(panel).not.toContain("manage_routine");
+    expect(panel).not.toContain("schedule_routine");
   });
 
   it("calls the stored action an alarm and leaves the instructions as written", () => {

@@ -6,7 +6,7 @@ import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { sha8 } from "./memory-clean.ts";
 import { backNow, mayRest, mergeResting, parseResting, pickMark, renderResting, restingItems, restingPicks, restLost, salvageResting, standing, staysAwake, type RestLine, type RestNight } from "./note-rest.ts";
-import { applyPicks, currentPicks, picksBlock, PICKS_PROMPT_TOKENS } from "./picks.ts";
+import { applyPicks, currentPicks, picksBlock, PICKS_PROMPT_TOKENS, REST } from "./picks.ts";
 import type { BotRecord } from "./store.ts";
 import { withSystemChanges } from "./turn-context.ts";
 import { memoryHealth, memoryShare, memorySystemPrompt, memoryWords, picksPrompt, restingNow, returnedSince, workspaceDir, writeMemoryFile } from "./workspace.ts";
@@ -316,12 +316,13 @@ describe("what a bot's prompt loads", () => {
     expect(prompt()).toContain("Sidebar width");
   });
 
-  it("leaves a resting choice out of chats, groups and calls of a live bot", async () => {
+  it("keeps resting choices in briefs with no lookup", async () => {
     list(night("a1b2c3d4", [rests("Sidebar width")]));
     // SAFETY: buildBrief reads only these fields
     const record = { id: bot, name: "Ava", modelSelection: { instanceId: "claude", model: "haiku" } } as unknown as BotRecord;
     const brief = await buildBrief(record, [], "Sam", NOW);
-    for (const text of [prompt(), memorySystemPrompt(bot, true), memorySystemPrompt(bot, false, true, false), memoryWords(bot, { owner: true, notesEnabled: true }), picksPrompt(bot), brief]) {
+    for (const text of [memoryWords(bot, { owner: true, notesEnabled: true }), brief]) expect(text).toContain("Sidebar width");
+    for (const text of [prompt(), memorySystemPrompt(bot, true), memorySystemPrompt(bot, false, true, false), picksPrompt(bot)]) {
       expect(text).not.toContain("Sidebar width");
       expect(text).toContain("[1 older choice rests in memory/decisions.md.");
       expect(text).toContain("Card corners");
@@ -332,11 +333,29 @@ describe("what a bot's prompt loads", () => {
     const files = readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".ts") && !/\.test\.ts$|^testing[\\/]/.test(file));
     const using = (pattern: RegExp) => files.filter((file) => pattern.test(readFileSync(join(import.meta.dirname, file), "utf8"))).sort();
     const why = "a prompt takes its choices from picksPrompt and its notes from loadMemory";
-    // memory-sleep.ts counts bytes, lesson-notes.ts looks whether a lesson fits
-    expect(using(/\bpicksBlock\(/), why).toEqual(["memory-sleep.ts", "picks.ts", "workspace.ts"]);
+    // memory-sleep.ts and night-choices.ts count bytes, lesson-notes.ts looks whether a lesson fits
+    expect(using(/\bpicksBlock\(/), why).toEqual(["memory-sleep.ts", "night-choices.ts", "picks.ts", "workspace.ts"]);
     expect(using(/\b(?:loadedMemory|ownerMemory)\(/), why).toEqual(["lesson-notes.ts", "memory-sleep.ts", "workspace.ts"]);
     // picks.ts to rest-back.ts work on the choices and memory-pass.ts lists them all for the note-taker
-    expect(using(/\b(?:currentPicks|readPicks|pickKeysList|pickText)\(/), why).toEqual(["memory-pass.ts", "memory-sleep.ts", "note-rest-plan.ts", "note-rest.ts", "note-use.ts", "picks.ts", "rest-back.ts"]);
+    expect(using(/\b(?:currentPicks|readPicks|pickKeysList|pickText)\(/), why).toEqual(["memory-pass.ts", "memory-sleep.ts", "night-choices.ts", "note-rest-plan.ts", "note-rest.ts", "note-use.ts", "picks.ts", "rest-back.ts"]);
+  });
+
+  it("reuses a read without sharing changes between timelines, goals or editable copies", ({ onTestFinished }) => {
+    const was = { ...REST };
+    Object.assign(REST, { bytes: 0, newest: 1 });
+    onTestFinished(() => void Object.assign(REST, was));
+    const nights = [night("abc-choices", ["House style", "Card corners"].map((key) => ({ ...rests(key), about: "layout", keys: ["the look"] })))];
+    const show = (text: string) => picksBlock(text, Infinity, NOW, restingPicks(text, nights));
+    const before = show(timeline);
+    const other = timeline.replace("Round | soft", "Square").replace("in January", "in March");
+    expect(show(other)).toContain("Square");
+    expect(show(other)).toContain("in March");
+    expect(show(timeline)).toBe(before);
+    const editable = currentPicks(timeline);
+    editable[0]!.picked = "wrong";
+    expect(show(timeline)).toBe(before);
+    expect(before).not.toMatch(/^- House style \(/m);
+    expect(before).toContain("in January");
   });
 
   it("works out 250 choices with 1,000 rows on the list in under 5 ms", () => {
@@ -400,15 +419,14 @@ describe("what a bot's prompt loads", () => {
       }
     });
 
-    it("brings a choice back with its change when the chat's own line left that out", () => {
+    it("shows the newest words of a choice also where its line is short", () => {
       const text = applyPicks(timeline, [{ kind: "tweak", key: "Sidebar width", said: "280 px on a wide screen", at: NOW - 35 * DAY }])!.text;
       memoryFile("decisions.md", text);
       const started = (picks: number, delivered?: string) => memorySystemPrompt(bot, false, true, true, delivered, { ...memoryShare(4_096), picks });
-      const room = Array.from({ length: 400 }, (_, picks) => picks).find((picks) => started(picks).includes("Sidebar width (10-21): 240 px (+1 tweak on file)"))!;
+      const room = Array.from({ length: 400 }, (_, picks) => picks).find((picks) => started(picks).includes('Sidebar width (10-21): 240 px + now: "280 px on a wide screen"'))!;
       const [short, full] = [started(room), started(10_000)];
-      expect(short).not.toContain("280 px on a wide screen");
       list({ ...night("a1b2c3d4", [rests("Sidebar width", text), rests("Merge the login fix", text)]), undoneAt: NIGHT + DAY });
-      expect(returnedSince(bot, short).map(({ text }) => text)).toContain("Sidebar width: 240 px");
+      expect(returnedSince(bot, short)).toEqual([]);
       expect(started(room, short)).toBe(short);
       expect(returnedSince(bot, full)).toEqual([]);
     });

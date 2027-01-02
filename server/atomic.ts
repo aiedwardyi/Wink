@@ -5,9 +5,9 @@
 // ones. Without this, an interrupted writeFileSync produces half-written JSON
 // that fails to parse on next boot and is silently treated as empty state.
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, parse } from "node:path";
 import { z } from "zod";
 
 /** renameSync, retried a few times while a brief Windows lock holds either file. */
@@ -67,12 +67,37 @@ function keepApart(path: string) {
   console.warn("store: pending changes do not match the saved list, kept at", saved);
 }
 
-const listSchema = z.array(z.object({
+const rowSchema = z.object({
   id: z.string(), threadId: z.string(), tasks: z.array(z.object({ threadId: z.string() })).optional(),
-}));
+});
+const listSchema = z.array(rowSchema);
+
+export const isListRow = (row: unknown) => rowSchema.safeParse(row).success;
+
+/** Every row of a list that still reads, also of one that was cut off or has a broken row between good ones. */
+export function readableRows(json: string): { rows: unknown[]; whole: boolean } {
+  try {
+    const rows: unknown = JSON.parse(json);
+    return Array.isArray(rows) ? { rows, whole: true } : { rows: [], whole: false };
+  } catch {}
+  const rows: unknown[] = [];
+  let depth = 0;
+  let start = 0;
+  // A bracket inside a text, also one that was cut off, is no bracket of the list.
+  for (const { 0: token, index } of json.matchAll(/"(?:[^"\\]|\\.?)*(?:"|$)|[[\]{}]/gs)) {
+    if (token === "[" || token === "{") {
+      if (++depth === 2) start = index;
+    } else if ((token === "]" || token === "}") && --depth === 1) {
+      try {
+        rows.push(JSON.parse(json.slice(start, index + 1)));
+      } catch {}
+    }
+  }
+  return { rows, whole: false };
+}
 
 /** Check the IDs before replacing a good list, retaining the rest of each record. */
-export function parseList(json: string) {
+function parseList(json: string) {
   const rows = JSON.parse(json);
   listSchema.parse(rows);
   return rows;
@@ -189,6 +214,8 @@ export function commitList(path: string): void {
   writeList(path, false);
 }
 
+const NO_HARD_LINKS = new Set(["EISDIR", "ENOTSUP", "ENOSYS", "EINVAL", "EPERM"]);
+
 function replaceFile(path: string, data: string | Uint8Array, options: { mode?: number; keep?: string; exclusive?: boolean }, flush: boolean): void {
   // The file fits, but adding the temporary suffix can exceed the filesystem's component size.
   const suffix = `.${process.pid}.${randomUUID()}.tmp`;
@@ -204,7 +231,22 @@ function replaceFile(path: string, data: string | Uint8Array, options: { mode?: 
     closeSync(fd);
     fd = null;
     if (options.exclusive) {
-      linkSync(tmp, path);
+      try {
+        linkSync(tmp, path);
+      } catch (error) {
+        // Windows libuv reports EISDIR when CreateHardLinkW hits exFAT or FAT32.
+        if (!NO_HARD_LINKS.has((error as NodeJS.ErrnoException)?.code ?? "")) throw error;
+        const exclusive = openSync(path, "wx", options.mode);
+        try {
+          writeFileSync(exclusive, data);
+          if (flush) fsyncSync(exclusive);
+          closeSync(exclusive);
+        } catch (writeError) {
+          try { closeSync(exclusive); } catch { /* best-effort cleanup */ }
+          try { unlinkSync(path); } catch { /* best-effort cleanup */ }
+          throw writeError;
+        }
+      }
       unlinkSync(tmp);
       return;
     }
@@ -212,7 +254,12 @@ function replaceFile(path: string, data: string | Uint8Array, options: { mode?: 
     retryingBusy(() => {
       if (options.keep) {
         rmSync(options.keep, { force: true });
-        linkSync(path, options.keep);
+        try {
+          linkSync(path, options.keep);
+        } catch (error) {
+          if (!NO_HARD_LINKS.has((error as NodeJS.ErrnoException)?.code ?? "")) throw error;
+          copyFileSync(path, options.keep);
+        }
       }
       try {
         renameSync(tmp, path);
@@ -257,6 +304,15 @@ export function writeCache(path: string, data: string): Promise<void> {
   cacheWrites.set(path, done);
   void done.then(() => { if (cacheWrites.get(path) === done) cacheWrites.delete(path); });
   return saved;
+}
+
+/** Copies a file that did not load to `<name>.bad-<time><ext>`, once for the same contents; it stays in place until a save replaces it. */
+export function keepDamaged(path: string): void {
+  const bytes = readList(path);
+  if (!bytes) return;
+  const { dir, name, ext } = parse(path);
+  const kept = readdirSync(dir).some((file) => file.startsWith(`${name}.bad-`) && file.endsWith(ext) && readFileSync(join(dir, file)).equals(bytes));
+  if (!kept) writeFileAtomic(join(dir, `${name}.bad-${Date.now()}${ext}`), bytes, { mode: 0o600 });
 }
 
 /** Moves a file that did not load to `<name>.bad-<time><ext>`, so the next save cannot write over it. */

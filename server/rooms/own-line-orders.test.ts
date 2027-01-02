@@ -26,7 +26,7 @@ const load = <T extends Parameters<typeof ownLineDeps>[0]>(name: string, deps: T
   return new Function(...Object.keys(scope), js(source(name)) + "\nreturn " + name + ";")(...Object.values(scope));
 };
 const claimed = source("runClaimedGroupMemberTurn");
-const chain = claimed.slice(claimed.indexOf("  if (!replyOnly && (vote || !isCancelled?.()) && replyText.trim()"), claimed.lastIndexOf("  return true;"));
+const chain = claimed.slice(claimed.indexOf("  if ((vote || !isCancelled?.()) && replyText.trim()"), claimed.lastIndexOf("  return true;"));
 
 const NAMES = ["Ann", "Bee", "Cee"];
 const orders = [[0, 1], [1, 0], [0, 2], [2, 0], [1, 2], [2, 1], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
@@ -58,7 +58,7 @@ function crew(hosted: boolean) {
     const { group, groupId, threadId, bot, hop, spoken, published, isCancelled, dispatchedInstructionId, rootId, asked, turn, messagesAtStart, freshReplyTags } = args;
     let { replyText } = args;
     const { answerId } = asked, continuation = undefined, vote = undefined;
-    const replyOnly = false, works = true, webhook = false, unshared = false, awaited = (id) => ">" + id;
+    const works = true, webhook = false, unshared = false, awaited = (id) => ">" + id;
     return (async () => { ${chain} return true; })();
   `));
   const operationDeps = {

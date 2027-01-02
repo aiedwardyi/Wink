@@ -30,11 +30,11 @@ it("ends a double click at its first press, also on what stands there by then", 
   expect(calls()).toHaveLength(2);
 });
 
-function tap(selector: string, at: number, { x = 50, detail = 1 } = {}) {
+function tap(selector: string, at: number, { x = 50, detail = 1, held = 0 } = {}) {
   const on = document.querySelector(selector)!;
   for (const type of ["pointerdown", "pointerup"]) {
     const event = new PointerEvent(type, { bubbles: true, pointerType: "touch", clientX: x, clientY: 50 });
-    Object.defineProperty(event, "timeStamp", { value: at });
+    Object.defineProperty(event, "timeStamp", { value: type === "pointerup" ? at + held : at });
     on.dispatchEvent(event);
   }
   press(selector, detail);
@@ -51,6 +51,13 @@ it.each([["a second later", 2000, 50], ["just after the double tap's time", 1401
   tap("#install", 1000);
   tap("#tab", at, { x, detail: 2 });
   expect(clicks()).toEqual(["install click", "tab click"]);
+});
+
+it.each([[200, 1], [250, 2], [270, 1], [270, 2]])("lets a tap %i ms after a brief one through from 270 ms on, however long the finger stays (%i)", (gap, detail) => {
+  document.querySelector("[data-one-press]")!.setAttribute("data-one-press", "brief");
+  tap("#install", 1000, { held: 120 });
+  tap("#tab", 1000 + gap, { detail });
+  expect(clicks()).toEqual(gap < 270 ? ["install click"] : ["install click", "tab click"]);
 });
 
 it("forgets a tap that became a scroll", () => {

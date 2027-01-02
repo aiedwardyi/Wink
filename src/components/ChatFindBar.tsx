@@ -11,6 +11,7 @@ import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { api, useStore } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { trackFeatureOnce } from "@/lib/usage-stats";
+import { useBackLayer } from "@/lib/use-back-layer";
 import { useAskAgainTurn } from "@/lib/use-when-back";
 
 const PAGE = 100;
@@ -66,6 +67,7 @@ export function ChatFindBar({
     onClose();
     if (document.getSelection()?.isCollapsed ?? true) returnFocus.current?.();
   };
+  useBackLayer(true, close);
 
   // a page goes on from the last hit's place, which stays put even when a sync removes that row
   const searchPath = (text: string, before?: SearchHit, limit = PAGE) =>

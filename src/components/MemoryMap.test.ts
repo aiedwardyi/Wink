@@ -86,6 +86,28 @@ describe("MemoryMap", () => {
     expect(host.querySelector(".mm-task-meta")!.textContent).toBe(`${statuses.filter((each) => each === "done").length} of ${statuses.length} steps done`);
   });
 
+  it("never shows raw attachment or pasted-text tags in Working Memory", async () => {
+    const goal = 'look at this shelf w1 <attached-image path="D:\\wink\\attachments\\35612d06.png" /> and <attached-file path="D:\\wink\\notes.md" name="notes.md" /> <pasted-text index="1">\nextra detail\n</pasted-text>';
+    const nextAction = 'look at this shelf w1 <attached-image path="D:\\wink\\attachments\\35612d06.png" /> <pasted-text index="1">';
+    await mount({ bot: { ...bot, tasks: [{ threadId: "t", taskState: { goal, plan: [], nextAction, blockers: [], completed: [], evidence: [], artifacts: [] } }] } as unknown as Bot });
+    const goalEl = host.querySelector(".mm-task-goal")!;
+    const nextEl = host.querySelector(".mm-task-next")!;
+    expect(goalEl.textContent).toContain("look at this shelf w1");
+    expect(goalEl.textContent).toContain("notes.md");
+    expect(goalEl.textContent).toContain("extra detail");
+    for (const shown of [goalEl.textContent, goalEl.getAttribute("title"), nextEl.textContent]) {
+      expect(shown).not.toContain("<attached-image");
+      expect(shown).not.toContain("<attached-file");
+      expect(shown).not.toContain("<pasted-text");
+      expect(shown).not.toContain("35612d06.png");
+    }
+
+    await act(async () => root.unmount());
+    await mount({ bot: { ...bot, tasks: [{ threadId: "t", taskState: { goal: '<attached-image path="D:\\wink\\only.png" />', plan: [], nextAction: '<pasted-text index="1">', blockers: [], completed: [], evidence: [], artifacts: [] } }] } as unknown as Bot });
+    expect(host.querySelector(".mm-task-goal")!.textContent).toBe("[image]");
+    expect(host.querySelector(".mm-task-next")).toBeNull();
+  });
+
   it.each([["en", "From Mina · Dec 23", "Undo"], ["ko", "Mina 님이 알려 줌 · 12월 23일", "되돌리기"]] as const)("a taught line says who and when, and its Undo names that line (%s)", async (locale, from, undo) => {
     const line = "- Write dates like 12월 26일. (from Mina, noted 2026-12-23)";
     const onUndoLesson = vi.fn();

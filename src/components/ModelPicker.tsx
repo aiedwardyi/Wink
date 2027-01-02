@@ -500,11 +500,12 @@ export function ModelPickerControl({
   const stripHostStyle: CSSProperties & { "--picker-accent": string } = { "--picker-accent": modelFamilyAccent(active?.driverKind) };
   if (continueRefusal && !rows.length) return null;
   const trigger = continueRefusal ? (
-    <button ref={triggerRef} type="button" className={ENGINE_GUIDE_BUTTON} aria-haspopup="dialog" aria-expanded={open} onClick={() => show()}>{t("model.choose")}</button>
+    <button ref={triggerRef} type="button" data-one-press="brief" className={ENGINE_GUIDE_BUTTON} aria-haspopup="dialog" aria-expanded={open} onClick={() => show()}>{t("model.choose")}</button>
   ) : (
     <button
       ref={triggerRef}
       type="button"
+      data-one-press="brief"
       onClick={() => (quickView && open ? close() : show())}
       aria-expanded={open}
       aria-haspopup="dialog"
@@ -571,7 +572,7 @@ export function ModelPickerControl({
         aria-describedby={bindingsId}
         tabIndex={-1}
         className="model-cross-dialog"
-        data-touch-picker-legend={!dial && !showTouchPickerLegend() ? "hidden" : undefined}
+        data-touch-picker-legend={showTouchPickerLegend() ? undefined : dial ? "keys" : "hidden"}
         onKeyDownCapture={(event) => {
           if (!styleOpen || event.key !== "Escape") return;
           event.preventDefault();
